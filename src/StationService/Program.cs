@@ -1,6 +1,33 @@
 using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 using FileExport.MediaPolicy;
 using FileExport.StationService;
+using FileExport.WindowsMedia;
+
+if (args.FirstOrDefault() == "audit-usb-access")
+{
+    // 诊断不读取站点密钥和业务配置，可由现场测试身份直接调用。
+    if (args is not [_, var deviceInstanceId])
+    {
+        Console.Error.WriteLine("用法：StationService.exe audit-usb-access <设备实例ID>");
+        Environment.ExitCode = 64;
+        return;
+    }
+    try
+    {
+        var report = UsbAccessAudit.ProbeUnauthorizedAccount(deviceInstanceId);
+        Console.WriteLine(JsonSerializer.Serialize(report));
+        Environment.ExitCode = report.AllDataOpensDenied ? 0 :
+            report.Attempts.Any(attempt => attempt.WindowsError == 0) ? 2 : 3;
+    }
+    catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or
+                                  System.Security.Principal.IdentityNotMappedException or System.ComponentModel.Win32Exception)
+    {
+        Console.Error.WriteLine(error.Message);
+        Environment.ExitCode = 3;
+    }
+    return;
+}
 
 var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
 {

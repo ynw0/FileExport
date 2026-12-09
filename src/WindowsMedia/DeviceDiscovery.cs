@@ -15,8 +15,14 @@ internal static class DeviceDiscovery
 {
     internal static readonly Guid PrivateClass = new("6f4e4c50-1a60-4c67-a5eb-40fe2143cb40");
     internal static readonly Guid HubClass = new("f18a0e88-c30c-11d0-8815-00a0c906bed8");
+    private static readonly Guid StandardUsbClass = new("a5dcbf10-6530-11d2-901f-00c04fb951ed");
     private static readonly Guid DiskClass = new("53f56307-b6bf-11d0-94f2-00a0c91efb8b");
     private const uint PresentInterfaces = 0x12;
+    private const uint ServiceProperty = 0x04;
+    private const uint SecurityProperty = 0x17;
+    private const uint CharacteristicsProperty = 0x1b;
+    private const uint AddressProperty = 0x1c;
+    private const uint SecureOpen = 0x100;
     private const int NoMoreItems = 259;
     private const int InsufficientBuffer = 122;
     private const uint NoSuchDevNode = 0x0d;
@@ -29,16 +35,18 @@ internal static class DeviceDiscovery
         {
             var instanceId = InstanceId(info, data);
             if (!instanceId.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(ReadString(info, data, 4), "WinUSB", StringComparison.OrdinalIgnoreCase))
+                !string.Equals(ReadString(info, data, ServiceProperty), "WinUSB", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("私有接口存在未经登记的硬件或驱动。");
-            var security = new RawSecurityDescriptor(ReadString(info, data, 0x18));
-            if (!IsServiceOnly(security, serviceSid))
+            // SetupAPI 的字符串安全属性仅供设置。读取二进制描述符并确认整个设备命名空间受保护。
+            var security = ReadSecurity(info, data);
+            if (!IsServiceOnly(security, serviceSid) ||
+                (ReadDword(info, data, CharacteristicsProperty) & SecureOpen) == 0)
                 throw new InvalidDataException("专用设备的访问控制不符合服务独占要求。");
             if (CM_Get_Child(out _, data.DevInst, 0) != NoSuchDevNode)
                 throw new InvalidDataException("私有 USB 功能存在子设备或无法确认其状态。");
             if (CM_Get_Parent(out var parent, data.DevInst, 0) != 0)
                 throw new IOException("无法读取专用盘的父设备。");
-            var port = ReadDword(info, data, 0x1c);
+            var port = ReadDword(info, data, AddressProperty);
             if (port is 0 or > 255) throw new InvalidDataException("专用盘没有可核实的 USB 端口。");
             return new PrivateInterface(path, instanceId, data.DevInst, parent, port);
         });
@@ -48,6 +56,31 @@ internal static class DeviceDiscovery
             1 => candidates[0],
             _ => throw new InvalidDataException("同时发现多只专用盘，无法建立唯一绑定。")
         };
+    }
+
+    internal static IReadOnlyList<(string Kind, string Path)> AuditInterfaces(string instanceId)
+    {
+        EnsureStandardStorageDisabled();
+        var privatePaths = MatchingInterfaces(PrivateClass, instanceId);
+        if (privatePaths.Count != 1)
+            throw new InvalidOperationException("目标设备须恰好公开一个私有接口，才能核验权限。");
+        // 通用 USB 接口可能与私有接口指向同一设备。两种名称分别验证，避免只检查专用名称。
+        var paths = new List<(string Kind, string Path)> { ("Private", privatePaths[0]) };
+        foreach (var alias in MatchingInterfaces(StandardUsbClass, instanceId))
+            if (!paths.Any(entry => entry.Path.Equals(alias, StringComparison.OrdinalIgnoreCase)))
+                paths.Add(("StandardUsb", alias));
+        return paths;
+    }
+
+    private static List<string> MatchingInterfaces(Guid interfaceClass, string deviceInstance) =>
+        Enumerate(interfaceClass, (info, data, path) => (Instance: InstanceId(info, data), Path: path))
+            .Where(item => item.Instance.Equals(deviceInstance, StringComparison.OrdinalIgnoreCase))
+            .Select(item => item.Path).ToList();
+
+    internal static int ProbeOpen(string path, uint desiredAccess)
+    {
+        using var handle = CreateFileW(path, desiredAccess, 3, 0, 3, 0x40000000, 0);
+        return handle.IsInvalid ? Marshal.GetLastWin32Error() : 0;
     }
 
     private static void EnsureStandardStorageDisabled()
@@ -190,6 +223,15 @@ internal static class DeviceDiscovery
             type != 4 || size != 4)
             throw new IOException("设备端口属性无效。");
         return System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+    }
+
+    private static RawSecurityDescriptor ReadSecurity(SafeDeviceInfo info, DeviceInfo data)
+    {
+        var bytes = new byte[8192];
+        if (!SetupDiGetDeviceRegistryPropertyW(info, ref data, SecurityProperty, out var type, bytes,
+            (uint)bytes.Length, out var size) || type != 3 || size is < 20 or > 8192)
+            throw new IOException("无法读取专用设备的二进制安全描述符。");
+        return new RawSecurityDescriptor(bytes[..(int)size], 0);
     }
 
     [StructLayout(LayoutKind.Sequential)]
