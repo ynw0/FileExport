@@ -284,9 +284,26 @@ foreach ($service in @($apiService,$scanService,$stationService)) {
     Set-Service -Name $service -StartupType Automatic
 }
 $ready = $false
+$lastFailure = ''
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 for ($attempt = 0; $attempt -lt 30 -and !$ready; $attempt++) {
-    try { $ready = (Invoke-WebRequest -UseBasicParsing -Uri "$uri/health/ready" -TimeoutSec 2).StatusCode -eq 204 }
-    catch { Start-Sleep -Seconds 1 }
+    try {
+        $request = [Net.HttpWebRequest]::CreateHttp("$uri/health/ready")
+        $request.Proxy = $null
+        $request.AllowAutoRedirect = $false
+        $request.Timeout = 2000
+        $response = $request.GetResponse()
+        try {
+            $ready = [int]$response.StatusCode -eq 204
+            if (!$ready) { $lastFailure = "HTTP $([int]$response.StatusCode)" }
+        }
+        finally { $response.Dispose() }
+    }
+    catch { $lastFailure = $_.Exception.GetBaseException().Message }
+    if (!$ready) { Start-Sleep -Seconds 1 }
 }
-if (!$ready) { throw '系统服务已配置，但本机 API 未通过就绪检查。请查阅 Windows 应用程序日志。' }
+if (!$ready) {
+    $status = (Get-Service -Name $apiService).Status
+    throw "API 服务状态 $status。HTTPS 检查失败：$lastFailure"
+}
 Stop-Transcript | Out-Null
