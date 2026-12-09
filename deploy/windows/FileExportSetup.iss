@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.2"
+  #define AppVersion "0.1.3"
 #endif
 [Setup]
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
@@ -42,6 +42,7 @@ Name: "desktop"; Description: "申请客户端"; Types: vm office; Flags: fixed
 Name: "vm"; Description: "本地服务端、数据库与输出端"; Types: vm
 
 [Files]
+Source: "Remove-FileExportForReinstall.ps1"; Flags: dontcopy
 Source: "{#Payload}\desktop\*"; DestDir: "{app}\desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: desktop
 Source: "{#Payload}\server\*"; DestDir: "{app}\server"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
 Source: "{#Payload}\station\*"; DestDir: "{app}\station"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
@@ -114,32 +115,6 @@ begin
   end;
 end;
 
-function DirectoryHasEntries(Directory: String): Boolean;
-var Item: TFindRec;
-begin
-  Result := False;
-  if not FindFirst(AddBackslash(Directory) + '*', Item) then Exit;
-  try
-    repeat
-      if (Item.Name <> '.') and (Item.Name <> '..') then begin
-        Result := True;
-        Exit;
-      end;
-    until not FindNext(Item);
-  finally
-    FindClose(Item);
-  end;
-end;
-
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-begin
-  Result := '';
-  if WizardIsComponentSelected('vm') and
-      (DirectoryHasEntries(ExpandConstant('{commonappdata}\FileExportVM')) or
-       DirExists(ExpandConstant('{autopf}\FileExportVM-PostgreSQL'))) then
-    Result := '发现已有单机验收数据。请使用干净的虚拟机快照，以免覆盖已有环境。';
-end;
-
 function SetupLogDescription: String;
 var LogPath: String;
 begin
@@ -148,6 +123,49 @@ begin
     Result := '安装器日志：' + LogPath
   else
     Result := '安装器日志不可用，请保留此对话框的错误详情。';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code, Index: Integer;
+  Args, Failure: String;
+  Captured: TExecOutput;
+  Started: Boolean;
+begin
+  Result := '';
+  if not RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1') and
+     not (WizardIsComponentSelected('vm') and
+       (DirExists(ExpandConstant('{commonappdata}\FileExportVM')) or
+        DirExists(ExpandConstant('{autopf}\FileExportVM-PostgreSQL')))) then Exit;
+
+  ExtractTemporaryFile('Remove-FileExportForReinstall.ps1');
+  Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
+    ExpandConstant('{tmp}\Remove-FileExportForReinstall.ps1') + '" -AppDir "' + ExpandConstant('{app}') + '"';
+  if WizardIsComponentSelected('vm') then Args := Args + ' -WithDatabase';
+  Log('Uninstalling the previous FileExport installation before copying the new release.');
+  try
+    Started := ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args,
+      ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code, Captured);
+  except
+    Result := '无法运行旧版卸载程序。' + #13#10 + GetExceptionMessage + #13#10 + SetupLogDescription;
+    Exit;
+  end;
+  if not Started then begin
+    Result := '无法启动旧版卸载程序。' + #13#10 + SysErrorMessage(Code) + #13#10 + SetupLogDescription;
+    Exit;
+  end;
+  Failure := '';
+  for Index := 0 to GetArrayLength(Captured.StdOut) - 1 do begin
+    Log(Captured.StdOut[Index]);
+    if Pos('UNINSTALL_FAILED: ', Captured.StdOut[Index]) = 1 then
+      Failure := Copy(Captured.StdOut[Index], 19, 360);
+  end;
+  for Index := 0 to GetArrayLength(Captured.StdErr) - 1 do begin
+    Log(Captured.StdErr[Index]);
+    if Failure = '' then Failure := Copy(Captured.StdErr[Index], 1, 360);
+  end;
+  if Code <> 0 then Result := '旧版卸载失败，退出码 ' + IntToStr(Code) + '。' + #13#10 +
+    Failure + #13#10 + SetupLogDescription;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

@@ -43,7 +43,7 @@ $scanService = 'FileExportScan'
 $stationService = 'FileExportStation'
 if ((Test-Path -LiteralPath $pgHome) -or
     (Get-Service -Name $databaseService,$apiService,$scanService,$stationService -ErrorAction SilentlyContinue)) {
-    throw '发现已有安装或保留的数据。单机验收请使用干净的虚拟机快照。'
+    throw '检测到旧版服务或数据库程序尚未完成卸载，请查看本次安装日志。'
 }
 foreach ($usedPort in @($port,7443)) {
     if (Get-NetTCPConnection -State Listen -LocalPort $usedPort -ErrorAction SilentlyContinue) {
@@ -97,7 +97,7 @@ if (Test-Path -LiteralPath $root) {
     $existing = Get-Item -LiteralPath $root -Force
     if (!$existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         (Get-ChildItem -LiteralPath $root -Force | Select-Object -First 1)) {
-        throw '验收根目录已有内容或不是普通目录，请保留数据并使用干净的虚拟机快照。'
+        throw '旧版数据尚未移入备份目录，或验收数据路径不是普通目录。'
     }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     try {

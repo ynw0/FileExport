@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)] [string] $PublishedPayload,
     [Parameter(Mandatory)] [string] $PostgreSqlInstaller,
     [Parameter(Mandatory)] [string] $OutputDirectory,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.1.2'
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.1.3'
 )
 $ErrorActionPreference = 'Stop'
 $compiler = (Get-Item -LiteralPath $InnoCompiler).FullName
@@ -31,7 +31,7 @@ $stage = Join-Path $buildRoot 'windows'
 New-Item -ItemType Directory -Path $stage | Out-Null
 $utf8Bom = [Text.UTF8Encoding]::new($true)
 foreach ($script in @('FileExportSetup.iss','Install-FileExportVm.ps1','Register-FileExportService.ps1',
-    'ServiceRegistration.ps1','New-PrivateWinUsbInf.ps1')) {
+    'ServiceRegistration.ps1','New-PrivateWinUsbInf.ps1','Remove-FileExportForReinstall.ps1')) {
     $contents = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $script))
     [IO.File]::WriteAllText((Join-Path $stage $script), $contents, $utf8Bom)
 }
