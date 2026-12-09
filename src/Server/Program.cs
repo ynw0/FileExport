@@ -32,6 +32,13 @@ if (args.FirstOrDefault() == "scan")
     worker.Services.AddSingleton(files);
     worker.Services.AddSingleton(new DocumentTools(builder.Configuration));
     worker.Services.AddHostedService<ScanWorker>();
+    if (builder.Configuration["FileRetentionDays"] is { } value)
+    {
+        if (!int.TryParse(value, out int days) || days is < 1 or > 36500)
+            throw new InvalidOperationException("FileRetentionDays 必须是 1 至 36500 的整数。");
+        worker.Services.AddHostedService(services => new FileRetentionWorker(database, files,
+            TimeSpan.FromDays(days), services.GetRequiredService<ILogger<FileRetentionWorker>>()));
+    }
     await worker.Build().RunAsync();
     return;
 }
@@ -72,4 +79,6 @@ RequestApi.Map(app);
 DeliveryApi.Map(app);
 AuditApi.Map(app);
 AccountApi.Map(app);
+NotificationApi.Map(app);
+MediaAdministration.Map(app);
 await app.RunAsync();

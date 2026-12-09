@@ -123,6 +123,15 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             : connection.Command(transaction, sql, id, actor.Id);
         if (await command.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("当前用户或状态不允许此操作。");
         await AuditAsync(connection, transaction, id, actor.Id, action, ct);
+        if (reviewer)
+        {
+            // 决定和通知同时提交，避免客户端离线期间错过审批结果。
+            await using var notice = connection.Command(transaction, """
+                INSERT INTO approval_notification(request_id,user_id,kind)
+                SELECT id,requester_id,status FROM export_request WHERE id=$1
+                """, id);
+            await notice.ExecuteNonQueryAsync(ct);
+        }
         await transaction.CommitAsync(ct);
         return Results.NoContent();
     }
@@ -166,18 +175,28 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         if (!actor.Has("Approver")) return Results.StatusCode(403);
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var command = connection.Command(null, """
-            SELECT f.preview_key,f.preview_pages,f.file_name FROM request_file f JOIN export_request r ON r.id=f.request_id
+            SELECT f.preview_key,f.preview_pages,f.file_name,r.purge_started_at FROM request_file f
+              JOIN export_request r ON r.id=f.request_id
             WHERE r.id=$1 AND f.id=$2 AND r.reviewer_id=$3 AND f.scan_status='Complete'
               AND r.status IN ('Review','Approved','Rejected','Exporting','Delivered','NeedsReview')
             """, id, fileId, actor.Id);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct) || reader.IsDBNull(0)) return Results.NotFound();
+        if (!reader.IsDBNull(3)) return Results.StatusCode(410);
         var key = reader.GetGuid(0);
-        if (page is null) return Results.File(files.Preview(fileId, key), "text/plain; charset=utf-8");
+        if (page is null) return OpenPreview(files.Preview(fileId, key), "text/plain; charset=utf-8");
         if (page.Value < 1 || page.Value > reader.GetInt32(1)) return Results.NotFound();
         var extension = Path.GetExtension(reader.GetString(2)).ToLowerInvariant();
-        return Results.File(Path.Combine(files.PreviewPages(fileId, key), $"{page.Value}.image"),
+        return OpenPreview(Path.Combine(files.PreviewPages(fileId, key), $"{page.Value}.image"),
             extension is ".jpg" or ".jpeg" ? "image/jpeg" : "image/png");
+    }
+
+    private static IResult OpenPreview(string path, string contentType)
+    {
+        // 已打开的预览可正常读完，同时允许留存任务移除过期路径。
+        try { return Results.File(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete), contentType); }
+        catch (FileNotFoundException) { return Results.NotFound(); }
+        catch (DirectoryNotFoundException) { return Results.NotFound(); }
     }
 
     internal static async Task AuditAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

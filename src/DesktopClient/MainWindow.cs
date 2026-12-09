@@ -14,7 +14,7 @@ internal sealed partial class MainWindow : Window
     private FrameworkElement? page;
     private bool busy;
     private readonly System.Windows.Threading.DispatcherTimer alerts = new() { Interval = TimeSpan.FromSeconds(20) };
-    private readonly HashSet<Guid> seenApprovals = [];
+    private TabItem? notificationTab;
     private bool polling;
 
     internal MainWindow(Gateway api, bool station)
@@ -36,15 +36,11 @@ internal sealed partial class MainWindow : Window
         root.Children.Add(status);
         alerts.Tick += async (_, _) =>
         {
-            if (busy || polling || api.Token is not { } token) return;
+            if (busy || polling || notificationTab is not { } tab || api.Token is null) return;
             polling = true;
             try
             {
-                var ready = await api.GetAsync<ExportRow[]>("exports/mine");
-                if (api.Token != token) return;
-                int count = ready.Count(row => seenApprovals.Add(row.Id));
-                if (count > 0)
-                    status.Text = $"{count} 项申请审批已通过，请前往输出机。";
+                await RefreshNotificationCountAsync(tab);
             }
             catch (System.IO.IOException) { }
             catch (System.Net.Http.HttpRequestException) { }
@@ -58,7 +54,7 @@ internal sealed partial class MainWindow : Window
     private void ShowLogin()
     {
         alerts.Stop();
-        seenApprovals.Clear();
+        notificationTab = null;
         header.Children.Clear();
         var login = new TextBox { Width = 300, HorizontalAlignment = HorizontalAlignment.Left };
         var password = new PasswordBox { Width = 300, HorizontalAlignment = HorizontalAlignment.Left };
@@ -100,9 +96,22 @@ internal sealed partial class MainWindow : Window
         }
         if (!station && session.Roles.Contains("Approver")) Add("待我审批", ReviewScreen());
         if (!station && session.Roles.Contains("Auditor")) Add("审计", AuditScreen());
-        if (!station && session.Roles.Contains("Admin")) Add("账号管理", AccountScreen());
+        if (!station && session.Roles.Contains("Admin"))
+        {
+            Add("账号管理", AccountScreen());
+            Add("介质处置", MediaAdministrationScreen());
+        }
         if (station && session.Roles.Contains("Admin")) Add("介质绑定", BindingScreen(session.Login));
-        if (!station && session.Roles.Contains("Applicant")) alerts.Start();
+        if (!station && session.Roles.Contains("Applicant"))
+        {
+            var tab = new TabItem { Header = "通知" };
+            var screen = NotificationsScreen(tab);
+            tab.Content = screen.Item1;
+            tabs.Items.Add(tab);
+            loads.Add(screen.Item2);
+            notificationTab = tab;
+            alerts.Start();
+        }
         SetPage(tabs);
         tabs.SelectionChanged += async (_, args) =>
         {

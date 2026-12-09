@@ -1,0 +1,95 @@
+using Npgsql;
+
+namespace FileExport.Server;
+
+internal static class MediaAdministration
+{
+    internal static void Map(WebApplication app)
+    {
+        var routes = RequestApi.UserRoutes(app, "/media-management");
+        routes.MapGet("/", ListAsync);
+        routes.MapPost("/{stationId:guid}/{bindingId:guid}/retire", RetireAsync);
+    }
+
+    private static async Task<IResult> ListAsync(HttpContext http, NpgsqlDataSource database, CancellationToken ct)
+    {
+        if (!RequestApi.User(http).Has("Admin")) return Results.StatusCode(403);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var command = connection.Command(null, """
+            SELECT b.station_id,b.id,b.asset_tag,b.state,b.released_at,
+                d.id,d.request_id,d.state,u.login,a.reason
+            FROM media_binding b
+            LEFT JOIN LATERAL (
+                SELECT id,request_id,state,actor_id FROM delivery WHERE binding_id=b.id
+                ORDER BY started_at DESC,id DESC LIMIT 1
+            ) d ON true
+            LEFT JOIN app_user u ON u.id=d.actor_id
+            LEFT JOIN binding_audit a ON a.binding_id=b.id AND a.action IN ('ReportLost','Quarantine')
+            WHERE b.released_at IS NULL OR b.state IN ('Lost','NeedsReview')
+            ORDER BY b.released_at IS NOT NULL,coalesce(b.released_at,b.bound_at) DESC,b.id LIMIT 200
+            """);
+        var result = new List<MediaView>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            result.Add(new MediaView(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
+                reader.IsDBNull(4) ? null : reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetGuid(5),
+                reader.IsDBNull(6) ? null : reader.GetGuid(6), reader.IsDBNull(7) ? null : reader.GetString(7),
+                reader.IsDBNull(8) ? null : reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9)));
+        }
+        return Results.Ok(result);
+    }
+
+    private static async Task<IResult> RetireAsync(HttpContext http, Guid stationId, Guid bindingId,
+        RetireMedia input, NpgsqlDataSource database, CancellationToken ct)
+    {
+        var actor = RequestApi.User(http);
+        if (!actor.Has("Admin")) return Results.StatusCode(403);
+        if (input.OperationId == Guid.Empty || string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Length > 500 ||
+            !Allowed(input.Action, input.ExpectedState))
+            return Results.BadRequest("请选择可处理的介质状态并填写处置原因。");
+
+        var reason = input.Reason.Trim();
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        // 和领取、清理、绑定使用同一机器行锁，不与活动作业交错变更。
+        await using var station = connection.Command(tx, "SELECT id FROM station WHERE id=$1 FOR UPDATE", stationId);
+        if (await station.ExecuteScalarAsync(ct) is null) return Results.NotFound();
+        await using var authorized = connection.Command(tx, """
+            SELECT 1 FROM app_user u JOIN user_role r ON r.user_id=u.id
+            WHERE u.id=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
+            """, actor.Id);
+        if (await authorized.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+
+        await using var previous = connection.Command(tx, """
+            SELECT binding_id=$2 AND operator_id=$3 AND action=$4 AND reason=$5
+            FROM binding_audit a JOIN media_binding b ON a.binding_id=b.id
+            WHERE a.operation_id=$1 AND b.station_id=$6
+            """, input.OperationId, bindingId, actor.Id, input.Action, reason, stationId);
+        if (await previous.ExecuteScalarAsync(ct) is bool same)
+            return same ? Results.NoContent() : Results.Conflict("操作编号已用于其他处置。");
+
+        await using var update = connection.Command(tx, """
+            UPDATE media_binding SET state=$4,released_at=clock_timestamp()
+            WHERE id=$1 AND station_id=$2 AND state=$3 AND released_at IS NULL
+            """, bindingId, stationId, input.ExpectedState, input.Action == "ReportLost" ? "Lost" : "NeedsReview");
+        if (await update.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("盘状态已变化，请刷新后重试。");
+
+        // 保留借出周期与交付结论。退役仅释放输出机绑定，旧盘身份由数据库永久隔离。
+        await using var audit = connection.Command(tx, """
+            INSERT INTO binding_audit(binding_id,operator_id,action,operation_id,reason) VALUES ($1,$2,$3,$4,$5)
+            ON CONFLICT(operation_id) DO NOTHING
+            """, bindingId, actor.Id, input.Action, input.OperationId, reason);
+        if (await audit.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("操作编号已用于其他处置。");
+        await tx.CommitAsync(ct);
+        return Results.NoContent();
+    }
+
+    private static bool Allowed(string action, string state) =>
+        (action, state) is ("ReportLost", "Available" or "CheckedOut" or "NeedsReview") or
+            ("Quarantine", "NeedsReview");
+
+    private sealed record RetireMedia(Guid OperationId, string Action, string ExpectedState, string Reason);
+    private sealed record MediaView(Guid StationId, Guid BindingId, string AssetTag, string State, DateTime? ReleasedAt,
+        Guid? LastJob, Guid? LastRequest, string? DeliveryState, string? LastOperator, string? Reason);
+}

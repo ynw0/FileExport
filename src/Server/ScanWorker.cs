@@ -70,7 +70,10 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
                 ) THEN 'ScanBlocked' ELSE 'Review' END
                 WHERE r.id=$1 AND NOT EXISTS (
                     SELECT 1 FROM request_file f WHERE f.request_id=r.id AND f.scan_status='Pending')
-                RETURNING id,status
+                RETURNING id,status,requester_id
+            ), notices AS (
+                INSERT INTO approval_notification(request_id,user_id,kind)
+                SELECT id,requester_id,status FROM changed WHERE status='ScanBlocked'
             )
             INSERT INTO workflow_audit(request_id,action) SELECT id,status FROM changed
             """, request);

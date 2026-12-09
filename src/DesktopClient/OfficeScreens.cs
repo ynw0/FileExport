@@ -161,8 +161,8 @@ internal sealed partial class MainWindow
 
     private (FrameworkElement, Func<Task>) AuditScreen()
     {
-        var table = Table(("时间", "LocalTime"), ("动作", "Action"), ("人员", "User"), ("盘号", "Asset"),
-            ("文件", "FileNames"), ("申请编号", "Request"));
+        var table = Table(("时间", "LocalTime"), ("动作", "Description"), ("人员", "User"), ("盘号", "Asset"),
+            ("文件", "FileNames"), ("申请编号", "Request"), ("处置原因", "Reason"));
         var person = new TextBox { MinWidth = 120 };
         var asset = new TextBox { MinWidth = 120 };
         var file = new TextBox { MinWidth = 200 };

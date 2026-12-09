@@ -103,6 +103,7 @@ internal sealed class Gateway(Uri address) : IDisposable
                 403 => "当前账号无权执行此操作。",
                 404 => "找不到所选记录。",
                 409 => "记录状态已变化，请刷新后重试。",
+                410 => "该申请的预览已到期清理。",
                 413 => "文件超过上传大小限制。",
                 429 => "操作过于频繁，请稍后再试。",
                 _ => $"服务器返回 HTTP {(int)response.StatusCode}。"
@@ -131,8 +132,14 @@ internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, st
     };
 }
 internal sealed record ExportRow(Guid Id, string Recipient, string Purpose, DateTime CreatedAt);
-internal sealed record AuditRow(DateTime Time, string Action, Guid Request, string User, Guid? Station, string? Asset, string[] Files)
+internal sealed record AuditRow(DateTime Time, string Action, Guid? Request, string User, Guid? Station, string? Asset,
+    string? Reason, string[] Files)
 {
     public DateTime LocalTime => Time.ToLocalTime();
     public string FileNames => string.Join("、", Files);
+    public string Description => Action switch
+    {
+        "Bind" => "绑定专用盘", "Release" => "解除绑定", "ReportLost" => "挂失",
+        "Quarantine" => "隔离退役", "FileContentPurged" => "清理到期内容", _ => Action
+    };
 }
