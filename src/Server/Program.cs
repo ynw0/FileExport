@@ -2,8 +2,15 @@ using FileExport.Server;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Npgsql;
+using System.Threading.RateLimiting;
 
-var builder = WebApplication.CreateBuilder(args);
+var standalone = args.FirstOrDefault() is "provision" or "scan";
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = standalone ? [] : args,
+    ContentRootPath = AppContext.BaseDirectory
+});
+if (OperatingSystem.IsWindows()) builder.Services.AddWindowsService();
 var connection = builder.Configuration.GetConnectionString("FileExport")
     ?? throw new InvalidOperationException("缺少 ConnectionStrings__FileExport。");
 await using var database = NpgsqlDataSource.Create(connection);
@@ -15,12 +22,54 @@ if (args.FirstOrDefault() == "provision")
     return;
 }
 
+var files = new RequestFiles(builder.Configuration["FileLibrary"]
+    ?? throw new InvalidOperationException("缺少 FileLibrary 文件库目录。"));
+if (args.FirstOrDefault() == "scan")
+{
+    var worker = Host.CreateApplicationBuilder();
+    if (OperatingSystem.IsWindows()) worker.Services.AddWindowsService();
+    worker.Services.AddSingleton(database);
+    worker.Services.AddSingleton(files);
+    worker.Services.AddSingleton(new DocumentTools(builder.Configuration));
+    worker.Services.AddHostedService<ScanWorker>();
+    await worker.Build().RunAsync();
+    return;
+}
+
+builder.WebHost.ConfigureKestrel(options =>
+    options.Limits.MaxRequestBodySize = RequestFiles.MaxSize);
 builder.WebHost.ConfigureKestrel(options => options.ConfigureHttpsDefaults(https =>
     https.ClientCertificateMode = ClientCertificateMode.AllowCertificate));
 builder.Services.AddSingleton(database);
 builder.Services.AddSingleton(passwords);
 builder.Services.AddSingleton<BindingStore>();
+builder.Services.AddSingleton(files);
+builder.Services.AddSingleton<Sessions>();
+builder.Services.AddSingleton<RequestStore>();
+builder.Services.AddSingleton<DeliveryStore>();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = 429;
+    options.AddPolicy("credentials", http => RateLimitPartition.GetFixedWindowLimiter(
+        http.Connection.RemoteIpAddress?.ToString() ?? "",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 12, Window = TimeSpan.FromMinutes(1) }));
+});
 
 var app = builder.Build();
+app.Use(async (http, next) =>
+{
+    if (!http.Request.IsHttps)
+    {
+        http.Response.StatusCode = 403;
+        return;
+    }
+    http.Response.Headers.CacheControl = "no-store";
+    await next();
+});
+app.UseRateLimiter();
 BindingApi.Map(app);
+RequestApi.Map(app);
+DeliveryApi.Map(app);
+AuditApi.Map(app);
+AccountApi.Map(app);
 await app.RunAsync();

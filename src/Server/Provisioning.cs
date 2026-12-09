@@ -23,11 +23,15 @@ internal static class Provisioning
             return;
         }
 
-        if (args is not ["admin", var login] || string.IsNullOrWhiteSpace(login) ||
+        var login = args.ElementAtOrDefault(1) ?? "";
+        var roles = args is ["admin", _] ? new[] { "Admin" } : args.Skip(2).Distinct().ToArray();
+        if (args.FirstOrDefault() is not ("admin" or "user") || roles.Length == 0 ||
+            roles.Any(role => role is not ("Applicant" or "Approver" or "Admin" or "Auditor")) ||
+            string.IsNullOrWhiteSpace(login) ||
             login.Length > 120 || login.Contains(':') || login != login.Trim())
-            throw new ArgumentException("用法：provision admin <账号> 或 provision station <机器UUID> <公钥证书文件>");
+            throw new ArgumentException("用法：provision user <账号> <Applicant|Approver|Admin|Auditor> [其他角色] 或 provision station <机器UUID> <公钥证书文件>");
 
-        Console.Write("新管理员口令：");
+        Console.Write("新账号口令：");
         var secret = new StringBuilder();
         while (true)
         {
@@ -45,11 +49,12 @@ internal static class Provisioning
             WITH created AS (
                 INSERT INTO app_user(id, login, password_hash) VALUES ($1,$2,$3) RETURNING id
             )
-            INSERT INTO user_role(user_id, role) SELECT id, 'Admin' FROM created
+            INSERT INTO user_role(user_id, role) SELECT id, unnest($4::text[]) FROM created
             """);
         create.Parameters.Add(new NpgsqlParameter { Value = Guid.NewGuid() });
         create.Parameters.Add(new NpgsqlParameter { Value = login });
         create.Parameters.Add(new NpgsqlParameter { Value = passwords.HashPassword(login, secret.ToString()) });
+        create.Parameters.Add(new NpgsqlParameter { Value = roles });
         secret.Clear();
         await create.ExecuteNonQueryAsync();
     }

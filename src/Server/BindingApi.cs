@@ -12,9 +12,9 @@ internal static class BindingApi
         routes.MapGet("/current", (Guid stationId, HttpContext http, BindingStore store) =>
             HandleAsync(stationId, http, store, false, null, null));
         routes.MapPost("", (Guid stationId, BindRequest request, HttpContext http, BindingStore store) =>
-            HandleAsync(stationId, http, store, true, request, null));
+            HandleAsync(stationId, http, store, true, request, null)).RequireRateLimiting("credentials");
         routes.MapDelete("/{bindingId:guid}", (Guid stationId, Guid bindingId, HttpContext http, BindingStore store) =>
-            HandleAsync(stationId, http, store, true, null, bindingId));
+            HandleAsync(stationId, http, store, true, null, bindingId)).RequireRateLimiting("credentials");
     }
 
     private static async Task<IResult> HandleAsync(Guid stationId, HttpContext http, BindingStore store,

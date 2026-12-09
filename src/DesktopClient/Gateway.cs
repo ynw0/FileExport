@@ -1,0 +1,138 @@
+using System.IO;
+using System.IO.Pipes;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+
+namespace FileExport.DesktopClient;
+
+internal sealed class Gateway(Uri address) : IDisposable
+{
+    private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false })
+        { BaseAddress = address, Timeout = TimeSpan.FromMinutes(5) };
+
+    internal string? Token { get; set; }
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    internal async Task<T> GetAsync<T>(string path)
+    {
+        using var response = await SendAsync(HttpMethod.Get, path);
+        return await response.Content.ReadFromJsonAsync<T>(Json) ?? throw new InvalidDataException("服务器返回空数据。");
+    }
+
+    internal async Task<string> GetTextAsync(string path)
+    {
+        using var response = await SendAsync(HttpMethod.Get, path);
+        return await response.Content.ReadAsStringAsync();
+    }
+
+    internal async Task<byte[]> GetImageAsync(string path)
+    {
+        using var response = await SendAsync(HttpMethod.Get, path);
+        return await response.Content.ReadAsByteArrayAsync();
+    }
+
+    internal async Task<Session> LoginAsync(string login, string password)
+    {
+        using var response = await SendAsync(HttpMethod.Post, "session", JsonContent.Create(new { login, password }));
+        return await response.Content.ReadFromJsonAsync<Session>(Json) ?? throw new InvalidDataException("登录响应为空。");
+    }
+
+    internal async Task PostAsync(string path, object? payload = null)
+    {
+        using var response = await SendAsync(HttpMethod.Post, path, payload is null ? null : JsonContent.Create(payload));
+    }
+
+    internal async Task PutAsync(string path, object payload)
+    {
+        using var response = await SendAsync(HttpMethod.Put, path, JsonContent.Create(payload));
+    }
+
+    internal async Task LogoutAsync()
+    {
+        try { using var response = await SendAsync(HttpMethod.Delete, "session"); }
+        finally { Token = null; }
+    }
+
+    internal async Task UploadAsync(Guid request, string file)
+    {
+        await using var source = File.OpenRead(file);
+        using var body = new StreamContent(source);
+        using var message = new HttpRequestMessage(HttpMethod.Put, $"requests/{request:D}/files/{Guid.NewGuid():D}");
+        message.Content = body;
+        message.Headers.Add("X-File-Name", Uri.EscapeDataString(Path.GetFileName(file)));
+        using var response = await SendAsync(message);
+    }
+
+    internal static async Task<string> StationAsync(object request)
+    {
+        using var pipe = new NamedPipeClientStream(".", "FileExportStation",
+            PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
+            PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
+        await pipe.ConnectAsync(3000);
+        var owner = pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
+        if (!new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null).Equals(owner))
+            throw new IOException("无法确认本机输出服务身份。");
+        pipe.ReadMode = PipeTransmissionMode.Message;
+        await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(request, Json));
+        var bytes = new byte[8192];
+        int length = await pipe.ReadAsync(bytes);
+        if (length == 0 || !pipe.IsMessageComplete) throw new IOException("输出服务未返回完整结果。");
+        return Encoding.UTF8.GetString(bytes, 0, length);
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content = null)
+    {
+        using var message = new HttpRequestMessage(method, path) { Content = content };
+        return await SendAsync(message);
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message)
+    {
+        if (Token is not null) message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+        var response = await http.SendAsync(message);
+        if (response.IsSuccessStatusCode) return response;
+        using (response)
+        {
+            string reason = (int)response.StatusCode switch
+            {
+                401 => "账号、口令或会话无效。",
+                403 => "当前账号无权执行此操作。",
+                404 => "找不到所选记录。",
+                409 => "记录状态已变化，请刷新后重试。",
+                413 => "文件超过上传大小限制。",
+                429 => "操作过于频繁，请稍后再试。",
+                _ => $"服务器返回 HTTP {(int)response.StatusCode}。"
+            };
+            throw new IOException(reason);
+        }
+    }
+
+    public void Dispose() => http.Dispose();
+}
+
+internal sealed record Session(string Token, string Login, string[] Roles);
+internal sealed record Reviewer(Guid Id, string Login);
+internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages)
+{
+    public string Result => ScanMessage ?? (ScanStatus switch { "Complete" => "已检测", _ => "待检测" });
+}
+internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
+    string Status, string? Decision, DateTime CreatedAt, FileRow[] Files)
+{
+    public string State => Status switch
+    {
+        "Draft" => "草稿", "Scanning" => "检测中", "ScanBlocked" => "检测不完整", "Review" => "待审批",
+        "Approved" => "审批已通过，请前往输出机", "Rejected" => "已驳回", "Canceled" => "已撤销",
+        "Exporting" => "正在导出", "Delivered" => "已导出", "NeedsReview" => "待核对", _ => Status
+    };
+}
+internal sealed record ExportRow(Guid Id, string Recipient, string Purpose, DateTime CreatedAt);
+internal sealed record AuditRow(DateTime Time, string Action, Guid Request, string User, Guid? Station, string? Asset, string[] Files)
+{
+    public DateTime LocalTime => Time.ToLocalTime();
+    public string FileNames => string.Join("、", Files);
+}

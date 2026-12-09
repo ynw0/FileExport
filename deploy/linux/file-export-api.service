@@ -1,0 +1,21 @@
+[Unit]
+Description=File Export API
+After=postgresql.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=fileexport
+Group=fileexport
+UMask=0007
+EnvironmentFile=/etc/file-export/api.env
+WorkingDirectory=/opt/file-export/server
+ExecStart=/usr/bin/dotnet /opt/file-export/server/Server.dll
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/file-export/library
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,75 @@
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+
+namespace FileExport.StationService;
+
+internal sealed record StationCommand(string Action, string? Token, Guid? RequestId, string? Login, string? Password,
+    string? AssetTag, Guid? BindingId);
+
+internal sealed class StationWorker(StationCoordinator station, ILogger<StationWorker> logger) : BackgroundService
+{
+    internal const string PipeName = "FileExportStation";
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(ListenAsync(stoppingToken), PollAsync(stoppingToken));
+
+    private async Task ListenAsync(CancellationToken ct)
+    {
+        var acl = new PipeSecurity();
+        using var identity = WindowsIdentity.GetCurrent();
+        var serviceAccount = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+        if (!serviceAccount.Equals(identity.User))
+            throw new InvalidOperationException("输出机服务必须以 LocalService 账户启动。");
+        acl.SetOwner(serviceAccount);
+        acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Deny));
+        acl.AddAccessRule(new PipeAccessRule(serviceAccount,
+            PipeAccessRights.FullControl, AccessControlType.Allow));
+        acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.InteractiveSid, null),
+            PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize, AccessControlType.Allow));
+        while (!ct.IsCancellationRequested)
+        {
+            using var pipe = NamedPipeServerStreamAcl.Create(PipeName, PipeDirection.InOut, 1,
+                PipeTransmissionMode.Message, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 8192, 8192, acl);
+            await pipe.WaitForConnectionAsync(ct);
+            try
+            {
+                using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                var bytes = new byte[8192];
+                int count = await pipe.ReadAsync(bytes, readTimeout.Token);
+                if (count == 0 || !pipe.IsMessageComplete) continue;
+                var request = JsonSerializer.Deserialize<StationCommand>(bytes.AsSpan(0, count), Json);
+                if (request is null) continue;
+                var message = await station.HandleAsync(request, ct);
+                await pipe.WriteAsync(Encoding.UTF8.GetBytes(message), ct);
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning("输出端命令未完成。异常类型 {ErrorType}", error.GetType().Name);
+                if (pipe.IsConnected)
+                {
+                    try { await pipe.WriteAsync(Encoding.UTF8.GetBytes("操作中断，请检查输出机与服务端状态。"), ct); }
+                    catch (IOException) { }
+                }
+            }
+        }
+    }
+
+    private async Task PollAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        while (await timer.WaitForNextTickAsync(ct))
+        {
+            try { await station.PollAsync(ct); }
+            catch (Exception error) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning("介质状态轮询未完成。异常类型 {ErrorType}", error.GetType().Name);
+            }
+        }
+    }
+}

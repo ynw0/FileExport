@@ -1,0 +1,194 @@
+using Npgsql;
+
+namespace FileExport.Server;
+
+internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files)
+{
+    internal async Task<IResult> ReviewersAsync(Actor actor, CancellationToken ct)
+    {
+        if (!actor.Has("Applicant")) return Results.StatusCode(403);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var command = connection.Command(null, """
+            SELECT u.id,u.login FROM app_user u JOIN user_role r ON r.user_id=u.id
+            WHERE u.enabled AND r.role='Approver' AND u.id<>$1 ORDER BY u.login
+            """, actor.Id);
+        var result = new List<Reviewer>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) result.Add(new(reader.GetGuid(0), reader.GetString(1)));
+        return Results.Ok(result);
+    }
+
+    internal async Task<IResult> CreateAsync(Actor actor, NewRequest input, CancellationToken ct)
+    {
+        if (!actor.Has("Applicant")) return Results.StatusCode(403);
+        if (input.Id == Guid.Empty || input.ReviewerId == actor.Id ||
+            string.IsNullOrWhiteSpace(input.Recipient) || input.Recipient.Length > 256 ||
+            string.IsNullOrWhiteSpace(input.Purpose) || input.Purpose.Length > 2000)
+            return Results.BadRequest("请填写接收方、用途和另一位审批人。");
+
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var command = connection.Command(null, """
+            INSERT INTO export_request(id,requester_id,reviewer_id,recipient,purpose,status)
+            SELECT $1,$2,u.id,$4,$5,'Draft' FROM app_user u JOIN user_role r ON r.user_id=u.id
+            WHERE u.id=$3 AND u.enabled AND r.role='Approver'
+            ON CONFLICT(id) DO NOTHING
+            """, input.Id, actor.Id, input.ReviewerId, input.Recipient.Trim(), input.Purpose.Trim());
+        if (await command.ExecuteNonQueryAsync(ct) == 1) return Results.Ok(input.Id);
+        await using var existing = connection.Command(null, """
+            SELECT 1 FROM export_request WHERE id=$1 AND requester_id=$2 AND reviewer_id=$3
+              AND recipient=$4 AND purpose=$5 AND status='Draft'
+            """, input.Id, actor.Id, input.ReviewerId, input.Recipient.Trim(), input.Purpose.Trim());
+        return await existing.ExecuteScalarAsync(ct) is null
+            ? Results.Conflict("审批人不可用或申请编号已被占用。") : Results.Ok(input.Id);
+    }
+
+    internal async Task<IResult> UploadAsync(Actor actor, Guid requestId, Guid fileId, string name,
+        Stream stream, CancellationToken ct)
+    {
+        if (!actor.Has("Applicant")) return Results.StatusCode(403);
+        if (fileId == Guid.Empty || !RequestFiles.ValidName(name)) return Results.BadRequest("文件名不合法。");
+
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using var request = connection.Command(transaction, """
+            SELECT 1 FROM export_request WHERE id=$1 AND requester_id=$2 AND status='Draft' FOR UPDATE
+            """, requestId, actor.Id);
+        if (await request.ExecuteScalarAsync(ct) is null) return Results.NotFound();
+        await using var existing = connection.Command(transaction, """
+            SELECT id,file_name FROM request_file WHERE request_id=$1
+            """, requestId);
+        int count = 0;
+        await using (var reader = await existing.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                if (reader.GetGuid(0) == fileId && reader.GetString(1) == name) return Results.Ok(fileId);
+                if (string.Equals(reader.GetString(1), name, StringComparison.OrdinalIgnoreCase))
+                    return Results.Conflict("同一申请不能包含同名文件。");
+                count++;
+            }
+        }
+        if (count >= 20) return Results.BadRequest("单次申请最多上传 20 个文件。");
+
+        // 存储键由服务器生成，避免不同账户提交相同文件编号时改写原件。
+        var storageId = Guid.NewGuid();
+        (long Length, string Digest) saved;
+        try { saved = await files.SaveAsync(storageId, stream, ct); }
+        catch (InvalidDataException error) { return Results.BadRequest(error.Message); }
+
+        try
+        {
+            await using var insert = connection.Command(transaction, """
+                INSERT INTO request_file(id,request_id,file_name,length,sha256,storage_id)
+                VALUES ($1,$2,$3,$4,$5,$6)
+                """, fileId, requestId, name, saved.Length, saved.Digest, storageId);
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            File.Delete(files.Original(storageId));
+            return Results.Conflict("文件编号或名称已被占用。");
+        }
+        // 提交结果不明确时保留原件，按数据库记录对账。
+        await transaction.CommitAsync(ct);
+        return Results.Ok(fileId);
+    }
+
+    internal async Task<IResult> ChangeAsync(Actor actor, Guid id, string action, string? message, CancellationToken ct)
+    {
+        bool reviewer = action is "Approve" or "Reject";
+        if (!actor.Has(reviewer ? "Approver" : "Applicant")) return Results.StatusCode(403);
+        if (message is null || message.Length > 2000 || (action == "Reject" && string.IsNullOrWhiteSpace(message)))
+            return Results.BadRequest("请填写驳回原因，意见限 2000 字。");
+
+        string sql = action switch
+        {
+            "Submit" => """
+                UPDATE export_request SET status='Scanning' WHERE id=$1 AND requester_id=$2 AND status='Draft'
+                  AND EXISTS (SELECT 1 FROM request_file WHERE request_id=$1)
+                """,
+            "Cancel" => """
+                UPDATE export_request SET status='Canceled' WHERE id=$1 AND requester_id=$2
+                  AND status IN ('Draft','Scanning','ScanBlocked','Review','Approved')
+                """,
+            _ => """
+                UPDATE export_request SET status=$3,decision_message=$4,decided_at=clock_timestamp()
+                WHERE id=$1 AND reviewer_id=$2 AND status='Review'
+                """
+        };
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using var command = reviewer
+            ? connection.Command(transaction, sql, id, actor.Id, action == "Approve" ? "Approved" : "Rejected", message.Trim())
+            : connection.Command(transaction, sql, id, actor.Id);
+        if (await command.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("当前用户或状态不允许此操作。");
+        await AuditAsync(connection, transaction, id, actor.Id, action, ct);
+        await transaction.CommitAsync(ct);
+        return Results.NoContent();
+    }
+
+    internal async Task<IResult> ListAsync(Actor actor, bool review, CancellationToken ct)
+    {
+        if (!actor.Has(review ? "Approver" : "Applicant")) return Results.StatusCode(403);
+        var predicate = review ? "r.reviewer_id=$1 AND r.status IN ('Review','Approved','Rejected','Exporting','Delivered','NeedsReview')"
+            : "r.requester_id=$1";
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var command = connection.Command(null, $"""
+            WITH selected AS (
+                SELECT r.* FROM export_request r WHERE {predicate} ORDER BY r.created_at DESC, r.id LIMIT 100
+            )
+            SELECT r.id,owner.login,reviewer.login,r.recipient,r.purpose,r.status,r.decision_message,r.created_at,
+                   f.id,f.file_name,f.length,f.scan_status,f.scan_message,f.findings::text,f.preview_pages
+            FROM selected r JOIN app_user owner ON owner.id=r.requester_id
+              JOIN app_user reviewer ON reviewer.id=r.reviewer_id LEFT JOIN request_file f ON f.request_id=r.id
+            ORDER BY r.created_at DESC,r.id,f.file_name
+            """, actor.Id);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var result = new List<RequestView>();
+        List<RequestFileView>? items = null;
+        while (await reader.ReadAsync(ct))
+        {
+            var id = reader.GetGuid(0);
+            if (result.Count == 0 || result[^1].Id != id)
+            {
+                items = [];
+                result.Add(new(id, reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4),
+                    reader.GetString(5), OptionalText(reader, 6), reader.GetDateTime(7), items));
+            }
+            if (!reader.IsDBNull(8)) items!.Add(new(reader.GetGuid(8), reader.GetString(9), reader.GetInt64(10),
+                reader.GetString(11), OptionalText(reader, 12), OptionalText(reader, 13), reader.GetInt32(14)));
+        }
+        return Results.Ok(result);
+    }
+
+    internal async Task<IResult> PreviewAsync(Actor actor, Guid id, Guid fileId, int? page, CancellationToken ct)
+    {
+        if (!actor.Has("Approver")) return Results.StatusCode(403);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var command = connection.Command(null, """
+            SELECT f.preview_key,f.preview_pages,f.file_name FROM request_file f JOIN export_request r ON r.id=f.request_id
+            WHERE r.id=$1 AND f.id=$2 AND r.reviewer_id=$3 AND f.scan_status='Complete'
+              AND r.status IN ('Review','Approved','Rejected','Exporting','Delivered','NeedsReview')
+            """, id, fileId, actor.Id);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct) || reader.IsDBNull(0)) return Results.NotFound();
+        var key = reader.GetGuid(0);
+        if (page is null) return Results.File(files.Preview(fileId, key), "text/plain; charset=utf-8");
+        if (page.Value < 1 || page.Value > reader.GetInt32(1)) return Results.NotFound();
+        var extension = Path.GetExtension(reader.GetString(2)).ToLowerInvariant();
+        return Results.File(Path.Combine(files.PreviewPages(fileId, key), $"{page.Value}.image"),
+            extension is ".jpg" or ".jpeg" ? "image/jpeg" : "image/png");
+    }
+
+    internal static async Task AuditAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        Guid requestId, Guid actorId, string action, CancellationToken ct)
+    {
+        await using var audit = connection.Command(transaction, """
+            INSERT INTO workflow_audit(request_id,actor_id,action) VALUES ($1,$2,$3)
+            """, requestId, actorId, action);
+        await audit.ExecuteNonQueryAsync(ct);
+    }
+
+    private static string? OptionalText(NpgsqlDataReader reader, int column) =>
+        reader.IsDBNull(column) ? null : reader.GetString(column);
+}

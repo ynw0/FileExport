@@ -1,4 +1,6 @@
 <Solution>
   <Project Path="src/MediaPolicy/MediaPolicy.csproj" />
   <Project Path="src/Server/Server.csproj" />
+  <Project Path="src/DesktopClient/DesktopClient.csproj" />
+  <Project Path="src/StationService/StationService.csproj" />
 </Solution>

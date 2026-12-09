@@ -1,0 +1,24 @@
+[Unit]
+Description=File Export isolated scanner
+After=postgresql.service
+
+[Service]
+User=fileexport-scan
+Group=fileexport
+UMask=0007
+EnvironmentFile=/etc/file-export/scan.env
+WorkingDirectory=/opt/file-export/server
+ExecStart=/usr/bin/dotnet /opt/file-export/server/Server.dll scan
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/var/lib/file-export/library
+MemoryMax=1536M
+CPUQuota=200%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
