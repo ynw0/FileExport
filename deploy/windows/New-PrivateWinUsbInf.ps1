@@ -10,10 +10,15 @@ param(
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw '设备安装描述必须在 Windows 上生成。' }
 if ($DriverVersion.Build -lt 0 -or $DriverVersion.Revision -lt 0) { throw '驱动版本需要四段数字。' }
-$account = [System.Security.Principal.NTAccount]::new('NT SERVICE\FileExportStation')
-$sid = $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
-$vid = $VendorId.ToUpperInvariant()
-$pid = $ProductId.ToUpperInvariant()
+# 使用 Windows 计算服务 SID，签名工作站无需注册或启动输出服务。
+$sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
+$serviceInfo = & $sc showsid FileExportStation
+if ($LASTEXITCODE -ne 0) { throw 'Windows 未能计算输出服务 SID。' }
+$sidMatches = [regex]::Matches(($serviceInfo -join "`n"), '\bS-1-5-80-(?:[0-9]+-){4}[0-9]+\b')
+if ($sidMatches.Count -ne 1) { throw '无法确定唯一的输出服务 SID。' }
+$sid = [System.Security.Principal.SecurityIdentifier]::new($sidMatches[0].Value).Value
+$mediaVendorHex = $VendorId.ToUpperInvariant()
+$mediaProductHex = $ProductId.ToUpperInvariant()
 $date = $DriverDate.ToString('MM/dd/yyyy', [cultureinfo]::InvariantCulture)
 $folder = Get-Item -LiteralPath $OutputDirectory
 if (!$folder.PSIsContainer) { throw '输出路径须为已存在的目录。' }
@@ -57,7 +62,7 @@ Provider="FileExport"
 DeviceName="FileExport Private Transfer Media"
 '@
 $source = $source.Replace('@DATE@', $date).Replace('@VERSION@', $DriverVersion.ToString())
-$source = $source.Replace('@VID@', $vid).Replace('@PID@', $pid).Replace('@SID@', $sid)
+$source = $source.Replace('@VID@', $mediaVendorHex).Replace('@PID@', $mediaProductHex).Replace('@SID@', $sid)
 $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew)
 try {
     $bytes = [Text.Encoding]::ASCII.GetBytes($source)

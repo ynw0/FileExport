@@ -33,10 +33,7 @@ internal sealed class BulkDisk : IDisposable
                 throw new InvalidDataException("仅支持有序列号的单接口专用盘。");
             // 核对全配置树，拒绝存在其他设置或非数据端点的设备。
             var fullConfiguration = ReadDescriptor(2, 0, 0, BinaryPrimitives.ReadUInt16LittleEndian(config.AsSpan(2)));
-            if (fullConfiguration.Length != 32 || fullConfiguration[9] != 9 || fullConfiguration[10] != 4 ||
-                fullConfiguration[12] != 0 || fullConfiguration[13] != 2 ||
-                fullConfiguration[14] != 8 || fullConfiguration[15] != 6 || fullConfiguration[16] != 0x50)
-                throw new InvalidDataException("专用盘未使用单接口 USB BOT。");
+            var endpoints = ValidateConfiguration(config, fullConfiguration);
             var languages = ReadDescriptor(3, 0, 0, 255);
             if (languages.Length < 4 || languages[1] != 3) throw new InvalidDataException("设备序列号语言表无效。");
             var serial = ReadDescriptor(3, descriptor[16], BinaryPrimitives.ReadUInt16LittleEndian(languages.AsSpan(2)), 255);
@@ -49,14 +46,16 @@ internal sealed class BulkDisk : IDisposable
 
             Require(WinUsb_QueryPipe(usb, 0, 0, out var first));
             Require(WinUsb_QueryPipe(usb, 0, 1, out var second));
-            if (first.Type != 2 || second.Type != 2 || ((first.Id ^ second.Id) & 0x80) == 0)
-                throw new InvalidDataException("专用盘缺少一对 USB 批量数据端点。");
-            (bulkIn, bulkOut) = (first.Id & 0x80) != 0 ? (first.Id, second.Id) : (second.Id, first.Id);
+            if (first.Type != 2 || second.Type != 2 ||
+                !((first.Id == endpoints.In && second.Id == endpoints.Out) ||
+                  (first.Id == endpoints.Out && second.Id == endpoints.In)))
+                throw new InvalidDataException("WinUSB 提供的批量端点与设备描述符不一致。");
+            (bulkIn, bulkOut) = (endpoints.In, endpoints.Out);
             uint timeout = 3000;
             Require(WinUsb_SetPipePolicy(usb, bulkIn, 3, 4, ref timeout));
             Require(WinUsb_SetPipePolicy(usb, bulkOut, 3, 4, ref timeout));
             var lun = new byte[1];
-            var getMaxLun = new SetupPacket { RequestType = 0xa1, Request = 0xfe, Index = fullConfiguration[11], Length = 1 };
+            var getMaxLun = new SetupPacket { RequestType = 0xa1, Request = 0xfe, Index = endpoints.InterfaceNumber, Length = 1 };
             Require(WinUsb_ControlTransfer(usb, getMaxLun, lun, 1, out var lunLength, 0));
             if (lunLength != 1 || lun[0] != 0)
                 throw new InvalidDataException("专用盘必须只有一个可用的逻辑设备。");
@@ -80,6 +79,53 @@ internal sealed class BulkDisk : IDisposable
             Dispose();
             throw;
         }
+    }
+
+    private static (byte InterfaceNumber, byte In, byte Out) ValidateConfiguration(
+        ReadOnlySpan<byte> header, ReadOnlySpan<byte> configuration)
+    {
+        if (configuration.Length < 32 || configuration[0] != 9 ||
+            !configuration[..9].SequenceEqual(header) ||
+            BinaryPrimitives.ReadUInt16LittleEndian(configuration[2..]) != configuration.Length ||
+            configuration[9] != 9 || configuration[10] != 4 || configuration[12] != 0 ||
+            configuration[13] != 2 || configuration[14] != 8 || configuration[15] != 6 || configuration[16] != 0x50)
+            throw new InvalidDataException("专用盘未使用单接口 USB BOT。");
+
+        int offset = 18;
+        var first = ReadBulkEndpoint(configuration, ref offset);
+        var second = ReadBulkEndpoint(configuration, ref offset);
+        if (offset != configuration.Length || first.HasCompanion != second.HasCompanion ||
+            ((first.Id ^ second.Id) & 0x80) == 0)
+            throw new InvalidDataException("配置必须只含一对相反方向的批量端点。");
+        return (first.Id & 0x80) != 0
+            ? (configuration[11], first.Id, second.Id)
+            : (configuration[11], second.Id, first.Id);
+    }
+
+    private static (byte Id, bool HasCompanion) ReadBulkEndpoint(ReadOnlySpan<byte> configuration, ref int offset)
+    {
+        if (configuration.Length - offset < 7 || configuration[offset] != 7 ||
+            configuration[offset + 1] != 5 || configuration[offset + 3] != 2)
+            throw new InvalidDataException("专用盘端点描述符无效。");
+        var id = configuration[offset + 2];
+        var maxPacketSize = BinaryPrimitives.ReadUInt16LittleEndian(configuration[(offset + 4)..]);
+        if ((id & 0x70) != 0 || (id & 0x0f) == 0 || maxPacketSize is not (8 or 16 or 32 or 64 or 512 or 1024))
+            throw new InvalidDataException("专用盘批量端点参数无效。");
+        offset += 7;
+
+        // USB 3 可在批量端点后附伴随描述符。BOT 仅接受不启用 streams 的伴随描述符。
+        bool hasCompanion = configuration.Length - offset >= 2 && configuration[offset + 1] == 0x30;
+        if (hasCompanion)
+        {
+            if (configuration.Length - offset < 6 || configuration[offset] != 6 ||
+                configuration[offset + 2] > 15 || configuration[offset + 3] != 0 ||
+                configuration[offset + 4] != 0 || configuration[offset + 5] != 0 || maxPacketSize != 1024)
+                throw new InvalidDataException("专用盘的 SuperSpeed 批量端点描述符无效。");
+            offset += 6;
+        }
+        else if (maxPacketSize == 1024)
+            throw new InvalidDataException("SuperSpeed 批量端点缺少伴随描述符。");
+        return (id, hasCompanion);
     }
 
     internal void Transfer(uint first, byte[] data, bool read)
