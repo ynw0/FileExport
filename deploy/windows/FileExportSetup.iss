@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.1"
 #endif
 [Setup]
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
@@ -113,17 +113,48 @@ begin
   end;
 end;
 
+function DirectoryHasEntries(Directory: String): Boolean;
+var Item: TFindRec;
+begin
+  Result := False;
+  if not FindFirst(AddBackslash(Directory) + '*', Item) then Exit;
+  try
+    repeat
+      if (Item.Name <> '.') and (Item.Name <> '..') then begin
+        Result := True;
+        Exit;
+      end;
+    until not FindNext(Item);
+  finally
+    FindClose(Item);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if WizardIsComponentSelected('vm') and
-      (DirExists(ExpandConstant('{commonappdata}\FileExportVM')) or
+      (DirectoryHasEntries(ExpandConstant('{commonappdata}\FileExportVM')) or
        DirExists(ExpandConstant('{autopf}\FileExportVM-PostgreSQL'))) then
     Result := '发现已有单机验收数据。请使用干净的虚拟机快照，以免覆盖已有环境。';
 end;
 
+function SetupLogDescription: String;
+var LogPath: String;
+begin
+  LogPath := ExpandConstant('{log}');
+  if (LogPath <> '') and FileExists(LogPath) then
+    Result := '安装器日志：' + LogPath
+  else
+    Result := '安装器日志不可用，请保留此对话框的错误详情。';
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
-var Code: Integer; Args: String;
+var
+  Code, Index: Integer;
+  Args, Phase, Failure, Line: String;
+  Captured: TExecOutput;
+  Started: Boolean;
 begin
   if (CurStep <> ssPostInstall) or not WizardIsComponentSelected('vm') then Exit;
   WizardForm.StatusLabel.Caption := '正在初始化本机数据库、账号与服务，请稍候…';
@@ -131,10 +162,43 @@ begin
     '" -AppDir "' + ExpandConstant('{app}') + '" -PostgreSqlInstaller "' +
     ExpandConstant('{app}\tools\postgresql-installer.exe') + '" -HardwareId "' +
     Trim(OptionsPage.Values[1]) + '"';
-  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code) then
-    RaiseException('无法启动单机验收配置程序。');
-  if Code <> 0 then RaiseException('单机验收配置未完成，退出码 ' + IntToStr(Code) +
-    '。安装日志位于 ' + ExpandConstant('{commonappdata}\FileExportVM\Setup.log') + '。');
+  Log('Launching FileExport VM configuration. The installer log exists before PowerShell starts.');
+  try
+    Started := ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args,
+      ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code, Captured);
+  except
+    RaiseException('无法捕获单机配置输出。' + GetExceptionMessage + #13#10 + SetupLogDescription);
+  end;
+  if not Started then
+    RaiseException('无法启动单机配置。' + SysErrorMessage(Code) + #13#10 + SetupLogDescription);
+
+  Phase := '';
+  Failure := '';
+  for Index := 0 to GetArrayLength(Captured.StdOut) - 1 do begin
+    Line := Trim(Captured.StdOut[Index]);
+    if Pos('FILEEXPORT_STEP: ', Line) = 1 then begin
+      Phase := Copy(Line, 18, Length(Line));
+      Log(Line);
+    end;
+  end;
+  for Index := 0 to GetArrayLength(Captured.StdErr) - 1 do begin
+    Line := Trim(Captured.StdErr[Index]);
+    { 脚本启动后只记录主动脱敏的错误，原生子程序输出留在受限的详细日志。 }
+    if (Line <> '') and (Pos('FILEEXPORT_ERROR: ', Line) = 1) then begin
+      Failure := Copy(Line, 19, 360);
+      Log(Line);
+    end else if (Line <> '') and (Phase = '') then begin
+      Log('PowerShell startup: ' + Line);
+      if Failure = '' then Failure := Copy(Line, 1, 360);
+    end;
+  end;
+  if Captured.Error then Log('The captured process output is incomplete.');
+  if Code <> 0 then begin
+    if Phase = '' then Phase := 'PowerShell 启动';
+    if Failure = '' then Failure := '配置程序未返回可显示的错误详情。';
+    RaiseException('单机验收安装失败，阶段 ' + Phase + '，退出码 ' + IntToStr(Code) +
+      '。' + #13#10 + Failure + #13#10 + SetupLogDescription);
+  end;
 end;
 
 procedure RemoveLocalService(Name: String);

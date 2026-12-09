@@ -5,6 +5,22 @@ param(
     [Parameter(Mandatory)] [ValidatePattern('^USB\\VID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4}$')] [string] $HardwareId
 )
 $ErrorActionPreference = 'Stop'
+$phase = 'preflight'
+$privateValues = [System.Collections.Generic.List[string]]::new()
+trap {
+    $reason = $_.Exception.GetBaseException().Message
+    foreach ($value in $privateValues) { $reason = $reason.Replace($value,'[redacted]') }
+    [Console]::Error.WriteLine(('FILEEXPORT_ERROR: phase={0}; id={1}; {2}' -f $phase,$_.FullyQualifiedErrorId,$reason))
+    exit 1
+}
+
+function Set-SetupPhase {
+    param([string] $Name)
+    $script:phase = $Name
+    [Console]::WriteLine("FILEEXPORT_STEP: $Name")
+}
+
+Set-SetupPhase 'preflight'
 $root = Join-Path $env:ProgramData 'FileExportVM'
 $pgHome = Join-Path $env:ProgramFiles 'FileExportVM-PostgreSQL'
 $pgData = Join-Path $root 'postgres'
@@ -18,7 +34,7 @@ $databaseService = 'FileExportVM-PostgreSQL'
 $apiService = 'FileExportApi'
 $scanService = 'FileExportScan'
 $stationService = 'FileExportStation'
-if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $pgHome) -or
+if ((Test-Path -LiteralPath $pgHome) -or
     (Get-Service -Name $databaseService,$apiService,$scanService,$stationService -ErrorAction SilentlyContinue)) {
     throw '发现已有安装或保留的数据。单机验收请使用干净的虚拟机快照。'
 }
@@ -29,7 +45,7 @@ foreach ($usedPort in @($port,7443)) {
 }
 
 function Set-PrivatePath {
-    param([string] $Path, [string[]] $Accounts, [string] $Rights = 'ReadAndExecute')
+    param([string] $Path, [string[]] $Accounts = @(), [string] $Rights = 'ReadAndExecute')
     $acl = Get-Acl -LiteralPath $Path
     $acl.SetAccessRuleProtection($true,$false)
     $admin = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
@@ -37,7 +53,8 @@ function Set-PrivatePath {
     $acl.SetOwner($admin)
     foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRuleSpecific($rule) }
     $inherit = if ((Get-Item -LiteralPath $Path).PSIsContainer) { 'ContainerInherit,ObjectInherit' } else { 'None' }
-    foreach ($account in @($admin,$system) + @($Accounts)) {
+    $namedAccounts = @($Accounts | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+    foreach ($account in @($admin,$system) + $namedAccounts) {
         $permission = if ($account -is [System.Security.Principal.SecurityIdentifier]) { 'FullControl' } else { $Rights }
         $identity = if ($account -is [System.Security.Principal.IdentityReference]) { $account } else {
             [System.Security.Principal.NTAccount]::new($account)
@@ -66,11 +83,37 @@ function Register-VirtualService {
     Invoke-Sc @('create',$Name,"binPath= $bin",'start= demand',"obj= NT SERVICE\$Name")
 }
 
-function New-Secret { [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N') }
+function New-Secret {
+    $secret = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
+    $privateValues.Add($secret)
+    return $secret
+}
 
-New-Item -ItemType Directory -Path $root | Out-Null
+Set-SetupPhase 'data-directory'
+if (Test-Path -LiteralPath $root) {
+    # 上一次在配置初始 ACL 前失败时，可能只留下空目录。保留所有已有内容。
+    $existing = Get-Item -LiteralPath $root -Force
+    if (!$existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-ChildItem -LiteralPath $root -Force | Select-Object -First 1)) {
+        throw '验收根目录已有内容或不是普通目录，请保留数据并使用干净的虚拟机快照。'
+    }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $owner = (Get-Acl -LiteralPath $root).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($owner -notin @('S-1-5-18','S-1-5-32-544',$identity.User.Value)) {
+            throw '上次留下的数据目录不属于当前管理员或系统，无法安全复用。'
+        }
+    }
+    finally { $identity.Dispose() }
+}
+else { New-Item -ItemType Directory -Path $root | Out-Null }
 Set-PrivatePath -Path $root
+if (((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    (Get-ChildItem -LiteralPath $root -Force | Select-Object -First 1)) {
+    throw '验收根目录在初始化期间发生变化，保留现有内容并停止安装。'
+}
 Start-Transcript -LiteralPath (Join-Path $root 'Setup.log') | Out-Null
+Set-SetupPhase 'postgres-install'
 $dbSecret = New-Secret
 $apiSecret = New-Secret
 $scanSecret = New-Secret
@@ -96,6 +139,7 @@ try {
 }
 finally { Remove-Item -LiteralPath $optionFile -ErrorAction SilentlyContinue }
 
+Set-SetupPhase 'database-schema'
 $psql = Join-Path $pgHome 'bin\psql.exe'
 $env:PGPASSWORD = $dbSecret
 function Invoke-Sql {
@@ -129,6 +173,7 @@ GRANT INSERT ON workflow_audit,approval_notification TO fileexport_scan;
 }
 finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
 
+Set-SetupPhase 'local-certificates'
 $ca = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileExport VM Local CA' -CertStoreLocation 'Cert:\LocalMachine\My' -KeyUsage CertSign,CRLSign -TextExtension '2.5.29.19={critical}{text}ca=1&pathlength=0' -NotAfter (Get-Date).AddYears(2)
 $caFile = Join-Path $root 'vm-ca.cer'
 Export-Certificate -Cert $ca -FilePath $caFile | Out-Null
@@ -145,6 +190,7 @@ $adminSecret = New-Secret
 $requesterSecret = New-Secret
 $reviewerSecret = New-Secret
 $machine = [Guid]::NewGuid().ToString()
+Set-SetupPhase 'application-accounts'
 $env:ConnectionStrings__FileExport = "Host=127.0.0.1;Port=$port;Database=fileexport;Username=postgres;Password=$dbSecret"
 function Provision-User {
     param([string] $Login, [string] $Secret, [string[]] $Roles)
@@ -160,6 +206,7 @@ try {
 }
 finally { Remove-Item Env:ConnectionStrings__FileExport -ErrorAction SilentlyContinue }
 
+Set-SetupPhase 'windows-services'
 $apiConfig = Join-Path $root 'api.json'
 $scanConfig = Join-Path $root 'scan.json'
 Register-VirtualService $apiService $server ('--config "{0}"' -f $apiConfig)
@@ -227,6 +274,7 @@ $accounts = Join-Path $root 'Accounts.txt'
 ) | Set-Content -LiteralPath $accounts -Encoding UTF8
 Set-PrivatePath -Path $accounts
 
+Set-SetupPhase 'service-readiness'
 foreach ($service in @($apiService,$scanService,$stationService)) {
     Start-Service -Name $service
     Set-Service -Name $service -StartupType Automatic
