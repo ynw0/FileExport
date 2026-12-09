@@ -20,8 +20,9 @@ public sealed class PrivateUsbMedia : IDisposable
         if (!Regex.IsMatch(qualifiedHardwareId, @"\AUSB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\z",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             throw new ArgumentException("必须为专用盘明确指定单一 WinUSB 硬件 ID。");
-        if (!Path.IsPathFullyQualified(stationDirectory))
-            throw new ArgumentException("输出服务数据目录必须为绝对路径。");
+        if (!Path.IsPathFullyQualified(stationDirectory) ||
+            new DriveInfo(Path.GetPathRoot(stationDirectory)!).DriveType != DriveType.Fixed)
+            throw new ArgumentException("输出服务数据目录必须为本机固定存储的绝对路径。");
         hardwareId = qualifiedHardwareId;
         ledgerPath = Path.Combine(stationDirectory, "physical-media.json");
         serviceSid = (SecurityIdentifier)new NTAccount(StationSecurity.AccountName).Translate(typeof(SecurityIdentifier));
@@ -70,17 +71,43 @@ public sealed class PrivateUsbMedia : IDisposable
 
     private void EnsurePrivateDirectory(string path)
     {
-        for (DirectoryInfo? directory = new(path); directory is not null; directory = directory.Parent)
-            if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                throw new InvalidOperationException("输出服务数据目录必须预先创建，且路径不能经过链接。");
-        var access = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
         var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        bool Allowed(IdentityReference? identity) => serviceSid.Equals(identity) || administrators.Equals(identity) || system.Equals(identity);
+        var trustedInstaller = new NTAccount(@"NT SERVICE\TrustedInstaller").Translate(typeof(SecurityIdentifier));
+        bool Allowed(IdentityReference? identity) => serviceSid.Equals(identity) || administrators.Equals(identity) ||
+            system.Equals(identity) || trustedInstaller.Equals(identity);
+
+        var root = new DirectoryInfo(path);
+        var access = ReadDirectoryAccess(root);
+        var rules = access.GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>();
         if (!Allowed(access.GetOwner(typeof(SecurityIdentifier))) || !access.AreAccessRulesProtected ||
-            access.GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>()
-                .Any(rule => rule.AccessControlType == AccessControlType.Allow && !Allowed(rule.IdentityReference)))
+            rules.Any(rule => rule.AccessControlType == AccessControlType.Allow && !Allowed(rule.IdentityReference)) ||
+            !rules.Any(rule => rule.AccessControlType == AccessControlType.Allow && serviceSid.Equals(rule.IdentityReference) &&
+                (rule.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify &&
+                !rule.PropagationFlags.HasFlag(PropagationFlags.InheritOnly)))
             throw new UnauthorizedAccessException("任务日志和待写文件目录的 ACL 未按输出服务要求隔离。");
+
+        const FileSystemRights replace = FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership | (FileSystemRights)0x10000000;
+        for (var parent = root.Parent; parent is not null; parent = parent.Parent)
+        {
+            var parentAccess = ReadDirectoryAccess(parent);
+            if (!Allowed(parentAccess.GetOwner(typeof(SecurityIdentifier))) ||
+                parentAccess.GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>()
+                    .Any(rule => rule.AccessControlType == AccessControlType.Allow && !Allowed(rule.IdentityReference) &&
+                        !rule.PropagationFlags.HasFlag(PropagationFlags.InheritOnly) && (rule.FileSystemRights & replace) != 0))
+                throw new UnauthorizedAccessException("输出服务数据目录的父路径可被其他账号替换。");
+        }
+    }
+
+    private static DirectorySecurity ReadDirectoryAccess(DirectoryInfo directory)
+    {
+        if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidOperationException("输出服务数据目录必须预先创建，且路径不能经过链接。");
+        var access = directory.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+        if (new RawSecurityDescriptor(access.GetSecurityDescriptorBinaryForm(), 0).DiscretionaryAcl is null)
+            throw new UnauthorizedAccessException("输出服务数据目录路径缺少受限的访问控制表。");
+        return access;
     }
 
     public MediaWriteResult Write(Guid job, string instance, string serial, string attachment,
