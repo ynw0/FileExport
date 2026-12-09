@@ -81,8 +81,8 @@ if ($PSCmdlet.ShouldProcess($name, '注册服务')) {
         Assert-StationProgramTree -EntryPoint $file
         # 虚拟账户以服务名为身份，设备 SDDL 和数据 ACL 授予同一主体。
         $account = 'NT SERVICE\FileExportStation'
-        & sc.exe create $name "binPath= $binaryPath" 'start= demand' "obj= $account"
-        if ($LASTEXITCODE -ne 0) { throw '注册输出服务失败。' }
+        . (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
+        New-FileExportVirtualService -Name $name -BinaryPath $binaryPath
         $sid = [System.Security.Principal.NTAccount]::new($account).Translate([System.Security.Principal.SecurityIdentifier])
         $acl = [System.Security.AccessControl.DirectorySecurity]::new()
         $acl.SetAccessRuleProtection($true, $false)

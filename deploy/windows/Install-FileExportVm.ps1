@@ -5,6 +5,13 @@ param(
     [Parameter(Mandatory)] [ValidatePattern('^USB\\VID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4}$')] [string] $HardwareId
 )
 $ErrorActionPreference = 'Stop'
+$consoleEncoding = [Text.UTF8Encoding]::new($false)
+$outputWriter = [IO.StreamWriter]::new([Console]::OpenStandardOutput(),$consoleEncoding,1024,$true)
+$errorWriter = [IO.StreamWriter]::new([Console]::OpenStandardError(),$consoleEncoding,1024,$true)
+$outputWriter.AutoFlush = $true
+$errorWriter.AutoFlush = $true
+[Console]::SetOut($outputWriter)
+[Console]::SetError($errorWriter)
 $phase = 'preflight'
 $privateValues = [System.Collections.Generic.List[string]]::new()
 trap {
@@ -71,16 +78,11 @@ function Write-Json {
     Set-PrivatePath -Path $Path -Accounts $Accounts
 }
 
-function Invoke-Sc {
-    param([string[]] $Arguments)
-    & sc.exe @Arguments | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Windows 服务配置失败：$($Arguments[0])" }
-}
-
 function Register-VirtualService {
     param([string] $Name, [string] $Executable, [string] $Arguments)
     $bin = '"' + $Executable + '" ' + $Arguments
-    Invoke-Sc @('create',$Name,"binPath= $bin",'start= demand',"obj= NT SERVICE\$Name")
+    Set-SetupPhase "windows-services.$Name"
+    New-FileExportVirtualService -Name $Name -BinaryPath $bin
 }
 
 function New-Secret {
@@ -207,6 +209,7 @@ try {
 finally { Remove-Item Env:ConnectionStrings__FileExport -ErrorAction SilentlyContinue }
 
 Set-SetupPhase 'windows-services'
+. (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
 $apiConfig = Join-Path $root 'api.json'
 $scanConfig = Join-Path $root 'scan.json'
 Register-VirtualService $apiService $server ('--config "{0}"' -f $apiConfig)
@@ -214,6 +217,7 @@ Register-VirtualService $scanService $server ('scan --config "{0}"' -f $scanConf
 $stationFolder = Split-Path -Parent $station
 & icacls.exe $stationFolder '/setowner' '*S-1-5-32-544' '/T' '/Q' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw '无法设置输出服务发布目录的受信所有者。' }
+Set-SetupPhase 'windows-services.FileExportStation'
 & (Join-Path $AppDir 'tools\Register-FileExportService.ps1') -Mode Station -Executable $station -StationData $stationData
 $apiAccount = "NT SERVICE\$apiService"
 $scanAccount = "NT SERVICE\$scanService"

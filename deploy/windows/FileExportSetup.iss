@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.1"
+  #define AppVersion "0.1.2"
 #endif
 [Setup]
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
@@ -47,6 +47,7 @@ Source: "{#Payload}\server\*"; DestDir: "{app}\server"; Flags: ignoreversion rec
 Source: "{#Payload}\station\*"; DestDir: "{app}\station"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
 Source: "Install-FileExportVm.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "Register-FileExportService.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
+Source: "ServiceRegistration.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "New-PrivateWinUsbInf.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "{#PostgreSqlInstaller}"; DestDir: "{app}\tools"; DestName: "postgresql-installer.exe"; Flags: ignoreversion; Components: vm
 Source: "..\部署与设备接入.md"; DestDir: "{app}"; Flags: ignoreversion
