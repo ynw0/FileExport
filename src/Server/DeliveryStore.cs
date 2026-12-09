@@ -71,8 +71,12 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var command = connection.Command(null, """
             SELECT f.storage_id FROM delivery d JOIN station s ON s.id=d.station_id
+              JOIN export_request r ON r.id=d.request_id
+              JOIN app_user u ON u.id=d.actor_id
               JOIN request_file f ON f.request_id=d.request_id
             WHERE d.id=$1 AND f.id=$2 AND s.id=$3 AND s.certificate_sha256=$4 AND s.enabled AND d.state='Writing'
+              AND r.cancel_requested_at IS NULL AND d.physical_write_started_at IS NULL
+              AND u.enabled AND EXISTS (SELECT 1 FROM user_role WHERE user_id=u.id AND role='Applicant')
             """, jobId, fileId, station.Id, station.Fingerprint);
         return await command.ExecuteScalarAsync(ct) is Guid id
             ? Results.File(files.Original(id), "application/octet-stream") : Results.NotFound();
@@ -85,10 +89,35 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         if (!await LockStationAsync(connection, tx, station, ct)) return Results.StatusCode(403);
         var delivery = await ReadDeliveryAsync(connection, tx, station, job, ct);
         if (delivery is null) return Results.NotFound();
+        if (input.Action is "BeginWrite" or "AuthorizeEject" or "Uncertain")
+        {
+            // 授权物理操作或释放介质前，和申请人撤销使用同一申请行锁。
+            await using var cancellation = connection.Command(tx, """
+                SELECT r.cancel_requested_at IS NOT NULL OR NOT u.enabled OR NOT EXISTS (
+                    SELECT 1 FROM user_role WHERE user_id=u.id AND role='Applicant')
+                FROM export_request r JOIN app_user u ON u.id=r.requester_id
+                WHERE r.id=$1 FOR UPDATE OF r FOR SHARE OF u
+                """, delivery.RequestId);
+            var canceled = await cancellation.ExecuteScalarAsync(ct) is true;
+            if (input.Action is "BeginWrite" or "AuthorizeEject")
+            {
+                var grant = await AuthorizeOperationAsync(connection, tx, delivery, job, input.Action, canceled, ct);
+                if (grant) await tx.CommitAsync(ct);
+                return grant ? Results.NoContent() : Results.Conflict("原申请已撤销或设备操作状态已变化。");
+            }
+            if (delivery.State == "Canceled") return Results.NoContent();
+            if (delivery.State == "Writing" && !delivery.PhysicalWriteStarted)
+            {
+                await ReleaseBeforeWriteAsync(connection, tx, delivery, job, canceled, ct);
+                await tx.CommitAsync(ct);
+                return Results.NoContent();
+            }
+        }
 
         if (input.Action == "FileVerified")
         {
-            if (delivery.State != "Writing" || input.FileId is null) return Results.Conflict();
+            if (delivery.State != "Writing" || !delivery.PhysicalWriteStarted || input.FileId is null)
+                return Results.Conflict();
             await using var file = connection.Command(tx, """
                 INSERT INTO delivery_item(delivery_id,file_id)
                 SELECT $1,id FROM request_file WHERE id=$2 AND request_id=$3
@@ -111,7 +140,7 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
             if (state is null) return Results.BadRequest();
             if (delivery.State == state) return Results.NoContent();
 
-            if (state == "ReadyToEject" && delivery.State == "Writing")
+            if (state == "ReadyToEject" && delivery.State == "Writing" && delivery.PhysicalWriteStarted)
             {
                 await using var missing = connection.Command(tx, """
                     SELECT 1 FROM request_file f WHERE f.request_id=$1 AND NOT EXISTS (
@@ -120,7 +149,7 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
                     """, delivery.RequestId, job);
                 if (await missing.ExecuteScalarAsync(ct) is not null) return Results.Conflict("存在尚未核验的文件。");
             }
-            else if (!(state == "Delivered" && delivery.State == "ReadyToEject") &&
+            else if (!(state == "Delivered" && delivery.State == "ReadyToEject" && delivery.EjectAuthorized) &&
                      !(state == "NeedsReview" && delivery.State is ("Writing" or "ReadyToEject")))
                 return Results.Conflict();
 
@@ -141,6 +170,42 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         }
         await tx.CommitAsync(ct);
         return Results.NoContent();
+    }
+
+    private static async Task<bool> AuthorizeOperationAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        DeliveryRow delivery, Guid job, string action, bool canceled, CancellationToken ct)
+    {
+        var write = action == "BeginWrite";
+        if (delivery.State != (write ? "Writing" : "ReadyToEject")) return false;
+        // 写入授权只颁发一次。弹出授权允许重试，由介质组件根据同一任务返回实际结果。
+        if (write && delivery.PhysicalWriteStarted) return false;
+        if (!write && delivery.EjectAuthorized) return true;
+        if (canceled) return false;
+
+        await using var grant = connection.Command(tx, write
+            ? "UPDATE delivery SET physical_write_started_at=clock_timestamp() WHERE id=$1"
+            : "UPDATE delivery SET eject_authorized_at=clock_timestamp() WHERE id=$1", job);
+        await grant.ExecuteNonQueryAsync(ct);
+        await AuditAsync(connection, tx, job, action, ct);
+        return true;
+    }
+
+    private static async Task ReleaseBeforeWriteAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        DeliveryRow delivery, Guid job, bool canceled, CancellationToken ct)
+    {
+        await using var release = connection.Command(tx, """
+            WITH closed AS (
+                UPDATE delivery SET state='Canceled' WHERE id=$1 RETURNING id
+            ), freed AS (
+                UPDATE media_binding SET state='Available' WHERE id=$2 AND state='Writing'
+                RETURNING id
+            )
+            UPDATE export_request SET status=$3 WHERE id=$4 AND status='Exporting'
+                AND EXISTS (SELECT 1 FROM closed) AND EXISTS (SELECT 1 FROM freed)
+            """, job, delivery.BindingId, canceled ? "Canceled" : "Approved", delivery.RequestId);
+        if (await release.ExecuteNonQueryAsync(ct) != 1)
+            throw new InvalidOperationException("写入前释放的作业状态不一致。");
+        await AuditAsync(connection, tx, job, canceled ? "Cancel" : "ReleasedBeforeWrite", ct);
     }
 
     internal async Task<IResult> ReturnAsync(StationIdentity station, Guid job, ReturnEvent input, CancellationToken ct)
@@ -202,9 +267,14 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         StationIdentity station, Guid job, CancellationToken ct)
     {
         await using var command = connection.Command(tx,
-            "SELECT request_id,binding_id,state FROM delivery WHERE id=$1 AND station_id=$2 FOR UPDATE", job, station.Id);
+            """
+            SELECT request_id,binding_id,state,physical_write_started_at IS NOT NULL,eject_authorized_at IS NOT NULL
+            FROM delivery WHERE id=$1 AND station_id=$2 FOR UPDATE
+            """, job, station.Id);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? new(reader.GetGuid(0),reader.GetGuid(1),reader.GetString(2)) : null;
+        return await reader.ReadAsync(ct)
+            ? new(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetBoolean(3), reader.GetBoolean(4))
+            : null;
     }
 
     private static async Task AuditAsync(NpgsqlConnection connection, NpgsqlTransaction tx, Guid job, string action, CancellationToken ct)
@@ -216,5 +286,5 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private sealed record DeliveryRow(Guid RequestId, Guid BindingId, string State);
+    private sealed record DeliveryRow(Guid RequestId, Guid BindingId, string State, bool PhysicalWriteStarted, bool EjectAuthorized);
 }

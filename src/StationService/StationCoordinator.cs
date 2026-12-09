@@ -121,9 +121,19 @@ internal sealed class StationCoordinator
         var staged = new List<StagedFile>();
         foreach (var file in files)
             staged.Add(await DownloadAsync(pending.Id, file, ct));
-        await bridge.ExecuteAsync(Operation(pending, "Write") with { Files = staged }, ct);
-        foreach (var file in files) await SendDeliveryAsync(pending.Id, "FileVerified", file.Id, ct);
-        Save(pending with { Phase = "ReadyToEject" });
+        if (!await SendDeliveryAsync(pending.Id, "BeginWrite", null, ct))
+        {
+            await SendDeliveryAsync(pending.Id, "Uncertain", null, ct);
+            Finish(pending);
+            return "写入授权已失效，本次作业未开始写盘。";
+        }
+        var result = await bridge.ExecuteAsync(Operation(pending, "Write") with { Files = staged }, ct);
+        var verified = result.VerifiedFiles?.ToHashSet() ?? [];
+        if (!verified.IsSubsetOf(staged.Select(file => file.Id)))
+            throw new InvalidDataException("介质组件回执不属于获批文件清单。");
+        // 在网络回执前保存组件结果，断网后只重发已经取得的逐件回执。
+        Save(pending with { Phase = "WriteReported", VerifiedFiles = verified.ToArray(),
+            WriteComplete = result.Ok && verified.Count == staged.Count });
         return await RecoverAsync(ct) ?? "请刷新输出状态。";
     }
 
@@ -166,9 +176,27 @@ internal sealed class StationCoordinator
                     new { action = "Uncertain" }, ct))
                     if (response.StatusCode != HttpStatusCode.NotFound) response.EnsureSuccessStatusCode();
                 Finish(pending);
-                return "上次写入未完成，结果已转待核对。";
+                return "上次作业已完成状态核对，请刷新领取任务。";
+            case "WriteReported":
+                foreach (var fileId in pending.VerifiedFiles ?? [])
+                    await SendDeliveryAsync(pending.Id, "FileVerified", fileId, ct);
+                if (!pending.WriteComplete)
+                {
+                    pending = pending with { Phase = "PartialReported" };
+                    Save(pending);
+                    goto case "PartialReported";
+                }
+                pending = pending with { Phase = "ReadyToEject" };
+                Save(pending);
+                goto case "ReadyToEject";
             case "ReadyToEject":
                 await SendDeliveryAsync(pending.Id, "ReadyToEject", null, ct);
+                if (!await SendDeliveryAsync(pending.Id, "AuthorizeEject", null, ct))
+                {
+                    pending = pending with { Phase = "PartialReported" };
+                    Save(pending);
+                    goto case "PartialReported";
+                }
                 await bridge.ExecuteAsync(Operation(pending, "Eject"), ct);
                 pending = pending with { Phase = "Ejected" };
                 Save(pending);
@@ -177,6 +205,10 @@ internal sealed class StationCoordinator
                 await SendDeliveryAsync(pending.Id, "Ejected", null, ct);
                 Finish(pending);
                 return "文件外发已完成，请使用完成后及时归还该 U 盘。";
+            case "PartialReported":
+                await SendDeliveryAsync(pending.Id, "Uncertain", null, ct);
+                Finish(pending);
+                return "专用盘暂停使用并等待核对，已取得的文件回执已登记。";
             case "StartingReturn":
             case "Cleaning":
             case "Cleaned":
@@ -225,10 +257,13 @@ internal sealed class StationCoordinator
         return await result.Content.ReadFromJsonAsync<BindingView>(ct) ?? throw new IOException("绑定响应为空。");
     }
 
-    private async Task SendDeliveryAsync(Guid id, string action, Guid? fileId, CancellationToken ct)
+    private async Task<bool> SendDeliveryAsync(Guid id, string action, Guid? fileId, CancellationToken ct)
     {
         using var result = await api.PostAsJsonAsync($"{StationPath}/exports/{id:D}/events", new { action, fileId }, ct);
+        if (result.StatusCode == HttpStatusCode.Conflict && action is ("BeginWrite" or "AuthorizeEject"))
+            return false;
         result.EnsureSuccessStatusCode();
+        return true;
     }
 
     private static object ReturnData(Journal pending, string action) => new { pending.Binding.BindingId,
@@ -260,7 +295,8 @@ internal sealed class StationCoordinator
         File.Delete(JournalPath);
     }
 
-    private sealed record Journal(Guid Id, BindingView Binding, string Attachment, string Phase);
+    private sealed record Journal(Guid Id, BindingView Binding, string Attachment, string Phase,
+        Guid[]? VerifiedFiles = null, bool WriteComplete = false);
     private sealed record BindingView(Guid BindingId, string AssetTag, ActiveBinding Binding);
     private sealed record DeliveryFile(Guid Id, string Name, long Length, string Sha256);
 }

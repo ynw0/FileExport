@@ -7,7 +7,8 @@ namespace FileExport.StationService;
 internal sealed record BridgeOperation(string Action, Guid? Job = null, string? DeviceInstanceId = null,
     string? HardwareSerial = null, string? Attachment = null, IReadOnlyList<StagedFile>? Files = null);
 internal sealed record StagedFile(Guid Id, string Name, string Path, long Length, string Sha256);
-internal sealed record BridgeReply(bool Ok, string? Attachment, MediaObservation? Observation, bool InitializedEmpty);
+internal sealed record BridgeReply(bool Ok, string? Attachment, MediaObservation? Observation, bool InitializedEmpty,
+    Guid[]? VerifiedFiles);
 
 internal sealed class MediaBridge
 {
@@ -38,7 +39,9 @@ internal sealed class MediaBridge
             process.StandardInput.Close();
             await process.WaitForExitAsync(timeout.Token);
             var reply = JsonSerializer.Deserialize<BridgeReply>(await read, StationWorker.Json);
-            if (process.ExitCode != 0 || reply is not { Ok: true }) throw new IOException("受控介质操作未成功。");
+            // 有效的写入回执可带回失败前已经刷盘并核验的文件编号。
+            if (process.ExitCode != 0 || reply is null || (!reply.Ok && operation.Action != "Write"))
+                throw new IOException("受控介质操作未成功。");
             return reply;
         }
         catch

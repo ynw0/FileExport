@@ -122,12 +122,13 @@ internal sealed record FileRow(Guid Id, string Name, long Length, string ScanSta
     public string Result => ScanMessage ?? (ScanStatus switch { "Complete" => "已检测", _ => "待检测" });
 }
 internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
-    string Status, string? Decision, DateTime CreatedAt, FileRow[] Files)
+    string Status, string? Decision, DateTime CreatedAt, FileRow[] Files, Guid? SupersedesId, DateTime? CancelRequestedAt)
 {
     public string State => Status switch
     {
         "Draft" => "草稿", "Scanning" => "检测中", "ScanBlocked" => "检测不完整", "Review" => "待审批",
         "Approved" => "审批已通过，请前往输出机", "Rejected" => "已驳回", "Canceled" => "已撤销",
+        "Exporting" when CancelRequestedAt.HasValue => "已请求撤销，等待输出结果",
         "Exporting" => "正在导出", "Delivered" => "已导出", "NeedsReview" => "待核对", _ => Status
     };
 }

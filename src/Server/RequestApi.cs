@@ -34,7 +34,7 @@ internal static class RequestApi
         requests.MapPost("/{id:guid}/submit", (HttpContext http, Guid id, RequestStore store, CancellationToken ct) =>
             store.ChangeAsync(User(http), id, "Submit", "", ct));
         requests.MapPost("/{id:guid}/cancel", (HttpContext http, Guid id, RequestStore store, CancellationToken ct) =>
-            store.ChangeAsync(User(http), id, "Cancel", "", ct));
+            store.CancelAsync(User(http), id, ct));
 
         var reviews = UserRoutes(app, "/reviews");
         reviews.MapGet("/", (HttpContext http, RequestStore store, CancellationToken ct) =>
@@ -58,9 +58,10 @@ internal static class RequestApi
     }
 }
 
-internal sealed record NewRequest(Guid Id, Guid ReviewerId, string Recipient, string Purpose);
+internal sealed record NewRequest(Guid Id, Guid ReviewerId, string Recipient, string Purpose, Guid? SupersedesId);
 internal sealed record ReviewDecision(bool Approve, string Message);
 internal sealed record Reviewer(Guid Id, string Login);
 internal sealed record RequestView(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
-    string Status, string? Decision, DateTime CreatedAt, IReadOnlyList<RequestFileView> Files);
+    string Status, string? Decision, DateTime CreatedAt, IReadOnlyList<RequestFileView> Files,
+    Guid? SupersedesId, DateTime? CancelRequestedAt);
 internal sealed record RequestFileView(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages);

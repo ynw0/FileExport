@@ -22,22 +22,54 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
     {
         if (!actor.Has("Applicant")) return Results.StatusCode(403);
         if (input.Id == Guid.Empty || input.ReviewerId == actor.Id ||
+            input.SupersedesId == input.Id || input.SupersedesId == Guid.Empty ||
             string.IsNullOrWhiteSpace(input.Recipient) || input.Recipient.Length > 256 ||
             string.IsNullOrWhiteSpace(input.Purpose) || input.Purpose.Length > 2000)
             return Results.BadRequest("请填写接收方、用途和另一位审批人。");
 
         await using var connection = await database.OpenConnectionAsync(ct);
-        await using var command = connection.Command(null, """
-            INSERT INTO export_request(id,requester_id,reviewer_id,recipient,purpose,status)
-            SELECT $1,$2,u.id,$4,$5,'Draft' FROM app_user u JOIN user_role r ON r.user_id=u.id
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        if (input.SupersedesId is Guid previousId)
+        {
+            // 与提交、审批和领取竞争同一旧版本。旧审批只能在新版本创建成功后一并撤销。
+            await using var previous = connection.Command(tx, """
+                SELECT status FROM export_request WHERE id=$1 AND requester_id=$2 FOR UPDATE
+                """, previousId, actor.Id);
+            var state = await previous.ExecuteScalarAsync(ct) as string;
+            if (state is null) return Results.NotFound();
+            if (state is "Exporting" or "Delivered" or "NeedsReview")
+                return Results.Conflict("原申请已领取或待核对，不能改版。");
+        }
+
+        await using var command = connection.Command(tx, """
+            INSERT INTO export_request(id,requester_id,reviewer_id,recipient,purpose,status,supersedes_id)
+            SELECT $1,$2,u.id,$4,$5,'Draft',NULLIF($6::uuid,'00000000-0000-0000-0000-000000000000')
+            FROM app_user u JOIN user_role r ON r.user_id=u.id
             WHERE u.id=$3 AND u.enabled AND r.role='Approver'
-            ON CONFLICT(id) DO NOTHING
-            """, input.Id, actor.Id, input.ReviewerId, input.Recipient.Trim(), input.Purpose.Trim());
-        if (await command.ExecuteNonQueryAsync(ct) == 1) return Results.Ok(input.Id);
-        await using var existing = connection.Command(null, """
+            ON CONFLICT DO NOTHING
+            """, input.Id, actor.Id, input.ReviewerId, input.Recipient.Trim(), input.Purpose.Trim(),
+            input.SupersedesId ?? Guid.Empty);
+        if (await command.ExecuteNonQueryAsync(ct) == 1)
+        {
+            if (input.SupersedesId is Guid replacedId)
+            {
+                await using var retire = connection.Command(tx, """
+                    UPDATE export_request SET status='Canceled' WHERE id=$1
+                        AND status IN ('Draft','Scanning','ScanBlocked','Review','Approved')
+                    """, replacedId);
+                if (await retire.ExecuteNonQueryAsync(ct) == 1)
+                    await AuditAsync(connection, tx, replacedId, actor.Id, "Cancel", ct);
+                await AuditAsync(connection, tx, input.Id, actor.Id, "RevisionCreated", ct);
+            }
+            await tx.CommitAsync(ct);
+            return Results.Ok(input.Id);
+        }
+        await using var existing = connection.Command(tx, """
             SELECT 1 FROM export_request WHERE id=$1 AND requester_id=$2 AND reviewer_id=$3
               AND recipient=$4 AND purpose=$5 AND status='Draft'
-            """, input.Id, actor.Id, input.ReviewerId, input.Recipient.Trim(), input.Purpose.Trim());
+              AND supersedes_id IS NOT DISTINCT FROM NULLIF($6::uuid,'00000000-0000-0000-0000-000000000000')
+            """, input.Id, actor.Id, input.ReviewerId, input.Recipient.Trim(), input.Purpose.Trim(),
+            input.SupersedesId ?? Guid.Empty);
         return await existing.ExecuteScalarAsync(ct) is null
             ? Results.Conflict("审批人不可用或申请编号已被占用。") : Results.Ok(input.Id);
     }
@@ -107,10 +139,6 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
                 UPDATE export_request SET status='Scanning' WHERE id=$1 AND requester_id=$2 AND status='Draft'
                   AND EXISTS (SELECT 1 FROM request_file WHERE request_id=$1)
                 """,
-            "Cancel" => """
-                UPDATE export_request SET status='Canceled' WHERE id=$1 AND requester_id=$2
-                  AND status IN ('Draft','Scanning','ScanBlocked','Review','Approved')
-                """,
             _ => """
                 UPDATE export_request SET status=$3,decision_message=$4,decided_at=clock_timestamp()
                 WHERE id=$1 AND reviewer_id=$2 AND status='Review'
@@ -136,6 +164,37 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         return Results.NoContent();
     }
 
+    internal async Task<IResult> CancelAsync(Actor actor, Guid id, CancellationToken ct)
+    {
+        if (!actor.Has("Applicant")) return Results.StatusCode(403);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using var current = connection.Command(tx, """
+            SELECT status,cancel_requested_at IS NOT NULL FROM export_request
+            WHERE id=$1 AND requester_id=$2 FOR UPDATE
+            """, id, actor.Id);
+        await using var reader = await current.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return Results.NotFound();
+        var state = reader.GetString(0);
+        var requested = reader.GetBoolean(1);
+        await reader.DisposeAsync();
+        if (state == "Canceled") return Results.NoContent();
+        if (state is not ("Draft" or "Scanning" or "ScanBlocked" or "Review" or "Approved" or "Exporting"))
+            return Results.Conflict("申请已交付或进入异常核对。");
+
+        if (!requested)
+        {
+            bool exporting = state == "Exporting";
+            await using var update = connection.Command(tx, exporting
+                ? "UPDATE export_request SET cancel_requested_at=clock_timestamp() WHERE id=$1"
+                : "UPDATE export_request SET status='Canceled' WHERE id=$1", id);
+            await update.ExecuteNonQueryAsync(ct);
+            await AuditAsync(connection, tx, id, actor.Id, exporting ? "CancelRequested" : "Cancel", ct);
+            await tx.CommitAsync(ct);
+        }
+        return state == "Exporting" ? Results.Accepted() : Results.NoContent();
+    }
+
     internal async Task<IResult> ListAsync(Actor actor, bool review, CancellationToken ct)
     {
         if (!actor.Has(review ? "Approver" : "Applicant")) return Results.StatusCode(403);
@@ -147,7 +206,8 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
                 SELECT r.* FROM export_request r WHERE {predicate} ORDER BY r.created_at DESC, r.id LIMIT 100
             )
             SELECT r.id,owner.login,reviewer.login,r.recipient,r.purpose,r.status,r.decision_message,r.created_at,
-                   f.id,f.file_name,f.length,f.scan_status,f.scan_message,f.findings::text,f.preview_pages
+                   f.id,f.file_name,f.length,f.scan_status,f.scan_message,f.findings::text,f.preview_pages,
+                   r.supersedes_id,r.cancel_requested_at
             FROM selected r JOIN app_user owner ON owner.id=r.requester_id
               JOIN app_user reviewer ON reviewer.id=r.reviewer_id LEFT JOIN request_file f ON f.request_id=r.id
             ORDER BY r.created_at DESC,r.id,f.file_name
@@ -162,7 +222,9 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             {
                 items = [];
                 result.Add(new(id, reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4),
-                    reader.GetString(5), OptionalText(reader, 6), reader.GetDateTime(7), items));
+                    reader.GetString(5), OptionalText(reader, 6), reader.GetDateTime(7), items,
+                    reader.IsDBNull(15) ? null : reader.GetGuid(15),
+                    reader.IsDBNull(16) ? null : reader.GetDateTime(16)));
             }
             if (!reader.IsDBNull(8)) items!.Add(new(reader.GetGuid(8), reader.GetString(9), reader.GetInt64(10),
                 reader.GetString(11), OptionalText(reader, 12), OptionalText(reader, 13), reader.GetInt32(14)));

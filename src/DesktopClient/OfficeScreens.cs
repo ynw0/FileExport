@@ -9,7 +9,8 @@ internal sealed partial class MainWindow
 {
     private (FrameworkElement, Func<Task>) RequestScreen()
     {
-        var requests = Table(("接收方", "Recipient"), ("用途", "Purpose"), ("状态", "State"), ("审批意见", "Decision"));
+        var requests = Table(("接收方", "Recipient"), ("用途", "Purpose"), ("状态", "State"),
+            ("审批意见", "Decision"), ("原申请编号", "SupersedesId"));
         var files = Table(("文件", "Name"), ("字节", "Length"), ("检测", "Result"));
         var reviewer = new ComboBox { DisplayMemberPath = "Login", MinWidth = 130 };
         var recipient = new TextBox { MinWidth = 160, MaxLength = 256 };
@@ -19,7 +20,7 @@ internal sealed partial class MainWindow
         recipient.ToolTip = "接收方";
         purpose.ToolTip = "用途";
         foreach (FrameworkElement item in create.Children) item.Margin = new Thickness(0, 3, 8, 3);
-        Guid? draft = null;
+        DraftCommand? draft = null;
 
         async Task Refresh()
         {
@@ -37,18 +38,36 @@ internal sealed partial class MainWindow
             foreach (var item in picker.FileNames) await api.UploadAsync(id, item);
         }
 
-        requests.SelectionChanged += (_, _) => files.ItemsSource = (requests.SelectedItem as RequestRow)?.Files;
-        var actions = Row(Button("新建草稿", async () =>
+        async Task Create(Guid? supersedes = null)
         {
             if (reviewer.SelectedItem is not Reviewer user || string.IsNullOrWhiteSpace(recipient.Text) ||
                 string.IsNullOrWhiteSpace(purpose.Text))
                 throw new InvalidOperationException("请选择审批人并填写接收方、用途。");
-            draft ??= Guid.NewGuid();
-            await api.PostAsync("requests", new { id = draft, reviewerId = user.Id, recipient = recipient.Text, purpose = purpose.Text });
-            var created = draft;
+            var input = new DraftCommand(draft?.Id ?? Guid.NewGuid(), user.Id, recipient.Text.Trim(), purpose.Text.Trim(), supersedes);
+            if (draft is not null && draft != input) input = input with { Id = Guid.NewGuid() };
+            draft = input;
+            await api.PostAsync("requests", input);
+            var created = input.Id;
             draft = null;
             await Refresh();
             requests.SelectedItem = (requests.ItemsSource as RequestRow[])?.FirstOrDefault(row => row.Id == created);
+        }
+
+        requests.SelectionChanged += (_, _) =>
+        {
+            var selected = requests.SelectedItem as RequestRow;
+            files.ItemsSource = selected?.Files;
+            if (selected is null) return;
+            recipient.Text = selected.Recipient;
+            purpose.Text = selected.Purpose;
+            reviewer.SelectedItem = (reviewer.ItemsSource as Reviewer[])?.FirstOrDefault(user => user.Login == selected.Reviewer);
+        };
+        var actions = Row(Button("新建草稿", () => Create()), Button("从所选申请创建新版", async () =>
+        {
+            if (requests.SelectedItem is not RequestRow row) throw new InvalidOperationException("请选择原申请。");
+            if (MessageBox.Show(this, "新草稿需要重新上传文件和提交审批，原版本的待办或领取资格将取消。",
+                "创建新版", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            await Create(row.Id);
         }), Button("刷新", Refresh));
         var selectedActions = Row(Button("添加文件", async () =>
         {
@@ -65,7 +84,10 @@ internal sealed partial class MainWindow
         }), Button("撤销申请", async () =>
         {
             if (requests.SelectedItem is not RequestRow row) throw new InvalidOperationException("请选择申请。");
-            if (MessageBox.Show(this, "撤销所选申请？", "撤销申请", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            var prompt = row.Status == "Exporting"
+                ? "登记撤销请求？已开始的介质操作可能继续完成，需以输出记录为准。"
+                : "撤销所选申请？";
+            if (MessageBox.Show(this, prompt, "撤销申请", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
             await api.PostAsync($"requests/{row.Id:D}/cancel");
             await Refresh();
         }));
@@ -178,4 +200,5 @@ internal sealed partial class MainWindow
     }
 
     private sealed record Match(string Marker, string Location);
+    private sealed record DraftCommand(Guid Id, Guid ReviewerId, string Recipient, string Purpose, Guid? SupersedesId);
 }
