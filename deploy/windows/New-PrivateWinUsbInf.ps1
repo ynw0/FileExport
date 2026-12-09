@@ -49,7 +49,7 @@ AddReg=PrivateUsb_Settings
 
 [PrivateUsb_Settings]
 HKR,,DeviceInterfaceGUIDs,0x00010000,"{6F4E4C50-1A60-4C67-A5EB-40FE2143CB40}"
-HKR,,Security,,"D:P(A;;GA;;;@SID@)"
+HKR,,Security,,"O:SYG:SYD:P(A;;GRGW;;;@SID@)"
 HKR,,DeviceCharacteristics,0x00010001,0x00000100
 
 [Strings]

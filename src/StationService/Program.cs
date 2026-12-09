@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using System.ServiceProcess;
 using System.Text.Json;
 using FileExport.MediaPolicy;
 using FileExport.StationService;
@@ -7,17 +8,25 @@ using FileExport.WindowsMedia;
 if (args.FirstOrDefault() == "audit-usb-access")
 {
     // 诊断不读取站点密钥和业务配置，可由现场测试身份直接调用。
-    if (args is not [_, var deviceInstanceId])
+    if (args is not ([_, _] or [_, _, "--with-transport"]))
     {
-        Console.Error.WriteLine("用法：StationService.exe audit-usb-access <设备实例ID>");
+        Console.Error.WriteLine("用法：StationService.exe audit-usb-access <设备实例ID> [--with-transport]");
         Environment.ExitCode = 64;
         return;
     }
     try
     {
-        var report = UsbAccessAudit.ProbeUnauthorizedAccount(deviceInstanceId);
-        Console.WriteLine(JsonSerializer.Serialize(report));
-        Environment.ExitCode = report.AllDataOpensDenied ? 0 :
+        using var serviceStatus = new ServiceController(StationSecurity.ServiceName);
+        var initialState = serviceStatus.Status;
+        var includeTransport = args.Length == 3;
+        if (includeTransport && initialState != ServiceControllerStatus.Stopped)
+            throw new InvalidOperationException("低权限传输层核验须在输出服务已停止时进行。");
+        var report = UsbAccessAudit.ProbeUnauthorizedAccount(args[1], includeTransport);
+        serviceStatus.Refresh();
+        if (serviceStatus.Status != initialState)
+            throw new InvalidOperationException("核验期间输出服务状态发生变化，请重新检查。");
+        Console.WriteLine(JsonSerializer.Serialize(new { ServiceStatus = initialState.ToString(), Access = report }));
+        Environment.ExitCode = report.AllProbesDenied ? 0 :
             report.Attempts.Any(attempt => attempt.WindowsError == 0) ? 2 : 3;
     }
     catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or

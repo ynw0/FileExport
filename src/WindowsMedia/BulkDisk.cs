@@ -126,6 +126,13 @@ internal sealed class BulkDisk : IDisposable
         return !disposed && WinUsb_GetDescriptor(usb, 1, 0, 0, descriptor, 18, out var size) && size == 18;
     }
 
+    internal static int ProbeInterfaceAccess(SafeFileHandle file)
+    {
+        if (!WinUsb_Initialize(file, out var handle)) return Marshal.GetLastWin32Error();
+        _ = WinUsb_Free(handle);
+        return 0;
+    }
+
     private byte[] ReadDescriptor(byte type, byte index, ushort lang, int limit)
     {
         if (limit is < 2 or > 255) throw new InvalidDataException("USB 描述符长度超限。");

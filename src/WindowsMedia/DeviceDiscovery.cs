@@ -19,10 +19,14 @@ internal static class DeviceDiscovery
     private static readonly Guid DiskClass = new("53f56307-b6bf-11d0-94f2-00a0c91efb8b");
     private const uint PresentInterfaces = 0x12;
     private const uint ServiceProperty = 0x04;
+    private const uint PhysicalDeviceNameProperty = 0x0e;
     private const uint SecurityProperty = 0x17;
     private const uint CharacteristicsProperty = 0x1b;
     private const uint AddressProperty = 0x1c;
     private const uint SecureOpen = 0x100;
+    private const int GenericReadWrite = unchecked((int)0xc0000000u);
+    private const int MappedReadWrite = 0x0012019f;
+    private static readonly SecurityIdentifier DeviceOwner = new(WellKnownSidType.LocalSystemSid, null);
     private const int NoMoreItems = 259;
     private const int InsufficientBuffer = 122;
     private const uint NoSuchDevNode = 0x0d;
@@ -61,11 +65,23 @@ internal static class DeviceDiscovery
     internal static IReadOnlyList<(string Kind, string Path)> AuditInterfaces(string instanceId)
     {
         EnsureStandardStorageDisabled();
-        var privatePaths = MatchingInterfaces(PrivateClass, instanceId);
-        if (privatePaths.Count != 1)
+        var devices = Enumerate(PrivateClass, (info, data, path) =>
+            InstanceId(info, data).Equals(instanceId, StringComparison.OrdinalIgnoreCase)
+                ? (Path: path, PhysicalName: ReadString(info, data, PhysicalDeviceNameProperty))
+                : ((string Path, string PhysicalName)?)null);
+        var privatePaths = devices.Where(device => device.HasValue).Select(device => device.GetValueOrDefault()).ToArray();
+        if (privatePaths.Length != 1)
             throw new InvalidOperationException("目标设备须恰好公开一个私有接口，才能核验权限。");
-        // 通用 USB 接口可能与私有接口指向同一设备。两种名称分别验证，避免只检查专用名称。
-        var paths = new List<(string Kind, string Path)> { ("Private", privatePaths[0]) };
+        var selected = privatePaths[0];
+        if (!selected.PhysicalName.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase) ||
+            selected.PhysicalName.AsSpan(@"\Device\".Length).Contains('\\'))
+            throw new InvalidDataException("Windows 返回的物理设备名称不符合验收路径要求。");
+        // 用 Windows 为同一设备返回的名称交叉核验，避免只检查私有接口。
+        var paths = new List<(string Kind, string Path)>
+        {
+            ("Private", selected.Path),
+            ("PhysicalDevice", @"\\?\GLOBALROOT" + selected.PhysicalName)
+        };
         foreach (var alias in MatchingInterfaces(StandardUsbClass, instanceId))
             if (!paths.Any(entry => entry.Path.Equals(alias, StringComparison.OrdinalIgnoreCase)))
                 paths.Add(("StandardUsb", alias));
@@ -81,6 +97,14 @@ internal static class DeviceDiscovery
     {
         using var handle = CreateFileW(path, desiredAccess, 3, 0, 3, 0x40000000, 0);
         return handle.IsInvalid ? Marshal.GetLastWin32Error() : 0;
+    }
+
+    internal static (string Stage, int Error) ProbeTransport(string path, uint desiredAccess)
+    {
+        using var file = CreateFileW(path, desiredAccess, 3, 0, 3, 0x40000000, 0);
+        if (file.IsInvalid) return ("Open", Marshal.GetLastWin32Error());
+        // 只尝试初始化 USB 接口。成功也只释放接口，不向介质发送任何数据命令。
+        return ("InitializeWinUsb", BulkDisk.ProbeInterfaceAccess(file));
     }
 
     private static void EnsureStandardStorageDisabled()
@@ -116,10 +140,12 @@ internal static class DeviceDiscovery
 
     private static bool IsServiceOnly(RawSecurityDescriptor descriptor, SecurityIdentifier sid)
     {
-        return descriptor.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected) &&
+        // 所有者也能改 DACL，故必须是系统。服务只持有设备读写，不持有更改权限或所有者的权利。
+        return DeviceOwner.Equals(descriptor.Owner) &&
+            descriptor.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected) &&
             descriptor.DiscretionaryAcl is { Count: 1 } acl &&
             acl[0] is CommonAce { AceQualifier: AceQualifier.AccessAllowed, AceFlags: AceFlags.None, IsCallback: false } ace &&
-            ace.SecurityIdentifier.Equals(sid) && ace.AccessMask is 0x10000000 or 0x1f01ff;
+            ace.SecurityIdentifier.Equals(sid) && ace.AccessMask is GenericReadWrite or MappedReadWrite;
     }
 
     internal static string HubInstance(uint devNode)
