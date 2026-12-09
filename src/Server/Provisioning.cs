@@ -1,0 +1,56 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using Microsoft.AspNetCore.Identity;
+using Npgsql;
+
+namespace FileExport.Server;
+
+internal static class Provisioning
+{
+    // 仅供持有数据库部署凭据的本机管理员初始化，口令不进入命令行历史。
+    internal static async Task RunAsync(string[] args, NpgsqlDataSource database, PasswordHasher<string> passwords)
+    {
+        if (args is ["station", var stationText, var certificatePath] &&
+            Guid.TryParse(stationText, out var station) && station != Guid.Empty)
+        {
+            using var certificate = X509CertificateLoader.LoadCertificateFromFile(certificatePath);
+            await using var command = database.CreateCommand(
+                "INSERT INTO station(id, certificate_sha256) VALUES ($1, $2)");
+            command.Parameters.Add(new NpgsqlParameter { Value = station });
+            command.Parameters.Add(new NpgsqlParameter { Value = certificate.GetCertHashString(HashAlgorithmName.SHA256) });
+            await command.ExecuteNonQueryAsync();
+            return;
+        }
+
+        if (args is not ["admin", var login] || string.IsNullOrWhiteSpace(login) ||
+            login.Length > 120 || login.Contains(':') || login != login.Trim())
+            throw new ArgumentException("用法：provision admin <账号> 或 provision station <机器UUID> <公钥证书文件>");
+
+        Console.Write("新管理员口令：");
+        var secret = new StringBuilder();
+        while (true)
+        {
+            var key = Console.ReadKey(intercept: true);
+            if (key.Key == ConsoleKey.Enter) break;
+            if (key.Key == ConsoleKey.Backspace && secret.Length > 0) secret.Length--;
+            else if (!char.IsControl(key.KeyChar)) secret.Append(key.KeyChar);
+        }
+        Console.WriteLine();
+        if (secret.Length is < 12 or > 256)
+            throw new ArgumentException("口令长度须为 12 至 256 个字符。");
+
+        // 账号与角色在同一条语句中建立，已有账号不能被隐式覆盖或提权。
+        await using var create = database.CreateCommand("""
+            WITH created AS (
+                INSERT INTO app_user(id, login, password_hash) VALUES ($1,$2,$3) RETURNING id
+            )
+            INSERT INTO user_role(user_id, role) SELECT id, 'Admin' FROM created
+            """);
+        create.Parameters.Add(new NpgsqlParameter { Value = Guid.NewGuid() });
+        create.Parameters.Add(new NpgsqlParameter { Value = login });
+        create.Parameters.Add(new NpgsqlParameter { Value = passwords.HashPassword(login, secret.ToString()) });
+        secret.Clear();
+        await create.ExecuteNonQueryAsync();
+    }
+}
