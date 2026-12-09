@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using FileExport.MediaPolicy;
 using FileExport.StationService;
 
 var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
@@ -6,7 +7,7 @@ var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
     Args = args,
     ContentRootPath = AppContext.BaseDirectory
 });
-builder.Services.AddWindowsService(options => options.ServiceName = "FileExportStation");
+builder.Services.AddWindowsService(options => options.ServiceName = StationSecurity.ServiceName);
 var configuration = builder.Configuration;
 var station = Guid.Parse(configuration["StationId"] ?? "");
 var url = new Uri(configuration["ServerUrl"] ?? "");
@@ -22,7 +23,8 @@ using var handler = new HttpClientHandler { AllowAutoRedirect = false };
 handler.ClientCertificates.Add(cert);
 using var api = new HttpClient(handler) { BaseAddress = url, Timeout = TimeSpan.FromMinutes(3) };
 
-builder.Services.AddSingleton(new StationCoordinator(api, station, configuration["MediaBridge"] ?? "",
-    configuration["StationData"] ?? ""));
+string data = configuration["StationData"] ?? "";
+using var media = new MediaBridge(configuration["ProtectedUsbHardwareId"] ?? "", data);
+builder.Services.AddSingleton(new StationCoordinator(api, station, media, data));
 builder.Services.AddHostedService<StationWorker>();
 await builder.Build().RunAsync();

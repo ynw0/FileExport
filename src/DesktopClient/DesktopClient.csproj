@@ -8,4 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <StartupObject>FileExport.DesktopClient.Program</StartupObject>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../MediaPolicy/MediaPolicy.csproj" />
+  </ItemGroup>
 </Project>

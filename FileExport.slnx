@@ -3,4 +3,5 @@
   <Project Path="src/Server/Server.csproj" />
   <Project Path="src/DesktopClient/DesktopClient.csproj" />
   <Project Path="src/StationService/StationService.csproj" />
+  <Project Path="src/WindowsMedia/WindowsMedia.csproj" />
 </Solution>

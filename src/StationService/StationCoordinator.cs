@@ -18,12 +18,12 @@ internal sealed class StationCoordinator
     private string JournalPath => Path.Combine(root, "operation.json");
     private string StationPath => $"stations/{station:D}";
 
-    internal StationCoordinator(HttpClient client, Guid stationId, string executable, string data)
+    internal StationCoordinator(HttpClient client, Guid stationId, MediaBridge media, string data)
     {
         if (!Path.IsPathFullyQualified(data)) throw new ArgumentException("输出服务数据目录必须为绝对路径。");
         api = client;
         station = stationId;
-        bridge = new MediaBridge(executable);
+        bridge = media;
         root = data;
         Directory.CreateDirectory(root);
     }

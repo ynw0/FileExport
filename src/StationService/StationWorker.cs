@@ -3,6 +3,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using FileExport.MediaPolicy;
 
 namespace FileExport.StationService;
 
@@ -21,9 +22,10 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
     {
         var acl = new PipeSecurity();
         using var identity = WindowsIdentity.GetCurrent();
-        var serviceAccount = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+        var serviceAccount = (SecurityIdentifier)new NTAccount(StationSecurity.AccountName)
+            .Translate(typeof(SecurityIdentifier));
         if (!serviceAccount.Equals(identity.User))
-            throw new InvalidOperationException("输出机服务必须以 LocalService 账户启动。");
+            throw new InvalidOperationException("输出机服务必须以专用虚拟账户启动。");
         acl.SetOwner(serviceAccount);
         acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
             PipeAccessRights.FullControl, AccessControlType.Deny));

@@ -1,6 +1,5 @@
-using System.Diagnostics;
-using System.Text.Json;
 using FileExport.MediaPolicy;
+using FileExport.WindowsMedia;
 
 namespace FileExport.StationService;
 
@@ -10,44 +9,43 @@ internal sealed record StagedFile(Guid Id, string Name, string Path, long Length
 internal sealed record BridgeReply(bool Ok, string? Attachment, MediaObservation? Observation, bool InitializedEmpty,
     Guid[]? VerifiedFiles);
 
-internal sealed class MediaBridge
+internal sealed class MediaBridge(string hardwareId, string stationData) : IDisposable
 {
-    private readonly string executable;
+    private readonly PrivateUsbMedia media = new(hardwareId, stationData);
 
-    internal MediaBridge(string executablePath)
+    internal Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct)
     {
-        if (!Path.IsPathFullyQualified(executablePath) || !File.Exists(executablePath))
-            throw new ArgumentException("请在受保护目录安装已验收的介质控制组件并配置绝对路径。");
-        executable = executablePath;
-    }
-
-    internal async Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct)
-    {
-        // 组件负责从内核策略取得证据，并按当前挂接标识持有设备。服务不接受盘符。
-        var start = new ProcessStartInfo(executable)
-        {
-            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
-            CreateNoWindow = true
-        };
-        using var process = Process.Start(start) ?? throw new IOException("无法启动介质控制组件。");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
-        try
+        if (operation.Action == "Observe")
         {
-            var read = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(operation, StationWorker.Json).AsMemory(), timeout.Token);
-            process.StandardInput.Close();
-            await process.WaitForExitAsync(timeout.Token);
-            var reply = JsonSerializer.Deserialize<BridgeReply>(await read, StationWorker.Json);
-            // 有效的写入回执可带回失败前已经刷盘并核验的文件编号。
-            if (process.ExitCode != 0 || reply is null || (!reply.Ok && operation.Action != "Write"))
-                throw new IOException("受控介质操作未成功。");
-            return reply;
+            var observation = media.Observe(operation.Job);
+            return Task.FromResult(new BridgeReply(true, observation.Attachment, observation.Media,
+                observation.InitializedEmpty, null));
         }
-        catch
+
+        if (operation.Job is not Guid job || operation.DeviceInstanceId is not { Length: > 0 } instance ||
+            operation.HardwareSerial is not { Length: > 0 } serial || operation.Attachment is not { Length: > 0 } attachment)
+            throw new InvalidDataException("介质操作缺少已验证的设备和作业身份。");
+        switch (operation.Action)
         {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-            throw;
+            case "Write":
+                var files = operation.Files?.Select(file => new ApprovedPayload(file.Id, file.Name, file.Path,
+                    file.Length, file.Sha256)).ToArray()
+                    ?? throw new InvalidDataException("缺少服务器批准的写入清单。");
+                var written = media.Write(job, instance, serial, attachment, files, timeout.Token);
+                return Task.FromResult(new BridgeReply(written.Complete, null, null, false, written.VerifiedFiles));
+            case "Eject":
+                media.Eject(job, instance, serial, attachment);
+                break;
+            case "Clean":
+                media.Clean(job, instance, serial, attachment, timeout.Token);
+                break;
+            default:
+                throw new InvalidDataException("无效的受控介质操作。");
         }
+        return Task.FromResult(new BridgeReply(true, null, null, false, null));
     }
+
+    public void Dispose() => media.Dispose();
 }

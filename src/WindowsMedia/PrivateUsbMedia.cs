@@ -1,0 +1,179 @@
+using System.Security.Principal;
+using System.Security.AccessControl;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using FileExport.MediaPolicy;
+
+namespace FileExport.WindowsMedia;
+
+public sealed record PrivateObservation(string? Attachment, MediaObservation? Media, bool InitializedEmpty);
+
+public sealed class PrivateUsbMedia : IDisposable
+{
+    private readonly string hardwareId;
+    private readonly string ledgerPath;
+    private readonly SecurityIdentifier serviceSid;
+    private Attachment? attached;
+
+    public PrivateUsbMedia(string qualifiedHardwareId, string stationDirectory)
+    {
+        if (!Regex.IsMatch(qualifiedHardwareId, @"\AUSB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            throw new ArgumentException("必须为专用盘明确指定单一 WinUSB 硬件 ID。");
+        if (!Path.IsPathFullyQualified(stationDirectory))
+            throw new ArgumentException("输出服务数据目录必须为绝对路径。");
+        hardwareId = qualifiedHardwareId;
+        ledgerPath = Path.Combine(stationDirectory, "physical-media.json");
+        serviceSid = (SecurityIdentifier)new NTAccount(StationSecurity.AccountName).Translate(typeof(SecurityIdentifier));
+        using var identity = WindowsIdentity.GetCurrent();
+        if (!serviceSid.Equals(identity.User))
+            throw new UnauthorizedAccessException("只能由 FileExportStation 的专用服务账户访问设备。");
+        EnsurePrivateDirectory(stationDirectory);
+    }
+
+    public PrivateObservation Observe(Guid? checkout)
+    {
+        var ledger = ReadLedger();
+        if (ledger is { Ejected: true, Removed: false } && checkout == ledger.Job)
+        {
+            // 安全弹出也可能影响系统枚举。只有弹出后先看到仍连接，再观察到端口变空，才记录物理拔出。
+            var presence = DeviceDiscovery.PortStatus(ledger.Hub, ledger.Port);
+            if (presence == PortPresence.Connected && !ledger.ConnectedAfterEject)
+            {
+                ledger = ledger with { ConnectedAfterEject = true };
+                SaveLedger(ledger);
+            }
+            else if (presence == PortPresence.Empty && ledger.ConnectedAfterEject)
+            {
+                ledger = ledger with { Removed = true };
+                SaveLedger(ledger);
+            }
+        }
+        var current = DeviceDiscovery.FindPrivate(hardwareId, serviceSid);
+        if (current is null)
+        {
+            CloseAttachment();
+            return new(null, null, false);
+        }
+        if (attached is null || attached.Interface != current || !attached.Disk.CheckHandle())
+        {
+            CloseAttachment();
+            var hub = DeviceDiscovery.HubInstance(current.Parent);
+            attached = new Attachment(Guid.NewGuid().ToString("N"), current, hub, new BulkDisk(current));
+        }
+        var value = attached;
+        var observedReturn = ledger is { Removed: true, Cleaned: false } && checkout == ledger.Job && Matches(value, ledger);
+        var initialized = checkout is null && new ExportVolume(value.Disk).IsEmpty();
+        return new(value.Id, new MediaObservation(current.InstanceId, value.Disk.Serial, true,
+            observedReturn ? checkout : null), initialized);
+    }
+
+    private void EnsurePrivateDirectory(string path)
+    {
+        for (DirectoryInfo? directory = new(path); directory is not null; directory = directory.Parent)
+            if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidOperationException("输出服务数据目录必须预先创建，且路径不能经过链接。");
+        var access = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        bool Allowed(IdentityReference? identity) => serviceSid.Equals(identity) || administrators.Equals(identity) || system.Equals(identity);
+        if (!Allowed(access.GetOwner(typeof(SecurityIdentifier))) || !access.AreAccessRulesProtected ||
+            access.GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>()
+                .Any(rule => rule.AccessControlType == AccessControlType.Allow && !Allowed(rule.IdentityReference)))
+            throw new UnauthorizedAccessException("任务日志和待写文件目录的 ACL 未按输出服务要求隔离。");
+    }
+
+    public MediaWriteResult Write(Guid job, string instance, string serial, string attachment,
+        IReadOnlyList<ApprovedPayload> files, CancellationToken ct)
+    {
+        if (job == Guid.Empty) throw new InvalidDataException("缺少写入作业号。");
+        var current = RequireAttachment(instance, serial, attachment);
+        if (ReadLedger() is { Cleaned: false } previous && Matches(current, previous))
+            throw new InvalidOperationException("上一借出周期尚未归还清理。");
+        return new ExportVolume(current.Disk).Write(files, ct);
+    }
+
+    public void Eject(Guid job, string instance, string serial, string attachment)
+    {
+        var existing = ReadLedger();
+        if (existing is { Ejected: true } && existing.Job == job &&
+            existing.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) && existing.Serial == serial &&
+            existing.EjectAttachment == attachment) return;
+
+        var current = RequireAttachment(instance, serial, attachment);
+        current.Disk.Flush();
+        var pending = new PhysicalLedger(job, instance, serial, current.Hub, current.Interface.Port,
+            current.Id, false, false, false, false);
+        SaveLedger(pending);
+        var node = current.Interface.DevNode;
+        CloseAttachment();
+        try
+        {
+            DeviceDiscovery.Eject(node);
+        }
+        catch
+        {
+            // 被拒绝时保持同一插入证据。当前实例发生变化或无法打开时只能转人工。
+            var stillPresent = DeviceDiscovery.FindPrivate(hardwareId, serviceSid);
+            if (stillPresent == current.Interface)
+                attached = current with { Disk = new BulkDisk(stillPresent) };
+            throw;
+        }
+        SaveLedger(pending with { Ejected = true });
+    }
+
+    public void Clean(Guid job, string instance, string serial, string attachment, CancellationToken ct)
+    {
+        var current = RequireAttachment(instance, serial, attachment);
+        var previous = ReadLedger();
+        if (previous is not { Ejected: true, Removed: true } || previous.Job != job || !Matches(current, previous) ||
+            previous.EjectAttachment == attachment)
+            throw new InvalidOperationException("未取得此绑定盘在本借出周期内重新插入的物理证据。");
+        if (previous.Cleaned) return;
+        new ExportVolume(current.Disk).Clean(ct);
+        SaveLedger(previous with { Cleaned = true });
+    }
+
+    private Attachment RequireAttachment(string instance, string serial, string attachment)
+    {
+        var current = attached;
+        if (current is null || attachment != current.Id || serial != current.Disk.Serial ||
+            !current.Interface.InstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase) ||
+            DeviceDiscovery.FindPrivate(hardwareId, serviceSid) != current.Interface || !current.Disk.CheckHandle())
+            throw new InvalidOperationException("设备已移除或当前设备身份与授权不一致。");
+        return current;
+    }
+
+    private static bool Matches(Attachment current, PhysicalLedger recorded) =>
+        current.Interface.InstanceId.Equals(recorded.Instance, StringComparison.OrdinalIgnoreCase) &&
+        current.Disk.Serial == recorded.Serial && current.Hub.Equals(recorded.Hub, StringComparison.OrdinalIgnoreCase) &&
+        current.Interface.Port == recorded.Port;
+
+    private PhysicalLedger? ReadLedger() => File.Exists(ledgerPath)
+        ? JsonSerializer.Deserialize<PhysicalLedger>(File.ReadAllText(ledgerPath))
+            ?? throw new InvalidDataException("本地介质账本无有效记录。")
+        : null;
+
+    private void SaveLedger(PhysicalLedger value)
+    {
+        var temporary = ledgerPath + ".new";
+        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(file, value);
+            file.Flush(flushToDisk: true);
+        }
+        File.Move(temporary, ledgerPath, overwrite: true);
+    }
+
+    public void Dispose() => CloseAttachment();
+
+    private void CloseAttachment()
+    {
+        attached?.Disk.Dispose();
+        attached = null;
+    }
+
+    private sealed record Attachment(string Id, PrivateInterface Interface, string Hub, BulkDisk Disk);
+    private sealed record PhysicalLedger(Guid Job, string Instance, string Serial, string Hub, uint Port,
+        string EjectAttachment, bool Ejected, bool ConnectedAfterEject, bool Removed, bool Cleaned);
+}

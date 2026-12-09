@@ -6,6 +6,7 @@ using System.Net.Http.Json;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using FileExport.MediaPolicy;
 
 namespace FileExport.DesktopClient;
 
@@ -74,7 +75,8 @@ internal sealed class Gateway(Uri address) : IDisposable
             PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
         await pipe.ConnectAsync(3000);
         var owner = pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
-        if (!new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null).Equals(owner))
+        var expected = new NTAccount(StationSecurity.AccountName).Translate(typeof(SecurityIdentifier));
+        if (!expected.Equals(owner))
             throw new IOException("无法确认本机输出服务身份。");
         pipe.ReadMode = PipeTransmissionMode.Message;
         await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(request, Json));

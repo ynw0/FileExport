@@ -1,0 +1,238 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+
+namespace FileExport.WindowsMedia;
+
+internal sealed record PrivateInterface(string Path, string InstanceId, uint DevNode, uint Parent, uint Port);
+internal enum PortPresence { Unknown, Empty, Connected }
+
+internal static class DeviceDiscovery
+{
+    internal static readonly Guid PrivateClass = new("6f4e4c50-1a60-4c67-a5eb-40fe2143cb40");
+    internal static readonly Guid HubClass = new("f18a0e88-c30c-11d0-8815-00a0c906bed8");
+    private static readonly Guid DiskClass = new("53f56307-b6bf-11d0-94f2-00a0c91efb8b");
+    private const uint PresentInterfaces = 0x12;
+    private const int NoMoreItems = 259;
+    private const int InsufficientBuffer = 122;
+    private const uint NoSuchDevNode = 0x0d;
+
+    internal static PrivateInterface? FindPrivate(string hardwareId, SecurityIdentifier serviceSid)
+    {
+        EnsureStandardStorageDisabled();
+        var expectedPrefix = hardwareId + "\\";
+        var candidates = Enumerate(PrivateClass, (info, data, path) =>
+        {
+            var instanceId = InstanceId(info, data);
+            if (!instanceId.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(ReadString(info, data, 4), "WinUSB", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("私有接口存在未经登记的硬件或驱动。");
+            var security = new RawSecurityDescriptor(ReadString(info, data, 0x18));
+            if (!IsServiceOnly(security, serviceSid))
+                throw new InvalidDataException("专用设备的访问控制不符合服务独占要求。");
+            if (CM_Get_Child(out _, data.DevInst, 0) != NoSuchDevNode)
+                throw new InvalidDataException("私有 USB 功能存在子设备或无法确认其状态。");
+            if (CM_Get_Parent(out var parent, data.DevInst, 0) != 0)
+                throw new IOException("无法读取专用盘的父设备。");
+            var port = ReadDword(info, data, 0x1c);
+            if (port is 0 or > 255) throw new InvalidDataException("专用盘没有可核实的 USB 端口。");
+            return new PrivateInterface(path, instanceId, data.DevInst, parent, port);
+        });
+        return candidates.Count switch
+        {
+            0 => null,
+            1 => candidates[0],
+            _ => throw new InvalidDataException("同时发现多只专用盘，无法建立唯一绑定。")
+        };
+    }
+
+    private static void EnsureStandardStorageDisabled()
+    {
+        foreach (var service in new[] { "USBSTOR", "UASPStor" })
+        {
+            using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{service}");
+            if (key?.GetValue("Start") is not 4)
+                throw new InvalidOperationException("必须先在输出机禁用 USBSTOR 和 UASPStor 并重启。");
+        }
+        if (Enumerate(DiskClass, (_, data, _) => HasUsbAncestor(data.DevInst)).Any(value => value))
+            throw new InvalidOperationException("Windows 仍公开了普通 USB 磁盘接口，停止介质操作。");
+    }
+
+    private static bool HasUsbAncestor(uint node)
+    {
+        for (int depth = 0; depth < 64; depth++)
+        {
+            var name = new StringBuilder(512);
+            if (CM_Get_Device_IDW(node, name, (uint)name.Capacity, 0) != 0)
+                throw new IOException("无法确认普通磁盘的连接拓扑。");
+            var id = name.ToString();
+            if (id.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase) ||
+                id.StartsWith(@"USBSTOR\", StringComparison.OrdinalIgnoreCase))
+                return true;
+            var result = CM_Get_Parent(out uint parent, node, 0);
+            if (result == NoSuchDevNode) return false;
+            if (result != 0 || parent == node) throw new IOException("无法确认磁盘设备父节点。");
+            node = parent;
+        }
+        throw new IOException("磁盘设备拓扑超过核验范围。");
+    }
+
+    private static bool IsServiceOnly(RawSecurityDescriptor descriptor, SecurityIdentifier sid)
+    {
+        return descriptor.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclProtected) &&
+            descriptor.DiscretionaryAcl is { Count: 1 } acl &&
+            acl[0] is CommonAce { AceQualifier: AceQualifier.AccessAllowed, AceFlags: AceFlags.None, IsCallback: false } ace &&
+            ace.SecurityIdentifier.Equals(sid) && ace.AccessMask is 0x10000000 or 0x1f01ff;
+    }
+
+    internal static string HubInstance(uint devNode)
+    {
+        var hub = Enumerate(HubClass, (info, data, _) => (data.DevInst, Instance: InstanceId(info, data)))
+            .SingleOrDefault(entry => entry.DevInst == devNode);
+        return hub.Instance ?? throw new IOException("无法定位专用盘所在的 USB 集线器。");
+    }
+
+    internal static PortPresence PortStatus(string hubInstance, uint port)
+    {
+        var hub = Enumerate(HubClass, (info, data, path) => (Instance: InstanceId(info, data), Path: path))
+            .SingleOrDefault(entry => string.Equals(entry.Instance, hubInstance, StringComparison.OrdinalIgnoreCase));
+        if (hub.Path is null) return PortPresence.Unknown;
+        using var file = OpenDevice(hub.Path, 0, 3, 0);
+        // WDK 将该 IOCTL 的结构体按字节打包，连接状态的偏移为 31。
+        var response = new byte[4096];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(response, port);
+        const uint queryPort = (0x22u << 16) | (274u << 2);
+        if (!DeviceIoControl(file, queryPort, response, (uint)response.Length,
+            response, (uint)response.Length, out var returned, 0) || returned < 35)
+            throw new IOException("无法确认 USB 端口是否已物理断开。", new Win32Exception());
+        return System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(response.AsSpan(31)) switch
+        {
+            0 => PortPresence.Empty,
+            1 => PortPresence.Connected,
+            _ => PortPresence.Unknown
+        };
+    }
+
+    internal static void Eject(uint devNode)
+    {
+        // 用系统安全弹出接口，拒绝或占用时保留原任务并等待重试。
+        using var privilege = new EjectPrivilege();
+        var result = CM_Request_Device_EjectW(devNode, out _, new StringBuilder(256), 256, 0);
+        if (result != 0) throw new IOException($"Windows 未确认安全弹出，PnP 返回 {result}。");
+    }
+
+    internal static SafeFileHandle OpenDevice(string path, uint access, uint share, uint flags)
+    {
+        var handle = CreateFileW(path, access, share, 0, 3, flags, 0);
+        if (!handle.IsInvalid) return handle;
+        var error = new Win32Exception();
+        handle.Dispose();
+        throw new IOException("无法独占打开所需的设备接口。", error);
+    }
+
+    private static List<T> Enumerate<T>(Guid guid, Func<SafeDeviceInfo, DeviceInfo, string, T> read)
+    {
+        using var info = SetupDiGetClassDevsW(ref guid, 0, 0, PresentInterfaces);
+        if (info.IsInvalid) throw new Win32Exception();
+        var result = new List<T>();
+        for (uint index = 0; ; index++)
+        {
+            var iface = new InterfaceData { Size = Marshal.SizeOf<InterfaceData>() };
+            if (!SetupDiEnumDeviceInterfaces(info, 0, ref guid, index, ref iface))
+            {
+                var error = Marshal.GetLastWin32Error();
+                if (error == NoMoreItems) return result;
+                throw new Win32Exception(error);
+            }
+            _ = SetupDiGetDeviceInterfaceDetailW(info, ref iface, 0, 0, out var needed, 0);
+            if (Marshal.GetLastWin32Error() != InsufficientBuffer || needed is < 8 or > 65536)
+                throw new Win32Exception();
+            nint buffer = Marshal.AllocHGlobal((int)needed);
+            try
+            {
+                Marshal.WriteInt32(buffer, IntPtr.Size == 8 ? 8 : 6);
+                var data = new DeviceInfo { Size = Marshal.SizeOf<DeviceInfo>() };
+                if (!SetupDiGetDeviceInterfaceDetailW(info, ref iface, buffer, needed, out _, ref data))
+                    throw new Win32Exception();
+                var path = Marshal.PtrToStringUni(buffer + sizeof(uint))
+                    ?? throw new InvalidDataException("Windows 返回了空设备接口。");
+                result.Add(read(info, data, path));
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+    }
+
+    private static string InstanceId(SafeDeviceInfo info, DeviceInfo data)
+    {
+        var text = new StringBuilder(512);
+        if (!SetupDiGetDeviceInstanceIdW(info, ref data, text, (uint)text.Capacity, out _))
+            throw new Win32Exception();
+        return text.ToString();
+    }
+
+    private static string ReadString(SafeDeviceInfo info, DeviceInfo data, uint property)
+    {
+        var bytes = new byte[8192];
+        if (!SetupDiGetDeviceRegistryPropertyW(info, ref data, property, out var type, bytes, (uint)bytes.Length, out var size) ||
+            type != 1 || size is < 2 or > 8192)
+            throw new IOException("所需的设备属性缺失或无效。");
+        return Encoding.Unicode.GetString(bytes, 0, (int)size).TrimEnd('\0');
+    }
+
+    private static uint ReadDword(SafeDeviceInfo info, DeviceInfo data, uint property)
+    {
+        var bytes = new byte[4];
+        if (!SetupDiGetDeviceRegistryPropertyW(info, ref data, property, out var type, bytes, 4, out var size) ||
+            type != 4 || size != 4)
+            throw new IOException("设备端口属性无效。");
+        return System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct InterfaceData { public int Size; public Guid InterfaceClassGuid; public uint Flags; public nint Reserved; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DeviceInfo { public int Size; public Guid ClassGuid; public uint DevInst; public nint Reserved; }
+
+    private sealed class SafeDeviceInfo : SafeHandleMinusOneIsInvalid
+    {
+        private SafeDeviceInfo() : base(true) { }
+        protected override bool ReleaseHandle() => SetupDiDestroyDeviceInfoList(handle);
+    }
+
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern SafeDeviceInfo SetupDiGetClassDevsW(ref Guid guid, nint enumerator, nint window, uint flags);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool SetupDiEnumDeviceInterfaces(SafeDeviceInfo info, nint device, ref Guid guid, uint index, ref InterfaceData data);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool SetupDiGetDeviceInterfaceDetailW(SafeDeviceInfo info, ref InterfaceData iface, nint buffer,
+        uint capacity, out uint needed, nint data);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool SetupDiGetDeviceInterfaceDetailW(SafeDeviceInfo info, ref InterfaceData iface, nint buffer,
+        uint capacity, out uint needed, ref DeviceInfo data);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool SetupDiGetDeviceInstanceIdW(SafeDeviceInfo info, ref DeviceInfo data, StringBuilder instanceId,
+        uint capacity, out uint needed);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool SetupDiGetDeviceRegistryPropertyW(SafeDeviceInfo info, ref DeviceInfo data, uint property,
+        out uint type, [Out] byte[] buffer, uint capacity, out uint needed);
+    [DllImport("setupapi.dll", ExactSpelling = true)]
+    private static extern bool SetupDiDestroyDeviceInfoList(nint info);
+    [DllImport("cfgmgr32.dll", ExactSpelling = true)]
+    private static extern uint CM_Get_Parent(out uint parent, uint child, uint flags);
+    [DllImport("cfgmgr32.dll", ExactSpelling = true)]
+    private static extern uint CM_Get_Child(out uint child, uint parent, uint flags);
+    [DllImport("cfgmgr32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern uint CM_Get_Device_IDW(uint device, StringBuilder instanceId, uint bufferLength, uint flags);
+    [DllImport("cfgmgr32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern uint CM_Request_Device_EjectW(uint device, out uint vetoType, StringBuilder vetoName, uint nameLength, uint flags);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool DeviceIoControl(SafeFileHandle file, uint controlCode, byte[] input, uint inputLength,
+        [Out] byte[] output, uint outputLength, out uint returned, nint overlapped);
+}

@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)] [ValidateSet('Api', 'Scan', 'Station')] [string] $Mode,
     [Parameter(Mandatory)] [string] $Executable,
-    [PSCredential] $ServiceCredential
+    [PSCredential] $ServiceCredential,
+    [string] $StationData
 )
 $ErrorActionPreference = 'Stop'
 $file = Get-Item -LiteralPath $Executable
@@ -19,9 +20,24 @@ $binaryPath = '"' + $file.FullName + '"'
 if ($Mode -eq 'Scan') { $binaryPath += ' scan' }
 if ($PSCmdlet.ShouldProcess($name, '注册服务')) {
     if ($Mode -eq 'Station') {
-        # 输出客户端使用 LocalService 的管道主体核对本机服务身份。
-        & sc.exe create $name "binPath= $binaryPath" 'start= auto' 'obj= NT AUTHORITY\LocalService'
+        if ([string]::IsNullOrWhiteSpace($StationData) -or ![IO.Path]::IsPathFullyQualified($StationData) -or
+            (Test-Path -LiteralPath $StationData)) {
+            throw '请为输出服务指定受保护父目录下新的绝对数据目录。'
+        }
+        # 虚拟账户以服务名为身份，设备 SDDL 和数据 ACL 授予同一主体。
+        $account = 'NT SERVICE\FileExportStation'
+        & sc.exe create $name "binPath= $binaryPath" 'start= demand' "obj= $account"
         if ($LASTEXITCODE -ne 0) { throw '注册输出服务失败。' }
+        $sid = [System.Security.Principal.NTAccount]::new($account).Translate([System.Security.Principal.SecurityIdentifier])
+        $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($identity in @($sid, [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+            [System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+            $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+                $identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+            $acl.AddAccessRule($rule)
+        }
+        [System.IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($StationData), $acl)
     }
     else {
         if ($null -eq $ServiceCredential) { throw '请提供已授予服务登录权限的独立账号。' }
