@@ -40,8 +40,8 @@ internal static class ContentInspection
                         foreach (var entry in archive.Entries)
                         {
                             if (entry.Name.Length == 0) continue;
-                            var extension = Path.GetExtension(entry.Name).ToLowerInvariant();
-                            if (extension is not (".txt" or ".csv"))
+                            var memberExtension = Path.GetExtension(entry.Name).ToLowerInvariant();
+                            if (memberExtension is not (".txt" or ".csv"))
                                 throw new InvalidDataException("ZIP 包含当前无法完整检测的成员。");
                             AddMatches(entry.FullName, "压缩包成员名", evidence);
                             using var member = entry.Open();

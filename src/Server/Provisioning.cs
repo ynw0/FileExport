@@ -31,16 +31,23 @@ internal static class Provisioning
             login.Length > 120 || login.Contains(':') || login != login.Trim())
             throw new ArgumentException("用法：provision user <账号> <Applicant|Approver|Admin|Auditor> [其他角色] 或 provision station <机器UUID> <公钥证书文件>");
 
-        Console.Write("新账号口令：");
         var secret = new StringBuilder();
-        while (true)
+        if (Console.IsInputRedirected)
         {
-            var key = Console.ReadKey(intercept: true);
-            if (key.Key == ConsoleKey.Enter) break;
-            if (key.Key == ConsoleKey.Backspace && secret.Length > 0) secret.Length--;
-            else if (!char.IsControl(key.KeyChar)) secret.Append(key.KeyChar);
+            secret.Append(await Console.In.ReadLineAsync());
         }
-        Console.WriteLine();
+        else
+        {
+            Console.Write("新账号口令：");
+            while (true)
+            {
+                var key = Console.ReadKey(intercept: true);
+                if (key.Key == ConsoleKey.Enter) break;
+                if (key.Key == ConsoleKey.Backspace && secret.Length > 0) secret.Length--;
+                else if (!char.IsControl(key.KeyChar)) secret.Append(key.KeyChar);
+            }
+            Console.WriteLine();
+        }
         if (secret.Length is < 12 or > 256)
             throw new ArgumentException("口令长度须为 12 至 256 个字符。");
 

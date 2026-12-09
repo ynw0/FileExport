@@ -1,0 +1,154 @@
+#ifndef AppVersion
+  #define AppVersion "0.1.0"
+#endif
+[Setup]
+AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
+AppName=文件外发管控
+AppVersion={#AppVersion}
+DefaultDirName={autopf}\FileExport
+DefaultGroupName=文件外发管控
+DisableProgramGroupPage=yes
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.19041
+OutputDir={#OutputFolder}
+OutputBaseFilename=FileExport-Setup-x64-{#AppVersion}
+Compression=lzma2/fast
+SolidCompression=yes
+WizardStyle=modern
+SetupLogging=yes
+CloseApplications=no
+
+[Languages]
+Name: "default"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+ButtonNext=下一步(&N)
+ButtonBack=上一步(&B)
+ButtonInstall=安装(&I)
+ButtonFinish=完成(&F)
+ButtonCancel=取消
+WizardSelectComponents=选择安装内容
+WizardInstalling=正在安装文件外发管控
+WizardReady=准备安装
+
+[Types]
+Name: "vm"; Description: "单台虚拟机验收（服务端、申请端、输出端）"
+Name: "office"; Description: "仅安装申请客户端"
+
+[Components]
+Name: "desktop"; Description: "申请客户端"; Types: vm office; Flags: fixed
+Name: "vm"; Description: "本地服务端、数据库与输出端"; Types: vm
+
+[Files]
+Source: "{#Payload}\desktop\*"; DestDir: "{app}\desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: desktop
+Source: "{#Payload}\server\*"; DestDir: "{app}\server"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
+Source: "{#Payload}\station\*"; DestDir: "{app}\station"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
+Source: "Install-FileExportVm.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
+Source: "Register-FileExportService.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
+Source: "New-PrivateWinUsbInf.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
+Source: "{#PostgreSqlInstaller}"; DestDir: "{app}\tools"; DestName: "postgresql-installer.exe"; Flags: ignoreversion; Components: vm
+Source: "..\部署与设备接入.md"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; Components: desktop
+Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "https://localhost:7443/ --station"; Components: vm
+Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
+
+[Code]
+var
+  OptionsPage: TInputQueryWizardPage;
+
+procedure InitializeWizard;
+begin
+  OptionsPage := CreateInputQueryPage(wpSelectComponents, '连接设置', '配置申请端地址或单机验收用盘',
+    '单机验收使用本机 HTTPS。已有业务服务器时，请填写该服务器地址。');
+  OptionsPage.Add('已有服务器 HTTPS 地址：', False);
+  OptionsPage.Values[0] := 'https://localhost:7443/';
+  OptionsPage.Add('单机验收盘硬件 ID：', False);
+  OptionsPage.Values[1] := 'USB\VID_3535&PID_6300';
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = OptionsPage.ID then begin
+    OptionsPage.Edits[0].Enabled := not WizardIsComponentSelected('vm');
+    OptionsPage.Edits[1].Enabled := WizardIsComponentSelected('vm');
+  end;
+end;
+
+function ServerAddress(Param: String): String;
+begin
+  if WizardIsComponentSelected('vm') then Result := 'https://localhost:7443/'
+  else Result := Trim(OptionsPage.Values[0]);
+end;
+
+function HardwareIdIsValid(Value: String): Boolean;
+var Index: Integer;
+begin
+  Result := False;
+  Value := Uppercase(Value);
+  if Length(Value) <> 21 then Exit;
+  if (Copy(Value, 1, 8) <> 'USB\VID_') or (Copy(Value, 13, 5) <> '&PID_') then Exit;
+  for Index := 9 to 21 do
+    if (Index < 13) or (Index > 17) then
+      if Pos(Value[Index], '0123456789ABCDEF') = 0 then Exit;
+  Result := True;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var Value: String;
+begin
+  Result := True;
+  if CurPageID <> OptionsPage.ID then Exit;
+  if WizardIsComponentSelected('vm') then begin
+    Result := HardwareIdIsValid(Trim(OptionsPage.Values[1]));
+    if not Result then MsgBox('请输入设备管理器中的 USB 硬件 ID，例如 USB\VID_3535&PID_6300。', mbError, MB_OK);
+  end else begin
+    Value := Trim(OptionsPage.Values[0]);
+    Result := (Pos('https://', Lowercase(Value)) = 1) and (Length(Value) > 8) and
+              (Pos('"', Value) = 0) and (Pos(' ', Value) = 0) and (Pos(#9, Value) = 0);
+    if not Result then MsgBox('请输入有效的 HTTPS 服务器地址。', mbError, MB_OK);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if WizardIsComponentSelected('vm') and
+      (DirExists(ExpandConstant('{commonappdata}\FileExportVM')) or
+       DirExists(ExpandConstant('{autopf}\FileExportVM-PostgreSQL'))) then
+    Result := '发现已有单机验收数据。请使用干净的虚拟机快照，以免覆盖已有环境。';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var Code: Integer; Args: String;
+begin
+  if (CurStep <> ssPostInstall) or not WizardIsComponentSelected('vm') then Exit;
+  WizardForm.StatusLabel.Caption := '正在初始化本机数据库、账号与服务，请稍候…';
+  Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + ExpandConstant('{app}\tools\Install-FileExportVm.ps1') +
+    '" -AppDir "' + ExpandConstant('{app}') + '" -PostgreSqlInstaller "' +
+    ExpandConstant('{app}\tools\postgresql-installer.exe') + '" -HardwareId "' +
+    Trim(OptionsPage.Values[1]) + '"';
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    RaiseException('无法启动单机验收配置程序。');
+  if Code <> 0 then RaiseException('单机验收配置未完成，退出码 ' + IntToStr(Code) +
+    '。安装日志位于 ' + ExpandConstant('{commonappdata}\FileExportVM\Setup.log') + '。');
+end;
+
+procedure RemoveLocalService(Name: String);
+var Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop ' + Name, '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\sc.exe'), 'delete ' + Name, '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usUninstall) and FileExists(ExpandConstant('{app}\tools\Install-FileExportVm.ps1')) then begin
+    RemoveLocalService('FileExportStation');
+    RemoveLocalService('FileExportScan');
+    RemoveLocalService('FileExportApi');
+  end;
+end;

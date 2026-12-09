@@ -1,0 +1,52 @@
+#requires -Version 7
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string] $InnoCompiler,
+    [Parameter(Mandatory)] [string] $PublishedPayload,
+    [Parameter(Mandatory)] [string] $PostgreSqlInstaller,
+    [Parameter(Mandatory)] [string] $OutputDirectory,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.1.0'
+)
+$ErrorActionPreference = 'Stop'
+$compiler = (Get-Item -LiteralPath $InnoCompiler).FullName
+$postgres = (Get-Item -LiteralPath $PostgreSqlInstaller).FullName
+$payload = (Get-Item -LiteralPath $PublishedPayload).FullName
+$output = [IO.Path]::GetFullPath($OutputDirectory)
+foreach ($entry in @('server/Server.exe','server/Migrations/005_revisions_and_delivery_cancel.sql',
+    'desktop/DesktopClient.exe','station/StationService.exe','server/coreclr.dll','desktop/coreclr.dll','station/coreclr.dll')) {
+    if (!(Test-Path -LiteralPath (Join-Path $payload $entry) -PathType Leaf)) {
+        throw "发布目录未包含自带 .NET 运行时的 Windows 文件：$entry"
+    }
+}
+$signature = Get-AuthenticodeSignature -LiteralPath $postgres
+if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'EnterpriseDB') {
+    throw '需要 EDB 签名有效的 PostgreSQL Windows 安装程序。'
+}
+New-Item -ItemType Directory -Path $output -Force | Out-Null
+if (Test-Path -LiteralPath (Join-Path $output "FileExport-Setup-x64-$Version.exe")) {
+    throw '相同版本的安装包已存在，请指定新版本或空的输出目录。'
+}
+$buildRoot = Join-Path ([IO.Path]::GetTempPath()) ("fileexport-iss-" + [Guid]::NewGuid().ToString('N'))
+$stage = Join-Path $buildRoot 'windows'
+New-Item -ItemType Directory -Path $stage | Out-Null
+$utf8Bom = [Text.UTF8Encoding]::new($true)
+foreach ($script in @('FileExportSetup.iss','Install-FileExportVm.ps1','Register-FileExportService.ps1','New-PrivateWinUsbInf.ps1')) {
+    $contents = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $script))
+    [IO.File]::WriteAllText((Join-Path $stage $script), $contents, $utf8Bom)
+}
+Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) '部署与设备接入.md') -Destination $buildRoot
+
+# Windows PowerShell 读取中文脚本需要 UTF-8 BOM，因此仅在制包时将源码规范化。
+try {
+    & $compiler "/DAppVersion=$Version" "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$output" (Join-Path $stage 'FileExportSetup.iss')
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败，退出码 $LASTEXITCODE。" }
+    Get-Item -LiteralPath (Join-Path $output "FileExport-Setup-x64-$Version.exe")
+}
+finally {
+    $tempParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+    $resolved = (Resolve-Path -LiteralPath $buildRoot).Path
+    if ($resolved -ieq [IO.Path]::GetFullPath($buildRoot) -and $resolved.StartsWith($tempParent, [StringComparison]::OrdinalIgnoreCase) -and
+        (Split-Path -Leaf $resolved) -match '^fileexport-iss-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

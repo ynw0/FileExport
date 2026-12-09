@@ -136,7 +136,7 @@ internal sealed partial class MainWindow
             if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow selected ||
                 number < 1 || number > selected.PreviewPages) return;
             var bytes = await api.GetImageAsync($"reviews/{row.Id:D}/files/{selected.Id:D}/preview/{number}");
-            if (files.SelectedItem != selected || reviews.SelectedItem != row) return;
+            if (!ReferenceEquals(files.SelectedItem, selected) || !ReferenceEquals(reviews.SelectedItem, row)) return;
             using var buffer = new MemoryStream(bytes, writable: false);
             var bitmap = new System.Windows.Media.Imaging.BitmapImage();
             bitmap.BeginInit();
@@ -167,7 +167,7 @@ internal sealed partial class MainWindow
             if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow selected)
                 throw new InvalidOperationException("请选择申请中的文件。");
             var text = await api.GetTextAsync($"reviews/{row.Id:D}/files/{selected.Id:D}/preview");
-            if (files.SelectedItem != selected || reviews.SelectedItem != row) return;
+            if (!ReferenceEquals(files.SelectedItem, selected) || !ReferenceEquals(reviews.SelectedItem, row)) return;
             preview.Text = text;
             await OpenPage(1);
             var matches = selected.Findings is { } json

@@ -1,0 +1,240 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string] $AppDir,
+    [Parameter(Mandatory)] [string] $PostgreSqlInstaller,
+    [Parameter(Mandatory)] [ValidatePattern('^USB\\VID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4}$')] [string] $HardwareId
+)
+$ErrorActionPreference = 'Stop'
+$root = Join-Path $env:ProgramData 'FileExportVM'
+$pgHome = Join-Path $env:ProgramFiles 'FileExportVM-PostgreSQL'
+$pgData = Join-Path $root 'postgres'
+$library = Join-Path $root 'library'
+$stationData = Join-Path $root 'station'
+$server = Join-Path $AppDir 'server\Server.exe'
+$station = Join-Path $AppDir 'station\StationService.exe'
+$port = 55432
+$uri = 'https://localhost:7443'
+$databaseService = 'FileExportVM-PostgreSQL'
+$apiService = 'FileExportApi'
+$scanService = 'FileExportScan'
+$stationService = 'FileExportStation'
+if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $pgHome) -or
+    (Get-Service -Name $databaseService,$apiService,$scanService,$stationService -ErrorAction SilentlyContinue)) {
+    throw '发现已有安装或保留的数据。单机验收请使用干净的虚拟机快照。'
+}
+foreach ($usedPort in @($port,7443)) {
+    if (Get-NetTCPConnection -State Listen -LocalPort $usedPort -ErrorAction SilentlyContinue) {
+        throw "单机验收端口 $usedPort 已被占用。"
+    }
+}
+
+function Set-PrivatePath {
+    param([string] $Path, [string[]] $Accounts, [string] $Rights = 'ReadAndExecute')
+    $acl = Get-Acl -LiteralPath $Path
+    $acl.SetAccessRuleProtection($true,$false)
+    $admin = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $acl.SetOwner($admin)
+    foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRuleSpecific($rule) }
+    $inherit = if ((Get-Item -LiteralPath $Path).PSIsContainer) { 'ContainerInherit,ObjectInherit' } else { 'None' }
+    foreach ($account in @($admin,$system) + @($Accounts)) {
+        $permission = if ($account -is [System.Security.Principal.SecurityIdentifier]) { 'FullControl' } else { $Rights }
+        $identity = if ($account -is [System.Security.Principal.IdentityReference]) { $account } else {
+            [System.Security.Principal.NTAccount]::new($account)
+        }
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($identity,$permission,$inherit,'None','Allow')
+        $acl.AddAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function Write-Json {
+    param([string] $Path, $Content, [string[]] $Accounts)
+    $Content | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Path -Encoding UTF8
+    Set-PrivatePath -Path $Path -Accounts $Accounts
+}
+
+function Invoke-Sc {
+    param([string[]] $Arguments)
+    & sc.exe @Arguments | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Windows 服务配置失败：$($Arguments[0])" }
+}
+
+function Register-VirtualService {
+    param([string] $Name, [string] $Executable, [string] $Arguments)
+    $bin = '"' + $Executable + '" ' + $Arguments
+    Invoke-Sc @('create',$Name,"binPath= $bin",'start= demand',"obj= NT SERVICE\$Name")
+}
+
+function New-Secret { [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N') }
+
+New-Item -ItemType Directory -Path $root | Out-Null
+Set-PrivatePath -Path $root
+Start-Transcript -LiteralPath (Join-Path $root 'Setup.log') | Out-Null
+$dbSecret = New-Secret
+$apiSecret = New-Secret
+$scanSecret = New-Secret
+$optionFile = Join-Path $root 'postgres-install-options.txt'
+[IO.File]::WriteAllLines($optionFile, [string[]]@(
+    "prefix=$pgHome"
+    "datadir=$pgData"
+    "serverport=$port"
+    "servicename=$databaseService"
+    "superaccount=postgres"
+    "superpassword=$dbSecret"
+    'serviceaccount=NT AUTHORITY\NetworkService'
+    'enable_acledit=1'
+    'disable-components=pgAdmin,stackbuilder'
+    'create_shortcuts=0'
+), [Text.UTF8Encoding]::new($false))
+Set-PrivatePath -Path $optionFile
+try {
+    $job = Start-Process -FilePath $PostgreSqlInstaller -ArgumentList @(
+        '--mode','unattended','--unattendedmodeui','none','--optionfile',('"{0}"' -f $optionFile)
+    ) -Wait -PassThru -WindowStyle Hidden
+    if ($job.ExitCode -ne 0) { throw "PostgreSQL 初始化失败，退出码 $($job.ExitCode)。" }
+}
+finally { Remove-Item -LiteralPath $optionFile -ErrorAction SilentlyContinue }
+
+$psql = Join-Path $pgHome 'bin\psql.exe'
+$env:PGPASSWORD = $dbSecret
+function Invoke-Sql {
+    param([string] $Database, [string[]] $Arguments)
+    & $psql '-X' '-v' 'ON_ERROR_STOP=1' '-h' '127.0.0.1' '-p' $port '-U' 'postgres' '-d' $Database @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "数据库 $Database 初始化失败。" }
+}
+
+try {
+    Invoke-Sql postgres @('-c',"ALTER SYSTEM SET listen_addresses='127.0.0.1';")
+    Restart-Service -Name $databaseService
+    $roles = @"
+CREATE ROLE fileexport_api LOGIN PASSWORD '$apiSecret';
+CREATE ROLE fileexport_scan LOGIN PASSWORD '$scanSecret';
+"@
+    $roles | & $psql '-X' '-v' 'ON_ERROR_STOP=1' '-h' '127.0.0.1' '-p' $port '-U' 'postgres' '-d' 'postgres'
+    if ($LASTEXITCODE -ne 0) { throw '无法创建应用数据库账号。' }
+    Invoke-Sql postgres @('-c','CREATE DATABASE fileexport;')
+    foreach ($migration in Get-ChildItem -LiteralPath (Join-Path $AppDir 'server\Migrations') -Filter '*.sql' | Sort-Object Name) {
+        Invoke-Sql fileexport @('-f',$migration.FullName)
+    }
+    Invoke-Sql fileexport @('-c', @'
+REVOKE ALL ON DATABASE fileexport FROM PUBLIC;
+GRANT CONNECT ON DATABASE fileexport TO fileexport_api,fileexport_scan;
+GRANT USAGE ON SCHEMA public TO fileexport_api,fileexport_scan;
+GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO fileexport_api;
+GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO fileexport_api,fileexport_scan;
+GRANT SELECT,UPDATE ON export_request,request_file TO fileexport_scan;
+GRANT INSERT ON workflow_audit,approval_notification TO fileexport_scan;
+'@)
+}
+finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
+
+$ca = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileExport VM Local CA' -CertStoreLocation 'Cert:\LocalMachine\My' -KeyUsage CertSign,CRLSign -TextExtension '2.5.29.19={critical}{text}ca=1&pathlength=0' -NotAfter (Get-Date).AddYears(2)
+$caFile = Join-Path $root 'vm-ca.cer'
+Export-Certificate -Cert $ca -FilePath $caFile | Out-Null
+Import-Certificate -FilePath $caFile -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
+$serverCertificate = New-SelfSignedCertificate -Type SSLServerAuthentication -DnsName 'localhost' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(1)
+$stationCertificate = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileExport VM Station' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider 'Microsoft Enhanced RSA and AES Cryptographic Provider' -KeySpec Signature -KeyUsage DigitalSignature -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.2' -NotAfter (Get-Date).AddYears(1)
+$pfxPath = Join-Path $root 'localhost.pfx'
+$pfxSecret = New-Secret
+Export-PfxCertificate -Cert $serverCertificate -FilePath $pfxPath -Password (ConvertTo-SecureString $pfxSecret -AsPlainText -Force) -ChainOption BuildChain | Out-Null
+$stationCer = Join-Path $root 'station.cer'
+Export-Certificate -Cert $stationCertificate -FilePath $stationCer | Out-Null
+
+$adminSecret = New-Secret
+$requesterSecret = New-Secret
+$reviewerSecret = New-Secret
+$machine = [Guid]::NewGuid().ToString()
+$env:ConnectionStrings__FileExport = "Host=127.0.0.1;Port=$port;Database=fileexport;Username=postgres;Password=$dbSecret"
+function Provision-User {
+    param([string] $Login, [string] $Secret, [string[]] $Roles)
+    $Secret | & $server provision user $Login @Roles
+    if ($LASTEXITCODE -ne 0) { throw "无法初始化账号 $Login。" }
+}
+try {
+    Provision-User 'fileadmin' $adminSecret @('Admin','Auditor')
+    Provision-User 'applicant' $requesterSecret @('Applicant')
+    Provision-User 'reviewer' $reviewerSecret @('Approver')
+    & $server provision station $machine $stationCer
+    if ($LASTEXITCODE -ne 0) { throw '无法登记本机输出站。' }
+}
+finally { Remove-Item Env:ConnectionStrings__FileExport -ErrorAction SilentlyContinue }
+
+$apiConfig = Join-Path $root 'api.json'
+$scanConfig = Join-Path $root 'scan.json'
+Register-VirtualService $apiService $server ('--config "{0}"' -f $apiConfig)
+Register-VirtualService $scanService $server ('scan --config "{0}"' -f $scanConfig)
+$stationFolder = Split-Path -Parent $station
+& icacls.exe $stationFolder '/setowner' '*S-1-5-32-544' '/T' '/Q' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw '无法设置输出服务发布目录的受信所有者。' }
+& (Join-Path $AppDir 'tools\Register-FileExportService.ps1') -Mode Station -Executable $station -StationData $stationData
+$apiAccount = "NT SERVICE\$apiService"
+$scanAccount = "NT SERVICE\$scanService"
+$stationAccount = "NT SERVICE\$stationService"
+$rootAcl = Get-Acl -LiteralPath $root
+foreach ($account in @($apiAccount,$scanAccount,$stationAccount)) {
+    # 服务可遍历根目录和读取根目录权限，子文件权限仍由各自的独立 ACL 决定。
+    $access = [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $account,'ReadAndExecute','None','None','Allow')
+    $rootAcl.AddAccessRule($access)
+}
+Set-Acl -LiteralPath $root -AclObject $rootAcl
+New-Item -ItemType Directory -Path $library | Out-Null
+Set-PrivatePath -Path $library -Accounts @($apiAccount,$scanAccount) -Rights 'Modify'
+Set-PrivatePath -Path $pfxPath -Accounts @($apiAccount)
+
+Write-Json $apiConfig @{
+    ConnectionStrings=@{FileExport="Host=127.0.0.1;Port=$port;Database=fileexport;Username=fileexport_api;Password=$apiSecret"}
+    FileLibrary=$library
+    Kestrel=@{Endpoints=@{Https=@{Url=$uri;Certificate=@{Path=$pfxPath;Password=$pfxSecret}}}}
+} @($apiAccount)
+
+$tools = @{}
+$systemTools = @{
+    OfficeConvert = Join-Path $env:ProgramFiles 'LibreOffice\program\soffice.exe'
+    PdfRaster = Join-Path $env:ProgramFiles 'poppler\Library\bin\pdftoppm.exe'
+    Ocr = Join-Path $env:ProgramFiles 'Tesseract-OCR\tesseract.exe'
+}
+foreach ($tool in $systemTools.GetEnumerator()) {
+    if (Test-Path -LiteralPath $tool.Value -PathType Leaf) { $tools[$tool.Key] = $tool.Value }
+}
+Write-Json $scanConfig @{
+    ConnectionStrings=@{FileExport="Host=127.0.0.1;Port=$port;Database=fileexport;Username=fileexport_scan;Password=$scanSecret"}
+    FileLibrary=$library
+    ScanTools=$tools
+} @($scanAccount)
+
+$rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($stationCertificate)
+try {
+    $keyFile = Join-Path (Join-Path $env:ProgramData 'Microsoft\Crypto\RSA\MachineKeys') $rsa.CspKeyContainerInfo.UniqueKeyContainerName
+    Set-PrivatePath -Path $keyFile -Accounts @($stationAccount)
+}
+finally { $rsa.Dispose() }
+
+Write-Json (Join-Path $AppDir 'station\appsettings.json') @{
+    StationId=$machine; ServerUrl="$uri/"; CertificateThumbprint=$stationCertificate.Thumbprint
+    StationData=$stationData; ProtectedUsbHardwareId=$HardwareId
+} @($stationAccount)
+
+$accounts = Join-Path $root 'Accounts.txt'
+@(
+    'FileExport 单机验收账号'
+    "服务器：$uri"
+    "账号 fileadmin（管理员、审计）：$adminSecret"
+    "账号 applicant（申请和领取）：$requesterSecret"
+    "账号 reviewer（审批）：$reviewerSecret"
+    '首次登录后可在账号管理中配置其他账号。'
+) | Set-Content -LiteralPath $accounts -Encoding UTF8
+Set-PrivatePath -Path $accounts
+
+foreach ($service in @($apiService,$scanService,$stationService)) {
+    Start-Service -Name $service
+    Set-Service -Name $service -StartupType Automatic
+}
+$ready = $false
+for ($attempt = 0; $attempt -lt 30 -and !$ready; $attempt++) {
+    try { $ready = (Invoke-WebRequest -UseBasicParsing -Uri "$uri/health/ready" -TimeoutSec 2).StatusCode -eq 204 }
+    catch { Start-Sleep -Seconds 1 }
+}
+if (!$ready) { throw '系统服务已配置，但本机 API 未通过就绪检查。请查阅 Windows 应用程序日志。' }
+Stop-Transcript | Out-Null

@@ -10,6 +10,9 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     Args = standalone ? [] : args,
     ContentRootPath = AppContext.BaseDirectory
 });
+var configurationArguments = args.FirstOrDefault() == "scan" ? args[1..] : args;
+if (configurationArguments is ["--config", var configurationPath])
+    builder.Configuration.AddJsonFile(Path.GetFullPath(configurationPath), optional: false, reloadOnChange: false);
 if (OperatingSystem.IsWindows()) builder.Services.AddWindowsService();
 var connection = builder.Configuration.GetConnectionString("FileExport")
     ?? throw new InvalidOperationException("缺少 ConnectionStrings__FileExport。");
@@ -74,6 +77,12 @@ app.Use(async (http, next) =>
     await next();
 });
 app.UseRateLimiter();
+app.MapGet("/health/ready", async (NpgsqlDataSource source, CancellationToken ct) =>
+{
+    await using var command = source.CreateCommand("SELECT 1");
+    await command.ExecuteScalarAsync(ct);
+    return Results.NoContent();
+});
 BindingApi.Map(app);
 RequestApi.Map(app);
 DeliveryApi.Map(app);

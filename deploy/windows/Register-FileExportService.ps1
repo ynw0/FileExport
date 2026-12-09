@@ -73,7 +73,7 @@ function Assert-StationProgramTree {
 
 if ($PSCmdlet.ShouldProcess($name, '注册服务')) {
     if ($Mode -eq 'Station') {
-        if ([string]::IsNullOrWhiteSpace($StationData) -or ![IO.Path]::IsPathFullyQualified($StationData) -or
+        if ($StationData -notmatch '^[A-Za-z]:[\\/]' -or
             (Test-Path -LiteralPath $StationData) -or
             [System.IO.DriveInfo]::new([IO.Path]::GetPathRoot($StationData)).DriveType -ne 'Fixed') {
             throw '请为输出服务指定受保护父目录下新的绝对数据目录。'
@@ -93,7 +93,8 @@ if ($PSCmdlet.ShouldProcess($name, '注册服务')) {
                 $identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
             $acl.AddAccessRule($rule)
         }
-        [System.IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($StationData), $acl)
+        $directory = New-Item -ItemType Directory -Path $StationData
+        Set-Acl -LiteralPath $directory.FullName -AclObject $acl
     }
     else {
         if ($null -eq $ServiceCredential) { throw '请提供已授予服务登录权限的独立账号。' }
