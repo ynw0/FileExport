@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using System.Text;
+using System.Diagnostics;
 
 namespace FileExport.Diagnostics;
 
@@ -21,7 +22,7 @@ internal sealed class DiagnosticLogProvider(string directory) : ILoggerProvider
                 var file = Path.Combine(directory, $"{DateTime.UtcNow:yyyy-MM-dd}-{Environment.ProcessId}.log");
                 for (int n = 1; File.Exists(file) && new FileInfo(file).Length >= 10 * 1024 * 1024; n++)
                     file = Path.Combine(directory, $"{DateTime.UtcNow:yyyy-MM-dd}-{Environment.ProcessId}-{n}.log");
-                var entry = $"{DateTimeOffset.Now:O} [{level}] {category} ({id.Id}) {message} {error?.GetType().FullName}";
+                var entry = $"{DateTimeOffset.Now:O} [{level}] {category} ({id.Id}) {message} {DescribeException(error)}";
                 File.AppendAllText(file, entry.Replace('\r',' ').Replace('\n',' ') + Environment.NewLine, Encoding.UTF8);
                 failed = false;
             }
@@ -31,6 +32,27 @@ internal sealed class DiagnosticLogProvider(string directory) : ILoggerProvider
                 failed = true;
             }
         }
+    }
+
+    // Record exception codes and method names, not exception messages, source paths,
+    // connection strings, request payloads or other data that may contain secrets.
+    internal static string DescribeException(Exception? error)
+    {
+        var parts = new List<string>();
+        for (int depth = 0; error is not null && depth < 6; depth++, error = error.InnerException)
+        {
+            var frames = new StackTrace(error, false).GetFrames()
+                .Take(12).Select(frame =>
+                {
+                    var method = frame.GetMethod();
+                    return $"{method?.DeclaringType?.FullName}.{method?.Name}";
+                });
+            string code = error is System.Net.Http.HttpRequestException { StatusCode: { } status } ? $" HTTP={(int)status}" :
+                error is System.ComponentModel.Win32Exception native ? $" Win32={native.NativeErrorCode}" :
+                error is System.Net.Http.HttpRequestException request ? $" HttpRequestError={request.HttpRequestError}" : "";
+            parts.Add($"{error.GetType().FullName} HResult=0x{error.HResult:X8}{code} [{string.Join(" <- ", frames)}]");
+        }
+        return string.Join(" | ", parts);
     }
 
     private sealed class Sink(DiagnosticLogProvider owner, string category) : ILogger

@@ -22,4 +22,9 @@ if (!(Test-Path -LiteralPath $key)) {
 foreach ($service in $services) {
     Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$service" -Name Start -Value 4
 }
+foreach ($service in $services) {
+    if ((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$service" -Name Start).Start -ne 4) {
+        throw "无法确认 $service 已禁用，停止输出机配置。"
+    }
+}
 # 不临时开放普通存储。已有普通磁盘接口必须在重启后消失，运行时也会复核。

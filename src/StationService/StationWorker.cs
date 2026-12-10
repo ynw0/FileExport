@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using FileExport.MediaPolicy;
+using FileExport.Diagnostics;
 
 namespace FileExport.StationService;
 
@@ -32,7 +33,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
             }
             catch (Exception error) when (!ct.IsCancellationRequested)
             {
-                logger.LogWarning("输出服务心跳未确认：{ErrorType}", error.GetType().Name);
+                logger.LogWarning("输出服务心跳未确认：{Diagnostic}", DiagnosticLogProvider.DescribeException(error));
             }
         } while (await timer.WaitForNextTickAsync(ct));
     }
@@ -71,7 +72,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
             }
             catch (Exception error) when (!ct.IsCancellationRequested)
             {
-                logger.LogWarning("输出端命令未完成。异常类型 {ErrorType}", error.GetType().Name);
+                logger.LogWarning("输出端命令未完成。异常类型 {Diagnostic}", DiagnosticLogProvider.DescribeException(error));
                 if (pipe.IsConnected)
                 {
                     try { await pipe.WriteAsync(Encoding.UTF8.GetBytes("操作中断，请检查输出机与服务端状态。"), ct); }
@@ -89,7 +90,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
             try { await station.PollAsync(ct); }
             catch (Exception error) when (!ct.IsCancellationRequested)
             {
-                logger.LogWarning("介质状态轮询未完成。异常类型 {ErrorType}", error.GetType().Name);
+                logger.LogWarning("介质状态轮询未完成。异常类型 {Diagnostic}", DiagnosticLogProvider.DescribeException(error));
             }
         }
     }

@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Diagnostics/DiagnosticLogProvider.cs" Link="DiagnosticLogProvider.cs" />
+    <InternalsVisibleTo Include="StationTls.Tests" />
     <None Update="Migrations/*.sql" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Npgsql" Version="11.0.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />

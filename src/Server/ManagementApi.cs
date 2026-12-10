@@ -1,5 +1,4 @@
 using System.Net;
-using System.Security.Cryptography;
 using Microsoft.AspNetCore.Identity;
 using Npgsql;
 
@@ -145,14 +144,14 @@ internal static class ManagementApi
 
     private static async Task<IResult> StationHeartbeatAsync(Guid id,HttpContext http,NpgsqlDataSource db,CancellationToken ct)
     {
-        using var certificate=await http.Connection.GetClientCertificateAsync(ct);
-        if (!http.Request.IsHttps || certificate is null) return Results.StatusCode(403);
+        var fingerprint = await StationCertificate.GetFingerprintAsync(http, ct);
+        if (fingerprint is null) return Results.StatusCode(403);
         await using var command=db.CreateCommand("""
             UPDATE station SET last_seen_at=clock_timestamp()
             WHERE id=$1 AND certificate_sha256=$2 AND enabled
             """);
         command.Parameters.AddWithValue(id);
-        command.Parameters.AddWithValue(certificate.GetCertHashString(HashAlgorithmName.SHA256));
+        command.Parameters.AddWithValue(fingerprint);
         return await command.ExecuteNonQueryAsync(ct)==1?Results.NoContent():Results.StatusCode(403);
     }
 

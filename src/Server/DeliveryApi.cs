@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 
 namespace FileExport.Server;
 
@@ -14,10 +13,10 @@ internal static class DeliveryApi
         station.AddEndpointFilter(async (context, next) =>
         {
             var http = context.HttpContext;
-            var cert = await http.Connection.GetClientCertificateAsync(http.RequestAborted);
-            if (cert is null) return Results.StatusCode(403);
+            var fingerprint = await StationCertificate.GetFingerprintAsync(http, http.RequestAborted);
+            if (fingerprint is null) return Results.StatusCode(403);
             var id = Guid.Parse(http.Request.RouteValues["stationId"]!.ToString()!);
-            http.Items[typeof(StationIdentity)] = new StationIdentity(id, cert.GetCertHashString(HashAlgorithmName.SHA256));
+            http.Items[typeof(StationIdentity)] = new StationIdentity(id, fingerprint);
             return await next(context);
         });
         station.MapPost("/exports", async (HttpContext http, ClaimRequest input, Sessions sessions,

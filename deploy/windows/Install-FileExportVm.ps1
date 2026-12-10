@@ -320,4 +320,25 @@ if (!$ready) {
     $status = (Get-Service -Name $apiService).Status
     throw "API 服务状态 $status。HTTPS 检查失败：$lastFailure"
 }
+Set-SetupPhase 'station-authentication'
+# The public health endpoint does not prove the station can authenticate.
+# Verify the heartbeat using the existing registered station and database account.
+$env:PGPASSWORD = $dbSecret
+try {
+    $confirmed = $false
+    for ($attempt = 0; $attempt -lt 12 -and !$confirmed; $attempt++) {
+        $result = & $psql '-X' '-A' '-t' '-v' 'ON_ERROR_STOP=1' '-h' '127.0.0.1' '-p' $port '-U' 'postgres' '-d' 'fileexport' '-c' "SELECT EXISTS(SELECT 1 FROM station WHERE id='$machine' AND last_seen_at > clock_timestamp()-interval '30 seconds');"
+        if ($LASTEXITCODE -ne 0) { throw '无法核验输出服务认证状态。' }
+        $confirmed = ($result -join '').Trim() -eq 't'
+        if (!$confirmed) { Start-Sleep -Seconds 3 }
+    }
+    if (!$confirmed) { throw '输出服务尚未通过证书认证，请查看服务端和输出服务诊断日志。' }
+}
+finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
+Set-SetupPhase 'usb-policy-verification'
+foreach ($service in @('USBSTOR','UASPStor')) {
+    if ((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$service" -Name Start).Start -ne 4) {
+        throw "USB 防护未生效：$service。请拔出移动存储设备并在专用测试机重新配置。"
+    }
+}
 Stop-Transcript | Out-Null

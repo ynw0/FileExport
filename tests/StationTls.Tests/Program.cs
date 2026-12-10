@@ -1,0 +1,74 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using FileExport.Server;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.Extensions.DependencyInjection;
+
+using var server = MakeCertificate("localhost", false);
+using var station = MakeCertificate("FileExport test station", true);
+string stationHash = station.GetCertHashString(HashAlgorithmName.SHA256);
+string serverHash = server.GetCertHashString(HashAlgorithmName.SHA256);
+var builder = WebApplication.CreateBuilder();
+builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0, listen =>
+{
+    listen.Protocols = HttpProtocols.Http1;
+    listen.UseHttps(https =>
+    {
+        https.ServerCertificate = server;
+        https.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
+        // Test-local certificate pin only. Production retains its normal TLS validation.
+        https.ClientCertificateValidation = (certificate, _, _) =>
+            certificate.GetCertHashString(HashAlgorithmName.SHA256) == stationHash;
+    });
+}));
+await using var app = builder.Build();
+app.MapGet("/probe", async (HttpContext http) =>
+{
+    var hash = await StationCertificate.GetFingerprintAsync(http, http.RequestAborted);
+    return hash == stationHash
+        ? Results.Text(http.Connection.Id + "|" + hash)
+        : Results.StatusCode(403);
+});
+await app.StartAsync();
+try
+{
+    var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+    using var handler = new HttpClientHandler { UseProxy = false, MaxConnectionsPerServer = 1 };
+    handler.ClientCertificates.Add(station);
+    handler.ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+        certificate?.GetCertHashString(HashAlgorithmName.SHA256) == serverHash;
+    using var http = new HttpClient(handler) { BaseAddress = new Uri(address) };
+    string? first = null;
+    for (int i = 0; i < 20; i++)
+    {
+        string result = await http.GetStringAsync("/probe");
+        first ??= result;
+        if (result != first || !result.EndsWith("|" + stationHash, StringComparison.Ordinal))
+            throw new Exception("TLS connection was not reused or station certificate changed.");
+    }
+    using var anonymousHandler = new HttpClientHandler { UseProxy = false };
+    anonymousHandler.ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+        certificate?.GetCertHashString(HashAlgorithmName.SHA256) == serverHash;
+    using var anonymous = new HttpClient(anonymousHandler) { BaseAddress = new Uri(address) };
+    using var response = await anonymous.GetAsync("/probe");
+    if (response.StatusCode != HttpStatusCode.Forbidden) throw new Exception("A request without station certificate was not rejected.");
+    Console.WriteLine("Station TLS: PASS (20 requests on one connection; anonymous request rejected)");
+}
+finally { await app.StopAsync(); }
+
+static X509Certificate2 MakeCertificate(string name, bool client)
+{
+    using var rsa = RSA.Create(2048);
+    var request = new CertificateRequest("CN=" + name, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+    request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+    request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection
+        { new Oid(client ? "1.3.6.1.5.5.7.3.2" : "1.3.6.1.5.5.7.3.1") }, false));
+    return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+}
