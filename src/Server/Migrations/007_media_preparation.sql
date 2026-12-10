@@ -10,7 +10,7 @@ CREATE TABLE media_preparation (
     hardware_serial text NOT NULL,
     asset_tag text NOT NULL,
     file_system text NOT NULL CHECK (file_system IN ('NTFS','exFAT','FAT32')),
-    capacity_bytes bigint NOT NULL CHECK (capacity_bytes>0),
+    capacity_bytes bigint NOT NULL CHECK (capacity_bytes>=0),
     state text NOT NULL CHECK (state IN ('Pending','Complete')),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     completed_at timestamptz,

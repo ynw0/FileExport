@@ -5,6 +5,18 @@ using FileExport.MediaPolicy;
 using FileExport.StationService;
 using FileExport.WindowsMedia;
 
+if (args is ["--usb-provisioner"])
+{
+    var provisioner = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
+    {
+        Args = [], ContentRootPath = AppContext.BaseDirectory
+    });
+    provisioner.Services.AddWindowsService(options => options.ServiceName = UsbProvisioningWorker.ServiceName);
+    provisioner.Services.AddHostedService<UsbProvisioningWorker>();
+    await provisioner.Build().RunAsync();
+    return;
+}
+
 if (args.FirstOrDefault() == "audit-usb-access")
 {
     // 诊断不读取站点密钥和业务配置，可由现场测试身份直接调用。

@@ -79,6 +79,7 @@ if ($PSCmdlet.ShouldProcess($name, '注册服务')) {
             throw '请为输出服务指定受保护父目录下新的绝对数据目录。'
         }
         Assert-StationProgramTree -EntryPoint $file
+        & (Join-Path $PSScriptRoot 'Set-FileExportUsbPolicy.ps1')
         # 虚拟账户以服务名为身份，设备 SDDL 和数据 ACL 授予同一主体。
         $account = 'NT SERVICE\FileExportStation'
         . (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
@@ -95,6 +96,10 @@ if ($PSCmdlet.ShouldProcess($name, '注册服务')) {
         }
         $directory = New-Item -ItemType Directory -Path $StationData
         Set-Acl -LiteralPath $directory.FullName -AclObject $acl
+        $provisioner = 'FileExportUsbProvisioner'
+        if (Get-Service -Name $provisioner -ErrorAction SilentlyContinue) { throw "服务 $provisioner 已存在。" }
+        New-Service -Name $provisioner -BinaryPathName ($binaryPath + ' --usb-provisioner') -StartupType Automatic | Out-Null
+        Start-Service -Name $provisioner
     }
     else {
         if ($null -eq $ServiceCredential) { throw '请提供已授予服务登录权限的独立账号。' }

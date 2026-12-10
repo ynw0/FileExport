@@ -40,8 +40,9 @@ $databaseService = 'FileExportVM-PostgreSQL'
 $apiService = 'FileExportApi'
 $scanService = 'FileExportScan'
 $stationService = 'FileExportStation'
+$usbProvisioner = 'FileExportUsbProvisioner'
 if ((Test-Path -LiteralPath $pgHome) -or
-    (Get-Service -Name $databaseService,$apiService,$scanService,$stationService -ErrorAction SilentlyContinue)) {
+    (Get-Service -Name $databaseService,$apiService,$scanService,$stationService,$usbProvisioner -ErrorAction SilentlyContinue)) {
     throw '检测到旧版服务或数据库程序尚未完成卸载，请查看本次安装日志。'
 }
 foreach ($usedPort in @($port,7443)) {

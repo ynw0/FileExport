@@ -35,6 +35,8 @@ public sealed class PrivateUsbMedia : IDisposable
             var candidate = InspectCandidate(device);
             if (candidate is not null) candidates.Add(candidate);
         }
+        candidates.AddRange(UsbProvisioning.ListCandidates().Where(candidate => !candidates.Any(known =>
+            known.DeviceInstanceId.Equals(candidate.DeviceInstanceId, StringComparison.OrdinalIgnoreCase))));
         return candidates;
     }
 
@@ -42,7 +44,7 @@ public sealed class PrivateUsbMedia : IDisposable
     {
         var device = DeviceDiscovery.FindPrivate(instanceId, serviceSid);
         var candidate = device is null ? null : InspectCandidate(device);
-        return candidate?.HardwareSerial == serial ? candidate : null;
+        return string.Equals(candidate?.HardwareSerial, serial, StringComparison.OrdinalIgnoreCase) ? candidate : null;
     }
 
     private BindingCandidate? InspectCandidate(PrivateInterface device)

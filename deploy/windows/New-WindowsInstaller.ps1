@@ -12,7 +12,7 @@ $compiler = (Get-Item -LiteralPath $InnoCompiler).FullName
 $postgres = (Get-Item -LiteralPath $PostgreSqlInstaller).FullName
 $payload = (Get-Item -LiteralPath $PublishedPayload).FullName
 $output = [IO.Path]::GetFullPath($OutputDirectory)
-foreach ($entry in @('server/Server.exe','server/Migrations/006_unlimit_file_length.sql',
+foreach ($entry in @('server/Server.exe','server/Migrations/007_media_preparation.sql',
     'desktop/DesktopClient.exe','station/StationService.exe','server/coreclr.dll','desktop/coreclr.dll','station/coreclr.dll')) {
     if (!(Test-Path -LiteralPath (Join-Path $payload $entry) -PathType Leaf)) {
         throw "发布目录未包含自带 .NET 运行时的 Windows 文件：$entry"
@@ -31,7 +31,7 @@ $stage = Join-Path $buildRoot 'windows'
 New-Item -ItemType Directory -Path $stage | Out-Null
 $utf8Bom = [Text.UTF8Encoding]::new($true)
 foreach ($script in @('FileExportSetup.iss','Install-FileExportVm.ps1','Register-FileExportService.ps1',
-    'ServiceRegistration.ps1','WindowsServerIdentity.ps1','New-PrivateWinUsbInf.ps1','Remove-FileExportForReinstall.ps1')) {
+    'ServiceRegistration.ps1','WindowsServerIdentity.ps1','Set-FileExportUsbPolicy.ps1','Remove-FileExportForReinstall.ps1')) {
     $contents = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $script))
     [IO.File]::WriteAllText((Join-Path $stage $script), $contents, $utf8Bom)
 }

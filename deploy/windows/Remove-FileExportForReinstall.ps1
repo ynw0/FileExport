@@ -64,9 +64,10 @@ function Save-OldFolder {
 
 $server = Join-Path $oldApp 'server\Server.exe'
 Stop-InstalledService 'FileExportStation' (Join-Path $oldApp 'station\StationService.exe')
+Stop-InstalledService 'FileExportUsbProvisioner' (Join-Path $oldApp 'station\StationService.exe')
 Stop-InstalledService 'FileExportScan' $server
 Stop-InstalledService 'FileExportApi' $server
-foreach ($service in @('FileExportStation','FileExportScan','FileExportApi')) {
+foreach ($service in @('FileExportStation','FileExportUsbProvisioner','FileExportScan','FileExportApi')) {
     Unregister-StoppedService $service
 }
 

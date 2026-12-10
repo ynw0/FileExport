@@ -50,7 +50,7 @@ Source: "Install-FileExportVm.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "Register-FileExportService.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "ServiceRegistration.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "WindowsServerIdentity.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
-Source: "New-PrivateWinUsbInf.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
+Source: "Set-FileExportUsbPolicy.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "{#PostgreSqlInstaller}"; DestDir: "{app}\tools"; DestName: "postgresql-installer.exe"; Flags: ignoreversion; Components: vm
 Source: "..\部署与设备接入.md"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -208,6 +208,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if (CurUninstallStep = usUninstall) and FileExists(ExpandConstant('{app}\tools\Install-FileExportVm.ps1')) then begin
     RemoveLocalService('FileExportStation');
+    RemoveLocalService('FileExportUsbProvisioner');
     RemoveLocalService('FileExportScan');
     RemoveLocalService('FileExportApi');
   end;

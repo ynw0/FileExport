@@ -18,6 +18,22 @@ internal sealed class MediaBridge(string stationData) : IDisposable
     internal BindingCandidate? InspectSelectedMedia(string instance, string serial) =>
         media.InspectSelectedMedia(instance, serial);
 
+    internal async Task<BindingCandidate> ConfigureSelectedMediaAsync(BindingCandidate candidate, CancellationToken ct)
+    {
+        if (!candidate.NeedsConfiguration) return candidate;
+        await UsbProvisioningClient.ConfigureAsync(candidate.DeviceInstanceId, ct);
+        // PnP 重新枚举存在延时；仅在设备确实进入私有接口、权限检查通过后继续。
+        for (int attempt = 0; attempt < 40; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var device = media.InspectSelectedMedia(candidate.DeviceInstanceId, candidate.HardwareSerial);
+            if (device is not null && !device.NeedsConfiguration) return device;
+            await Task.Delay(250, ct);
+        }
+        await UsbProvisioningClient.QuarantineAsync(candidate.DeviceInstanceId, ct);
+        throw new IOException("设备驱动或访问权限未通过验证，已停止绑定。");
+    }
+
     internal BindingCandidate InitializeSelectedMedia(string instance, string serial, long capacityBytes,
         string format, CancellationToken ct) => media.InitializeSelectedMedia(instance, serial, capacityBytes, format, ct);
 

@@ -269,9 +269,11 @@ internal sealed class StationCoordinator
             if (input.DeviceInstanceId is not { Length: > 0 } instance ||
                 input.HardwareSerial is not { Length: > 0 } serial)
                 return "请选择可绑定的 U 盘。";
-            if (!input.ConfirmFormat || input.FileSystem is not ("NTFS" or "exFAT" or "FAT32") || input.CapacityBytes is not > 0)
+            if (!input.ConfirmFormat || input.FileSystem is not ("NTFS" or "exFAT" or "FAT32") || input.CapacityBytes is null or < 0)
                 return "请确认文件系统，并明确确认格式化所选 U 盘。";
-            var disk = bridge.InspectSelectedMedia(instance, serial);
+            var disk = bridge.ListEligibleMedia(ct).SingleOrDefault(candidate =>
+                candidate.DeviceInstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase) &&
+                candidate.HardwareSerial.Equals(serial, StringComparison.OrdinalIgnoreCase));
             if (disk is null || disk.CapacityBytes != input.CapacityBytes)
                 return "所选 U 盘已拔出或状态已变化，请刷新列表。";
             // 先取得目标介质的排他配置资格；列表查询不能替代破坏性操作授权。
@@ -286,9 +288,10 @@ internal sealed class StationCoordinator
             if (reservation.Id == Guid.Empty)
                 throw new IOException("服务端介质配置编号无效。");
             // 失败时保留配置资格与旧绑定，不会让其他站点抢占该盘。相同确认可以重试。
-            bridge.InitializeSelectedMedia(instance, serial, disk.CapacityBytes, input.FileSystem!, ct);
+            disk = await bridge.ConfigureSelectedMediaAsync(disk, ct);
+            bridge.InitializeSelectedMedia(disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem!, ct);
             request.Content = JsonContent.Create(new { bindingId = reservation.Id, previousBindingId = current?.BindingId,
-                disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, input.FileSystem, verifiedInitializedEmptyDisk = true });
+                disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem, verifiedInitializedEmptyDisk = true });
         }
         using var response = await api.SendAsync(request, ct);
         return response.IsSuccessStatusCode ? "绑定设置已保存。" : BindingError(response.StatusCode);

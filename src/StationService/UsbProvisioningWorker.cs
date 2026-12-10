@@ -1,0 +1,99 @@
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Json;
+using FileExport.MediaPolicy;
+using FileExport.WindowsMedia;
+
+namespace FileExport.StationService;
+
+internal sealed record UsbProvisioningRequest(string Action, string DeviceInstanceId);
+internal sealed record UsbProvisioningReply(bool Ok, string? Error = null);
+
+// 系统特权仅限选中 USB 存储设备的驱动配置；不具备业务文件读取或格式化接口。
+internal sealed class UsbProvisioningWorker(ILogger<UsbProvisioningWorker> logger) : BackgroundService
+{
+    internal const string ServiceName = "FileExportUsbProvisioner";
+    internal const string PipeName = "FileExportUsbProvisioner";
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        if (!system.Equals(identity.User)) throw new UnauthorizedAccessException("设备配置服务必须使用 LocalSystem。");
+        var station = (SecurityIdentifier)new NTAccount(StationSecurity.AccountName).Translate(typeof(SecurityIdentifier));
+        var acl = new PipeSecurity();
+        acl.SetAccessRuleProtection(true, false);
+        acl.SetOwner(system);
+        acl.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Deny));
+        acl.AddAccessRule(new PipeAccessRule(system, PipeAccessRights.FullControl, AccessControlType.Allow));
+        acl.AddAccessRule(new PipeAccessRule(station,
+            PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize, AccessControlType.Allow));
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            using var pipe = NamedPipeServerStreamAcl.Create(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Message,
+                PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 4096, 4096, acl);
+            await pipe.WaitForConnectionAsync(stoppingToken);
+            try
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                deadline.CancelAfter(TimeSpan.FromSeconds(5));
+                var bytes = new byte[4096];
+                var length = await pipe.ReadAsync(bytes, deadline.Token);
+                if (length == 0 || !pipe.IsMessageComplete) continue;
+                bool authorized = false;
+                pipe.RunAsClient(() =>
+                {
+                    using var caller = WindowsIdentity.GetCurrent(true);
+                    authorized = station.Equals(caller?.User);
+                });
+                if (!authorized) continue;
+                var request = JsonSerializer.Deserialize<UsbProvisioningRequest>(bytes.AsSpan(0, length));
+                UsbProvisioningReply result;
+                try
+                {
+                    if (request?.Action == "Configure") UsbProvisioning.Configure(request.DeviceInstanceId);
+                    else if (request?.Action == "Quarantine") UsbProvisioning.Quarantine(request.DeviceInstanceId);
+                    else throw new InvalidOperationException("无效的设备配置操作。");
+                    result = new(true);
+                }
+                catch (Exception error)
+                {
+                    logger.LogWarning("USB 设备配置未完成：{ErrorType}", error.GetType().Name);
+                    result = new(false, error.Message);
+                }
+                await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(result), stoppingToken);
+            }
+            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning("设备配置通信中断：{ErrorType}", error.GetType().Name);
+            }
+        }
+    }
+}
+
+internal static class UsbProvisioningClient
+{
+    internal static Task ConfigureAsync(string instance, CancellationToken ct) => SendAsync("Configure", instance, ct);
+    internal static Task QuarantineAsync(string instance, CancellationToken ct) => SendAsync("Quarantine", instance, ct);
+
+    private static async Task SendAsync(string action, string instance, CancellationToken ct)
+    {
+        using var pipe = new NamedPipeClientStream(".", UsbProvisioningWorker.PipeName,
+            PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
+            PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
+        await pipe.ConnectAsync(3000, ct);
+        var owner = pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
+        if (owner is not SecurityIdentifier sid || !sid.IsWellKnown(WellKnownSidType.LocalSystemSid))
+            throw new IOException("无法验证设备配置服务身份。");
+        pipe.ReadMode = PipeTransmissionMode.Message;
+        await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new UsbProvisioningRequest(action, instance)), ct);
+        var buffer = new byte[8192];
+        var length = await pipe.ReadAsync(buffer, ct);
+        if (length == 0 || !pipe.IsMessageComplete) throw new IOException("设备配置服务未返回完整结果。");
+        var result = JsonSerializer.Deserialize<UsbProvisioningReply>(buffer.AsSpan(0, length));
+        if (result is not { Ok: true }) throw new IOException(result?.Error ?? "设备配置未完成。");
+    }
+}

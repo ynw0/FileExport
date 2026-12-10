@@ -117,7 +117,7 @@ internal static class DeviceDiscovery
         return ("InitializeWinUsb", BulkDisk.ProbeInterfaceAccess(file));
     }
 
-    private static void EnsureStandardStorageDisabled()
+    internal static void EnsureStandardStorageDisabled()
     {
         foreach (var service in new[] { "USBSTOR", "UASPStor" })
         {

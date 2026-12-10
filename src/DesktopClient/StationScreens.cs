@@ -135,6 +135,6 @@ internal sealed partial class MainWindow
 
     private sealed record BindingCandidateRow(BindingCandidate Device)
     {
-        public string Capacity => $"{Device.CapacityBytes / 1073741824d:0.#} GiB";
+        public string Capacity => Device.CapacityBytes == 0 ? "配置后识别" : $"{Device.CapacityBytes / 1073741824d:0.#} GiB";
     }
 }

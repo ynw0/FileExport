@@ -34,7 +34,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'linux/file-export-api.service')
     (Join-Path $PSScriptRoot 'linux/file-export-scan.service') -Destination (Join-Path $release 'linux-x64')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows/Register-FileExportService.ps1'),
     (Join-Path $PSScriptRoot 'windows/ServiceRegistration.ps1'),
-    (Join-Path $PSScriptRoot 'windows/New-PrivateWinUsbInf.ps1') -Destination (Join-Path $release 'win-x64')
+    (Join-Path $PSScriptRoot 'windows/Set-FileExportUsbPolicy.ps1') -Destination (Join-Path $release 'win-x64')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '部署与设备接入.md'),
     (Join-Path $PSScriptRoot 'FileExport-DataSnapshot.ps1') -Destination $release
 
