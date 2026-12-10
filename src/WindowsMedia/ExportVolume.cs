@@ -166,7 +166,12 @@ internal sealed class ExportVolume
                     using (NtfsFileSystem.Format(volume, "OUTBOUND", geometry, start, length, NonBootableNtfsSector())) { }
                     break;
                 case "exFAT" when partitionType == 0x07:
-                    using (ExFatPathFilesystem.Format(volume, new ExFatFormatOptions { BytesPerSector = BulkDisk.SectorSize }, "OUTBOUND")) { }
+                    using (ExFatPathFilesystem.Format(volume, new ExFatFormatOptions
+                    {
+                        BytesPerSector = BulkDisk.SectorSize,
+                        SectorsPerCluster = (long)length * BulkDisk.SectorSize <= 32L * 1024 * 1024 * 1024 ? 64u : 256u
+                    }, "OUTBOUND")) { }
+                    FixFormattedExFat(volume, start);
                     break;
                 case "FAT32" when partitionType is 0x0b or 0x0c:
                     using (FatFileSystem.FormatPartition(volume, "OUTBOUND", geometry, checked((int)start), checked((int)length), 32)) { }
@@ -178,6 +183,51 @@ internal sealed class ExportVolume
         disk.Flush();
         if (InspectLayout() != expected || !IsEmpty())
             throw new IOException("清理后未核验到原格式的空数据区。");
+    }
+
+    // The formatter writes bitmap, upcase table and volume label entries, but
+    // does not terminate a reused root cluster. Clear all remaining directory entries.
+    private static void FixFormattedExFat(Stream volume, uint partitionStart)
+    {
+        var boot = new byte[12 * BulkDisk.SectorSize];
+        volume.Position = 0;
+        volume.ReadExactly(boot);
+        if (!boot.AsSpan(3, 8).SequenceEqual("EXFAT   "u8) || boot[108] != 9 ||
+            boot[109] is < 3 or > 8 || boot[110] != 1)
+            throw new InvalidDataException("exFAT 格式化参数无效。");
+        uint heap = BinaryPrimitives.ReadUInt32LittleEndian(boot.AsSpan(88));
+        uint count = BinaryPrimitives.ReadUInt32LittleEndian(boot.AsSpan(92));
+        uint root = BinaryPrimitives.ReadUInt32LittleEndian(boot.AsSpan(96));
+        int clusterBytes = BulkDisk.SectorSize << boot[109];
+        if (root < 2 || (ulong)root >= (ulong)count + 2 || heap < 24)
+            throw new InvalidDataException("exFAT 根目录位置无效。");
+        long offset = checked((long)heap * BulkDisk.SectorSize + (long)(root - 2) * clusterBytes);
+        if (offset < 0 || offset > volume.Length - clusterBytes)
+            throw new InvalidDataException("exFAT 根目录超出分区边界。");
+        var directory = new byte[clusterBytes];
+        volume.Position = offset;
+        volume.ReadExactly(directory);
+        if (directory[0] != 0x81 || directory[32] != 0x82 || directory[64] != 0x83)
+            throw new InvalidDataException("exFAT 根目录系统记录不符合预期。");
+        Array.Clear(directory, 96, directory.Length - 96);
+        volume.Position = offset;
+        volume.Write(directory);
+
+        // Record the actual partition offset in both boot regions and recompute
+        // their checksums. The volume flags and percent-in-use bytes are excluded.
+        BinaryPrimitives.WriteUInt64LittleEndian(boot.AsSpan(64), partitionStart);
+        uint checksum = 0;
+        for (int i = 0; i < 11 * BulkDisk.SectorSize; i++)
+        {
+            if (i is 106 or 107 or 112) continue;
+            checksum = unchecked(((checksum >> 1) | (checksum << 31)) + boot[i]);
+        }
+        for (int i = 11 * BulkDisk.SectorSize; i < boot.Length; i += 4)
+            BinaryPrimitives.WriteUInt32LittleEndian(boot.AsSpan(i), checksum);
+        volume.Position = 0;
+        volume.Write(boot);
+        volume.Write(boot);
+        volume.Flush();
     }
 
     // DiscUtils does not add the terminal signature without supplied boot code.
