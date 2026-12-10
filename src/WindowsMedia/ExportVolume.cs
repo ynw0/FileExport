@@ -163,7 +163,7 @@ internal sealed class ExportVolume
             switch (expected.FileSystem)
             {
                 case "NTFS" when partitionType == 0x07:
-                    using (NtfsFileSystem.Format(volume, "OUTBOUND", geometry, start, length)) { }
+                    using (NtfsFileSystem.Format(volume, "OUTBOUND", geometry, start, length, NonBootableNtfsSector())) { }
                     break;
                 case "exFAT" when partitionType == 0x07:
                     using (ExFatPathFilesystem.Format(volume, new ExFatFormatOptions { BytesPerSector = BulkDisk.SectorSize }, "OUTBOUND")) { }
@@ -178,6 +178,17 @@ internal sealed class ExportVolume
         disk.Flush();
         if (InspectLayout() != expected || !IsEmpty())
             throw new IOException("清理后未核验到原格式的空数据区。");
+    }
+
+    // DiscUtils does not add the terminal signature without supplied boot code.
+    // A data-only volume must still have a valid NTFS boot sector, with no boot loader.
+    private static byte[] NonBootableNtfsSector()
+    {
+        var sector = new byte[BulkDisk.SectorSize];
+        sector[0] = 0xeb; sector[1] = 0x52; sector[2] = 0x90;
+        sector[0x54] = 0xeb; sector[0x55] = 0xfe;
+        sector[510] = 0x55; sector[511] = 0xaa;
+        return sector;
     }
 
     private static bool Valid(ApprovedPayload file) =>
