@@ -13,7 +13,7 @@ namespace FileExport.DesktopClient;
 internal sealed class Gateway(Uri address) : IDisposable
 {
     private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false })
-        { BaseAddress = address, Timeout = TimeSpan.FromMinutes(5) };
+        { BaseAddress = address, Timeout = Timeout.InfiniteTimeSpan };
 
     internal string? Token { get; set; }
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -65,7 +65,7 @@ internal sealed class Gateway(Uri address) : IDisposable
         using var message = new HttpRequestMessage(HttpMethod.Put, $"requests/{request:D}/files/{Guid.NewGuid():D}");
         message.Content = body;
         message.Headers.Add("X-File-Name", Uri.EscapeDataString(Path.GetFileName(file)));
-        using var response = await SendAsync(message);
+        using var response = await SendAsync(message, streamingUpload: true);
     }
 
     internal static async Task<string> StationAsync(object request)
@@ -97,10 +97,11 @@ internal sealed class Gateway(Uri address) : IDisposable
         return await SendAsync(message);
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message)
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, bool streamingUpload = false)
     {
         if (Token is not null) message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
-        var response = await http.SendAsync(message);
+        using var deadline = streamingUpload ? null : new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var response = await http.SendAsync(message, deadline?.Token ?? CancellationToken.None);
         if (response.IsSuccessStatusCode) return response;
         using (response)
         {

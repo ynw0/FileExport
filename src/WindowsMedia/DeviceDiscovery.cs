@@ -64,6 +64,9 @@ internal static class DeviceDiscovery
         ListPrivate(serviceSid).SingleOrDefault(device =>
             device.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase));
 
+    internal static IReadOnlyList<(string InstanceId, string Path)> ListStorageInterfaces() =>
+        Enumerate(DiskClass, (info, data, path) => (InstanceId(info, data), path));
+
     internal static bool IsPrivateUsbInstance(string instanceId) =>
         System.Text.RegularExpressions.Regex.IsMatch(instanceId,
             @"\AUSB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\[A-Z0-9_-]{1,100}\z",
@@ -308,6 +311,6 @@ internal static class DeviceDiscovery
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
-    private static extern bool DeviceIoControl(SafeFileHandle file, uint controlCode, byte[] input, uint inputLength,
+    internal static extern bool DeviceIoControl(SafeFileHandle file, uint controlCode, byte[] input, uint inputLength,
         [Out] byte[] output, uint outputLength, out uint returned, nint overlapped);
 }

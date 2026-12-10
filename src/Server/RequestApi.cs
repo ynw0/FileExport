@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Http.Features;
+
 namespace FileExport.Server;
 
 internal static class RequestApi
@@ -53,6 +55,9 @@ internal static class RequestApi
     {
         if (!http.Request.Headers.TryGetValue("X-File-Name", out var encoded) || encoded.Count != 1)
             return Task.FromResult(Results.BadRequest("缺少文件名。"));
+        // 仅文件上传接口使用流式大请求，其他接口继续使用宿主的请求大小限制。
+        if (http.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size)
+            size.MaxRequestBodySize = null;
         var fileName = Uri.UnescapeDataString(encoded.ToString());
         return store.UploadAsync(User(http), id, fileId, fileName, http.Request.Body, http.RequestAborted);
     }

@@ -5,7 +5,6 @@ namespace FileExport.Server;
 
 internal sealed class RequestFiles
 {
-    internal const long MaxSize = 50 * 1024 * 1024;
     private readonly string root;
 
     internal RequestFiles(string path)
@@ -31,15 +30,16 @@ internal sealed class RequestFiles
         long length = 0;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        var created = false;
         try
         {
             await using var output = new FileStream(Original(id), FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, buffer.Length, FileOptions.Asynchronous);
+            created = true;
             int read;
             while ((read = await input.ReadAsync(buffer, ct)) != 0)
             {
-                length += read;
-                if (length > MaxSize) throw new InvalidDataException("单文件最大为 50 MiB。");
+                length = checked(length + read);
                 hash.AppendData(buffer, 0, read);
                 await output.WriteAsync(buffer.AsMemory(0, read), ct);
             }
@@ -49,7 +49,7 @@ internal sealed class RequestFiles
         }
         catch
         {
-            File.Delete(Original(id));
+            if (created) File.Delete(Original(id));
             throw;
         }
         finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }

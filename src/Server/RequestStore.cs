@@ -80,50 +80,66 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         if (!actor.Has("Applicant")) return Results.StatusCode(403);
         if (fileId == Guid.Empty || !RequestFiles.ValidName(name)) return Results.BadRequest("文件名不合法。");
 
-        await using var connection = await database.OpenConnectionAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(ct);
-        await using var request = connection.Command(transaction, """
-            SELECT 1 FROM export_request WHERE id=$1 AND requester_id=$2 AND status='Draft' FOR UPDATE
-            """, requestId, actor.Id);
-        if (await request.ExecuteScalarAsync(ct) is null) return Results.NotFound();
-        await using var existing = connection.Command(transaction, """
-            SELECT id,file_name FROM request_file WHERE request_id=$1
-            """, requestId);
-        int count = 0;
-        await using (var reader = await existing.ExecuteReaderAsync(ct))
+        await using (var connection = await database.OpenConnectionAsync(ct))
         {
-            while (await reader.ReadAsync(ct))
-            {
-                if (reader.GetGuid(0) == fileId && reader.GetString(1) == name) return Results.Ok(fileId);
-                if (string.Equals(reader.GetString(1), name, StringComparison.OrdinalIgnoreCase))
-                    return Results.Conflict("同一申请不能包含同名文件。");
-                count++;
-            }
+            var rejection = await CheckDraftUploadAsync(connection, null, actor.Id, requestId, fileId, name, ct);
+            if (rejection is not null) return rejection;
         }
-        if (count >= 20) return Results.BadRequest("单次申请最多上传 20 个文件。");
 
-        // 存储键由服务器生成，避免不同账户提交相同文件编号时改写原件。
+        // 长时间接收文件时不占用数据库连接。提交前重新核对申请，避免和审批或撤销交叉。
         var storageId = Guid.NewGuid();
         (long Length, string Digest) saved;
         try { saved = await files.SaveAsync(storageId, stream, ct); }
         catch (InvalidDataException error) { return Results.BadRequest(error.Message); }
 
+        var commitStarted = false;
         try
         {
+            await using var connection = await database.OpenConnectionAsync(ct);
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            var rejection = await CheckDraftUploadAsync(connection, transaction, actor.Id, requestId, fileId, name, ct);
+            if (rejection is not null) return rejection;
             await using var insert = connection.Command(transaction, """
                 INSERT INTO request_file(id,request_id,file_name,length,sha256,storage_id)
                 VALUES ($1,$2,$3,$4,$5,$6)
                 """, fileId, requestId, name, saved.Length, saved.Digest, storageId);
             await insert.ExecuteNonQueryAsync(ct);
+            // 提交结果不明确时保留原件，按数据库记录对账。
+            commitStarted = true;
+            await transaction.CommitAsync(ct);
+            return Results.Ok(fileId);
         }
         catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation)
         {
-            File.Delete(files.Original(storageId));
             return Results.Conflict("文件编号或名称已被占用。");
         }
-        // 提交结果不明确时保留原件，按数据库记录对账。
-        await transaction.CommitAsync(ct);
-        return Results.Ok(fileId);
+        finally
+        {
+            if (!commitStarted) File.Delete(files.Original(storageId));
+        }
+    }
+
+    private static async Task<IResult?> CheckDraftUploadAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        Guid actorId, Guid requestId, Guid fileId, string name, CancellationToken ct)
+    {
+        await using var request = connection.Command(transaction, """
+            SELECT 1 FROM export_request WHERE id=$1 AND requester_id=$2 AND status='Draft'
+            """, requestId, actorId);
+        if (transaction is not null) request.CommandText += " FOR UPDATE";
+        if (await request.ExecuteScalarAsync(ct) is null) return Results.NotFound();
+        await using var existing = connection.Command(transaction, """
+            SELECT id,file_name FROM request_file WHERE request_id=$1
+            """, requestId);
+        int count = 0;
+        await using var reader = await existing.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            if (reader.GetGuid(0) == fileId && reader.GetString(1) == name) return Results.Ok(fileId);
+            if (string.Equals(reader.GetString(1), name, StringComparison.OrdinalIgnoreCase))
+                return Results.Conflict("同一申请不能包含同名文件。");
+            count++;
+        }
+        return count >= 20 ? Results.BadRequest("单次申请最多上传 20 个文件。") : null;
     }
 
     internal async Task<IResult> ChangeAsync(Actor actor, Guid id, string action, string? message, CancellationToken ct)

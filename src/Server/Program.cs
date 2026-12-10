@@ -58,12 +58,14 @@ if (args.FirstOrDefault() == "scan")
 using var httpsCertificate = builder.Configuration["WindowsHttpsCertificateThumbprint"] is { Length: > 0 } thumbprint
     ? LoadMachineCertificate(thumbprint) : null;
 builder.WebHost.ConfigureKestrel(options =>
-    options.Limits.MaxRequestBodySize = RequestFiles.MaxSize);
-builder.WebHost.ConfigureKestrel(options => options.ConfigureHttpsDefaults(https =>
 {
-    https.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
-    if (httpsCertificate is not null) https.ServerCertificate = httpsCertificate;
-}));
+    options.Limits.MaxRequestBodySize = 50L * 1024 * 1024;
+    options.ConfigureHttpsDefaults(https =>
+    {
+        https.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
+        if (httpsCertificate is not null) https.ServerCertificate = httpsCertificate;
+    });
+});
 builder.Services.AddSingleton(database);
 builder.Services.AddSingleton(passwords);
 builder.Services.AddSingleton<BindingStore>();
