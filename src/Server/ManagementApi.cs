@@ -19,6 +19,7 @@ internal static class ManagementApi
         group.MapGet("/settings", SettingsAsync);
         group.MapPut("/settings", SaveSettingsAsync);
         group.MapGet("/services", ServicesAsync);
+        group.MapPut("/stations/{id:guid}", SetStationAsync);
         group.MapGet("/roles", () => Results.Ok(new[] {
             new { id="Admin", name="管理员", description="用户、角色、系统设置与介质管理" },
             new { id="Applicant", name="申请人", description="提交外发申请、查询本人任务、领取批准文件" },
@@ -108,6 +109,39 @@ internal static class ManagementApi
         }
         return Results.Ok(new { services, stations });
     }
+
+    private static async Task<IResult> SetStationAsync(Guid id, StationSetting input, HttpContext http,
+        NpgsqlDataSource db, CancellationToken ct)
+    {
+        var actor = RequestApi.User(http);
+        await using var connection = await db.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using var station = connection.Command(tx,"SELECT id FROM station WHERE id=$1 FOR UPDATE",id);
+        if (await station.ExecuteScalarAsync(ct) is null) return Results.NotFound();
+        await using var auth = connection.Command(tx, """
+            SELECT 1 FROM app_user u JOIN user_role r ON u.id=r.user_id
+            WHERE u.id=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
+            """,actor.Id);
+        if (await auth.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+        if (!input.Enabled)
+        {
+            await using var busy = connection.Command(tx, """
+                SELECT EXISTS(SELECT 1 FROM media_preparation WHERE station_id=$1 AND state='Pending')
+                    OR EXISTS(SELECT 1 FROM media_binding WHERE station_id=$1 AND released_at IS NULL
+                        AND (state<>'Available' OR checkout_id IS NOT NULL))
+                """,id);
+            if (await busy.ExecuteScalarAsync(ct) is true) return Results.Conflict("该输出机存在未完成的介质配置或交付任务。");
+        }
+        await using var update = connection.Command(tx,"UPDATE station SET enabled=$2 WHERE id=$1",id,input.Enabled);
+        await update.ExecuteNonQueryAsync(ct);
+        await using var audit = connection.Command(tx,"INSERT INTO management_audit(actor_id,action,detail) VALUES($1,$2,$3)",
+            actor.Id,input.Enabled?"EnableStation":"DisableStation",id.ToString("D"));
+        await audit.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.NoContent();
+    }
+
+    private sealed record StationSetting(bool Enabled);
 
     private static async Task<IResult> StationHeartbeatAsync(Guid id,HttpContext http,NpgsqlDataSource db,CancellationToken ct)
     {
