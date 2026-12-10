@@ -16,6 +16,10 @@ internal static class Program
 
         ClientDiagnostics.Write("启动", args.Contains("--station", StringComparer.Ordinal) ? "输出端" : "申请端");
         var app = new Application();
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/DesktopClient;component/Theme.xaml", UriKind.Relative)
+        });
         app.DispatcherUnhandledException += (_, e) => ClientDiagnostics.Write("界面异常", e.Exception.GetType().Name);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => ClientDiagnostics.Write("进程异常", e.ExceptionObject.GetType().Name);
         app.Exit += (_, _) => ClientDiagnostics.Write("退出");

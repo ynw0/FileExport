@@ -67,8 +67,21 @@ static X509Certificate2 MakeCertificate(string name, bool client)
 {
     using var rsa = RSA.Create(2048);
     var request = new CertificateRequest("CN=" + name, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-    request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+    request.CertificateExtensions.Add(new X509KeyUsageExtension(
+        client ? X509KeyUsageFlags.DigitalSignature : X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
+    if (!client)
+    {
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName("localhost"); san.AddIpAddress(IPAddress.Loopback);
+        request.CertificateExtensions.Add(san.Build());
+    }
     request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection
         { new Oid(client ? "1.3.6.1.5.5.7.3.2" : "1.3.6.1.5.5.7.3.1") }, false));
-    return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+    using var temporary = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+    // Schannel requires a usable key container on Windows. Round-trip the test
+    // certificate into the current user's key store, rather than using an ephemeral RSA key.
+    const string password = "temporary-test-certificate";
+    byte[] pfx = temporary.Export(X509ContentType.Pkcs12, password);
+    try { return X509CertificateLoader.LoadPkcs12(pfx, password, X509KeyStorageFlags.UserKeySet); }
+    finally { CryptographicOperations.ZeroMemory(pfx); }
 }

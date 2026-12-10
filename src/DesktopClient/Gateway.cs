@@ -134,6 +134,7 @@ internal sealed record Session(string Token, string Login, string[] Roles);
 internal sealed record Reviewer(Guid Id, string Login);
 internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages)
 {
+    public string SizeText => Length < 1024 ? $"{Length} B" : Length < 1048576 ? $"{Length / 1024d:0.##} KiB" : Length < 1073741824 ? $"{Length / 1048576d:0.##} MiB" : $"{Length / 1073741824d:0.##} GiB";
     public string Result => ScanMessage ?? (ScanStatus switch { "Complete" => "已检测", _ => "待检测" });
 }
 internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,

@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Diagnostics;
 
 namespace FileExport.DesktopClient;
 
@@ -9,7 +11,8 @@ internal sealed partial class MainWindow : Window
     private readonly Gateway api;
     private readonly bool station;
     private readonly DockPanel root = new() { Margin = new Thickness(22) };
-    private readonly StackPanel header = new() { Orientation = Orientation.Horizontal };
+    private readonly DockPanel header = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, 16) };
+    private readonly ProgressBar activity = new() { Height = 3, IsIndeterminate = true, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 8) };
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
     private FrameworkElement? page;
     private bool busy;
@@ -22,18 +25,22 @@ internal sealed partial class MainWindow : Window
         this.api = api;
         this.station = station;
         Title = station ? "文件外发 · 输出端" : "文件外发 · 办公端";
-        Width = 1040;
-        Height = 760;
-        MinWidth = 760;
-        MinHeight = 520;
+        Width = 1200;
+        Height = 800;
+        MinWidth = 900;
+        MinHeight = 600;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 14;
         Background = new SolidColorBrush(Color.FromRgb(245, 247, 250));
         Content = root;
         DockPanel.SetDock(header, Dock.Top);
-        DockPanel.SetDock(status, Dock.Bottom);
+        var footer = new StackPanel();
+        footer.Children.Add(activity);
+        footer.Children.Add(status);
+        DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(header);
-        root.Children.Add(status);
+        root.Children.Add(footer);
         alerts.Tick += async (_, _) =>
         {
             if (busy || polling || notificationTab is not { } tab || api.Token is null) return;
@@ -56,11 +63,13 @@ internal sealed partial class MainWindow : Window
         alerts.Stop();
         notificationTab = null;
         header.Children.Clear();
+        status.Text = "";
         var login = new TextBox { Width = 300, HorizontalAlignment = HorizontalAlignment.Left };
         var password = new PasswordBox { Width = 300, HorizontalAlignment = HorizontalAlignment.Left };
-        var panel = Form(new TextBlock { Text = Title, FontSize = 26, Margin = new Thickness(0, 0, 0, 15) },
-            Label("账号"), login, Label("口令"), password);
-        panel.Children.Add(Button("登录", async () =>
+        var panel = Form(PageHeading(station ? "登录输出端" : "登录办公端",
+                station ? "领取已审批文件，或管理本机外发专用 U 盘。" : "提交外发申请、处理审批和查看通知。"),
+            Label("账号"), login, Label("密码"), password);
+        var submit = Button("登录", async () =>
         {
             var credentials = password.Password;
             password.Clear();
@@ -68,20 +77,28 @@ internal sealed partial class MainWindow : Window
             api.Token = session.Token;
             ClientDiagnostics.Write("登录成功");
             await ShowWorkspaceAsync(session);
-        }));
-        SetPage(panel);
+        });
+        submit.IsDefault = true;
+        submit.HorizontalAlignment = HorizontalAlignment.Stretch;
+        panel.Children.Add(submit);
+        panel.Children.Add(Button("打开诊断日志", OpenClientLogs));
+        var card = new Border { Background = Brushes.White, BorderBrush = Brush("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(26), Width = 430, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = panel };
+        SetPage(card);
         login.Focus();
     }
 
     private async Task ShowWorkspaceAsync(Session session)
     {
         header.Children.Clear();
-        header.Children.Add(new TextBlock { Text = $"{Title}   ·   {session.Login}", FontSize = 20, Margin = new Thickness(0, 10, 20, 12) });
-        header.Children.Add(Button("退出登录", async () =>
-        {
-            try { await api.LogoutAsync(); }
-            finally { ClientDiagnostics.Write("退出登录"); ShowLogin(); }
-        }));
+        var account = Row(new TextBlock { Text = session.Login + "  ·  " + string.Join(" / ", session.Roles.Select(RoleName)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) },
+            Button("诊断日志", OpenClientLogs), Button("退出登录", async () =>
+            {
+                try { await api.LogoutAsync(); }
+                finally { ClientDiagnostics.Write("退出登录"); ShowLogin(); }
+            }));
+        DockPanel.SetDock(account, Dock.Right);
+        header.Children.Add(account);
+        header.Children.Add(new TextBlock { Text = Title, FontSize = 22, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
 
         var tabs = new TabControl();
         var loads = new List<Func<Task>>();
@@ -113,12 +130,18 @@ internal sealed partial class MainWindow : Window
             notificationTab = tab;
             alerts.Start();
         }
+        if (loads.Count == 0)
+        {
+            SetPage(Scroll(Form(PageHeading("当前账号没有可用功能", "请联系管理员分配适用于此客户端的角色，或退出后使用其他账号登录。"))));
+            return;
+        }
         SetPage(tabs);
         tabs.SelectionChanged += async (_, args) =>
         {
             if (args.Source == tabs && tabs.SelectedIndex >= 0) await RunAsync(loads[tabs.SelectedIndex]);
         };
-        if (loads.Count > 0) await loads[0]();
+        tabs.SelectedIndex = 0;
+        await loads[0]();
     }
 
     private void SetPage(FrameworkElement element)
@@ -126,31 +149,63 @@ internal sealed partial class MainWindow : Window
         if (page is not null) root.Children.Remove(page);
         page = element;
         root.Children.Add(element);
+        if (SystemParameters.ClientAreaAnimation)
+            element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.55, 1, TimeSpan.FromMilliseconds(160)));
     }
 
     private async Task RunAsync(Func<Task> action)
     {
         if (busy) return;
         busy = true;
-        status.Text = "正在处理…";
+        status.Text = "正在处理，请勿重复操作…";
+        status.Foreground = Brush("Muted");
+        activity.Visibility = Visibility.Visible;
+        header.IsEnabled = false;
+        if (page is not null) page.IsEnabled = false;
         try
         {
             await action();
-            if (status.Text == "正在处理…") status.Text = "操作完成。";
+            if (status.Text == "正在处理，请勿重复操作…") status.Text = "操作完成。";
         }
-        catch (Exception error) { ClientDiagnostics.Write("界面操作失败", error.GetType().Name); status.Text = error.Message; }
-        finally { busy = false; }
+        catch (Exception error) { ClientDiagnostics.Write("界面操作失败", error.GetType().Name); status.Foreground = Brushes.Firebrick; status.Text = error.Message; }
+        finally { busy = false; activity.Visibility = Visibility.Collapsed; header.IsEnabled = true; if (page is not null) page.IsEnabled = true; }
     }
 
     private Button Button(string caption, Func<Task> action)
     {
-        var button = new Button { Content = caption, Padding = new Thickness(14, 5, 14, 5), Margin = new Thickness(0, 5, 8, 5),
+        var button = new Button { Content = caption, Margin = new Thickness(0, 5, 8, 5),
             HorizontalAlignment = HorizontalAlignment.Left };
+        if (caption is "登录" or "新建草稿" or "提交检测和审批" or "批准" or "导出所选申请" or "绑定介质" or "保存账号设置")
+            button.Style = (Style)FindResource("PrimaryButton");
+        else if (caption is "撤销申请" or "驳回" or "解除绑定" or "挂失并解除绑定" or "隔离退役并解除绑定")
+            button.Style = (Style)FindResource("DangerButton");
         button.Click += async (_, _) => await RunAsync(action);
         return button;
     }
 
-    private static TextBlock Label(string text) => new() { Text = text, Margin = new Thickness(0, 7, 0, 3) };
+    private static Brush Brush(string key) => (Brush)Application.Current.FindResource(key);
+    private static string RoleName(string role) => role switch
+    { "Admin" => "管理员", "Applicant" => "申请人", "Approver" => "审批人", "Auditor" => "审计员", _ => role };
+    private static TextBlock Label(string text) => new() { Text = text, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 5), TextWrapping = TextWrapping.Wrap };
+    private static TextBlock Hint(string text) => new() { Text = text, Foreground = Brush("Muted"), FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 10) };
+    private static StackPanel PageHeading(string title, string description)
+    {
+        var result = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
+        result.Children.Add(new TextBlock { Text = title, FontSize = 26, FontWeight = FontWeights.SemiBold });
+        result.Children.Add(Hint(description));
+        return result;
+    }
+    private static StackPanel Field(string name, UIElement input)
+    {
+        var result = new StackPanel { Margin = new Thickness(0, 0, 14, 4) };
+        result.Children.Add(Label(name)); result.Children.Add(input); return result;
+    }
+    private static Task OpenClientLogs()
+    {
+        System.IO.Directory.CreateDirectory(ClientDiagnostics.DirectoryPath);
+        Process.Start(new ProcessStartInfo(ClientDiagnostics.DirectoryPath) { UseShellExecute = true });
+        return Task.CompletedTask;
+    }
     private static StackPanel Form(params UIElement[] elements)
     {
         var panel = new StackPanel { Margin = new Thickness(12) };
@@ -169,14 +224,14 @@ internal sealed partial class MainWindow : Window
     {
         var table = new DataGrid { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
             SelectionMode = DataGridSelectionMode.Single, SelectionUnit = DataGridSelectionUnit.FullRow,
-            MinHeight = 130, MaxHeight = 360, Margin = new Thickness(0, 6, 0, 8) };
+            MinHeight = 150, MaxHeight = 420, Margin = new Thickness(0, 8, 0, 10) };
         foreach (var (title, property) in fields)
             table.Columns.Add(new DataGridTextColumn { Header = title,
-                Binding = new System.Windows.Data.Binding(property),
+                Binding = new System.Windows.Data.Binding(property) { StringFormat = property is "LocalTime" or "CreatedAt" ? "yyyy-MM-dd HH:mm" : null },
                 Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
         return table;
     }
 
     private static ScrollViewer Scroll(UIElement content) => new()
-        { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
 }

@@ -25,15 +25,19 @@ internal sealed partial class MainWindow
         {
             if (table.SelectedItem is not AccountRow row) return;
             login.Text = row.Login;
+            login.IsReadOnly = true;
             enabled.IsChecked = row.Enabled;
             foreach (var role in roles) role.Value.IsChecked = row.Roles.Contains(role.Key);
             password.Clear();
         };
-        return (Scroll(Form(Button("刷新账号", Refresh), table, Label("账号"), login,
+        return (Scroll(Form(PageHeading("用户管理", "新增账号，或选择现有账号设置密码、角色和启用状态。"),
+            Row(Button("刷新账号", Refresh), Button("新增用户", () => { table.SelectedItem = null; login.IsReadOnly = false; login.Clear(); password.Clear(); enabled.IsChecked = true; foreach (var role in roles) role.Value.IsChecked = role.Key == "Applicant"; return Task.CompletedTask; })), table, Label("账号"), login,
             Label("初始口令或新口令（现有账号留空保留原口令）"), password,
             Row([enabled, .. roles.Values]), Button("保存账号设置", async () =>
             {
+                if (string.IsNullOrWhiteSpace(login.Text) || !roles.Values.Any(role => role.IsChecked == true)) throw new InvalidOperationException("请填写账号并选择至少一个角色。");
                 var secret = password.Password;
+                if ((!login.IsReadOnly || secret.Length != 0) && secret.Length < 12) throw new InvalidOperationException("密码至少需要 12 个字符。");
                 password.Clear();
                 await api.PutAsync("accounts", new
                 {

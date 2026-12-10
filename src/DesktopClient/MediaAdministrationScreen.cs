@@ -46,7 +46,8 @@ internal sealed partial class MainWindow
             var row = table.SelectedItem as MediaRow;
             details.Text = row?.LastJob is Guid job ? $"最近交付 {job:D} · {row.DeliveryStateText}" : "";
         };
-        return (Scroll(Form(Button("刷新介质记录", Refresh), table, details, Label("处置原因"), reason,
+        return (Scroll(Form(PageHeading("介质处置", "查看登记的专用 U 盘。挂失和隔离退役属于不可逆操作，请先核对介质及原因。"),
+            Button("刷新介质记录", Refresh), table, details, Label("处置原因"), reason,
             Row(Button("挂失并解除绑定", () => Retire(true)), Button("隔离退役并解除绑定", () => Retire(false))))), Refresh);
     }
 

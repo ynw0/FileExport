@@ -16,7 +16,7 @@ internal sealed partial class MainWindow
             await RefreshNotificationCountAsync(tab);
         }
 
-        return (Scroll(Form(Row(Button("刷新通知", Refresh), Button("标为已读", async () =>
+        return (Scroll(Form(PageHeading("通知中心", "查看文件检测、审批结果和外发领取提醒。"), Row(Button("刷新通知", Refresh), Button("标为已读", async () =>
         {
             if (table.SelectedItem is not NotificationRow item) throw new InvalidOperationException("请选择通知。");
             await api.PutAsync($"notifications/{item.RequestId:D}/read", new { });
