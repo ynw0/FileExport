@@ -15,7 +15,8 @@ public static class UsbProvisioning
 {
     private const uint PresentAllClasses = 6, ClassDriver = 1, InheritClassDrivers = 2;
     private const uint QuietInstall = 0x00800000, SingleInf = 0x00010000, InstallDisabled = 0x00040000;
-    private const uint AllowExcluded = 0x800, DeviceStarted = 8;
+    private const uint AllowExcluded = 0x800, DeviceStarted = 8, DisabledProblem = 22, DisablePersist = 1;
+    private const uint NoConfigManager = 0x00020000;
     private const uint CompatibleIds = 2, Capabilities = 0x0f, Service = 4, Description = 0, FriendlyName = 12;
     private const uint SecuritySddl = 0x18, Characteristics = 0x1b, SecureOpen = 0x100;
     private const int NoMoreItems = 259;
@@ -100,7 +101,9 @@ public static class UsbProvisioning
             // Never return arbitrary framework exception text.
             string reason = error.Message switch
             {
-                "系统 WinUSB 驱动选择不唯一，停止安装。" or
+                "系统 WinUSB 存在不同安装段或版本，停止安装。" or
+                "系统 WinUSB 驱动列表没有可核验的通用安装项。" or
+                "设备继承的驱动安装项与已核验的 WinUSB 不一致。" or
                 "未找到具有唯一硬件序列号的 USB BOT 存储设备。" or
                 "必须先在输出机禁用 USBSTOR 和 UASPStor 并重启。" or
                 "Windows 仍公开了普通 USB 磁盘接口，停止介质操作。" or
@@ -117,69 +120,174 @@ public static class UsbProvisioning
         }
     }
 
+    // The inbox package is selected by its actual INF and compatible model ID,
+    // not localized display text, ordinal, or a device-specific driver match.
+    private static string InboxInf => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", "winusb.inf");
+
+    private static string DriverStoreInf(string inf)
+    {
+        var path = new StringBuilder(32768);
+        Require(SetupGetInfDriverStoreLocationW(inf, 0, 0, path, (uint)path.Capacity, out _));
+        return Path.GetFullPath(path.ToString());
+    }
+
+    private static DriverIdentity DescribeDriver(DeviceSet set, DeviceInfo? device, ref DriverInfo driver)
+    {
+        const int capacity = 65536;
+        var buffer = Marshal.AllocHGlobal(capacity);
+        try
+        {
+            Marshal.WriteInt32(buffer, Marshal.SizeOf<DriverDetail>());
+            uint required;
+            bool ok;
+            if (device is DeviceInfo data)
+                ok = SetupDiGetDriverInfoDetailW(set, ref data, ref driver, buffer, capacity, out required);
+            else
+                ok = SetupDiGetDriverInfoDetailW(set, 0, ref driver, buffer, capacity, out required);
+            Require(ok);
+            var detail = Marshal.PtrToStructure<DriverDetail>(buffer);
+            int offset = Marshal.OffsetOf<DriverDetail>(nameof(DriverDetail.FirstHardwareId)).ToInt32();
+            if (required <= offset || required > capacity || (required - offset) % 2 != 0)
+                throw new IOException("系统返回的驱动标识信息无效。");
+            string ids = Marshal.PtrToStringUni(IntPtr.Add(buffer, offset), ((int)required - offset) / 2) ?? "";
+            string hardware = ids.Split('\0')[0];
+            return new(Path.GetFullPath(detail.InfFileName), detail.SectionName, hardware, driver.Version);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    private sealed record DriverIdentity(string Inf, string Section, string HardwareId, ulong Version);
+    private static bool IsInboxWinUsb(DriverIdentity identity, string inf, string storedInf) =>
+        (identity.Inf.Equals(inf, StringComparison.OrdinalIgnoreCase) ||
+         identity.Inf.Equals(storedInf, StringComparison.OrdinalIgnoreCase)) &&
+        identity.HardwareId.Equals(@"USB\MS_COMP_WINUSB", StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrWhiteSpace(identity.Section);
+
+    private static bool SameInstall(DriverIdentity a, DriverIdentity b) =>
+        a.Section.Equals(b.Section, StringComparison.OrdinalIgnoreCase) && a.Version == b.Version &&
+        a.HardwareId.Equals(b.HardwareId, StringComparison.OrdinalIgnoreCase);
+
+    private static DriverIdentity SelectInboxDriver(DeviceSet set)
+    {
+        string inf = InboxInf;
+        if (!File.Exists(inf)) throw new IOException("当前 Windows 缺少系统 WinUSB 驱动包。");
+        string stored = DriverStoreInf(inf);
+        var global = NewParams();
+        Require(SetupDiGetDeviceInstallParamsW(set, 0, ref global));
+        global.Flags |= QuietInstall | SingleInf;
+        global.FlagsEx |= AllowExcluded;
+        global.DriverPath = inf;
+        Require(SetupDiSetDeviceInstallParamsW(set, 0, ref global));
+        Require(SetupDiBuildDriverInfoList(set, 0, ClassDriver));
+
+        DriverIdentity? selectedIdentity = null;
+        DriverInfo selected = default;
+        for (uint index = 0; ; index++)
+        {
+            var driver = NewDriver();
+            if (!SetupDiEnumDriverInfoW(set, 0, ClassDriver, index, ref driver))
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error == NoMoreItems) break;
+                throw new Win32Exception(error);
+            }
+            var identity = DescribeDriver(set, null, ref driver);
+            if (!IsInboxWinUsb(identity, inf, stored)) continue;
+            if (selectedIdentity is not null && !SameInstall(selectedIdentity, identity))
+                throw new InvalidOperationException("系统 WinUSB 存在不同安装段或版本，停止安装。");
+            if (selectedIdentity is null) { selectedIdentity = identity; selected = driver; }
+        }
+        if (selectedIdentity is null)
+            throw new InvalidOperationException("系统 WinUSB 驱动列表没有可核验的通用安装项。");
+        Require(SetupDiSetSelectedDriverW(set, 0, ref selected));
+        return selectedIdentity;
+    }
+
+    // Read-only native API smoke test: no USB device is opened or changed.
+    internal static void VerifyInboxDriverSelection()
+    {
+        using var set = SetupDiCreateDeviceInfoList(0, 0);
+        Require(!set.IsInvalid);
+        _ = SelectInboxDriver(set);
+    }
+
     private static void ConfigureCore(string instance, Action<string> stage)
     {
         RequireSystem();
         DeviceDiscovery.EnsureStandardStorageDisabled();
         var candidate = ListCandidates().SingleOrDefault(x => x.DeviceInstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("未找到具有唯一硬件序列号的 USB BOT 存储设备。");
-        stage("建立设备安装列表");
+        stage("打开所选设备实例");
         using var set = SetupDiCreateDeviceInfoList(0, 0);
         Require(!set.IsInvalid);
-        var global = NewParams();
-        Require(SetupDiGetDeviceInstallParamsW(set, 0, ref global));
-        global.Flags |= QuietInstall | SingleInf;
-        global.FlagsEx |= AllowExcluded;
-        global.DriverPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", "winusb.inf");
-        if (!File.Exists(global.DriverPath)) throw new IOException("当前 Windows 缺少系统 WinUSB 驱动包。");
-        Require(SetupDiSetDeviceInstallParamsW(set, 0, ref global));
-        stage("读取系统 WinUSB 驱动列表");
-        Require(SetupDiBuildDriverInfoList(set, 0, ClassDriver));
         var data = NewDevice();
-        stage("打开所选设备实例");
-        Require(SetupDiOpenDeviceInfoW(set, candidate.DeviceInstanceId, 0, InheritClassDrivers, ref data));
+        Require(SetupDiOpenDeviceInfoW(set, candidate.DeviceInstanceId, 0, 0, ref data));
         if (Candidate(set, ref data) is not { } present || present.HardwareSerial != candidate.HardwareSerial)
             throw new IOException("所选设备已变化。");
+        string? installed = null;
+        try { installed = ReadText(set, ref data, Service); }
+        catch (IOException) { }
+
+        bool needsDriver = !string.Equals(installed, "WinUSB", StringComparison.OrdinalIgnoreCase);
+        DriverInfo driver = default;
+        if (needsDriver)
+        {
+            stage("查找并核验系统 WinUSB 安装项");
+            var selected = SelectInboxDriver(set);
+            // A class-specific list on USBSTOR would exclude USBDevice drivers.
+            // Inherit the selected global list into this exact device instead.
+            data = NewDevice();
+            Require(SetupDiOpenDeviceInfoW(set, candidate.DeviceInstanceId, 0, InheritClassDrivers, ref data));
+            if (Candidate(set, ref data) is not { } current || current.HardwareSerial != candidate.HardwareSerial)
+                throw new IOException("所选设备已变化。");
+            driver = NewDriver();
+            Require(SetupDiGetSelectedDriverW(set, ref data, ref driver));
+            var actual = DescribeDriver(set, data, ref driver);
+            if (!IsInboxWinUsb(actual, InboxInf, DriverStoreInf(InboxInf)) || !SameInstall(actual, selected))
+                throw new InvalidOperationException("设备继承的驱动安装项与已核验的 WinUSB 不一致。");
+        }
+
         var node = data.DevInst;
         try
         {
             stage("隔离所选设备");
             Disable(node);
-            stage("写入私有接口和访问权限");
-            WritePrivateSettings(set, ref data);
-            // 已有 WinUSB 的设备仅重新配置其私有接口及 ACL，不重新安装驱动。
-            string? installed = null;
-            try { installed = ReadText(set, ref data, Service); }
-            catch (IOException) { }
-            if (!string.Equals(installed, "WinUSB", StringComparison.OrdinalIgnoreCase))
+            stage("配置设备访问权限");
+            WriteSecurity(set, ref data);
+            if (needsDriver)
             {
-                stage("选择系统 WinUSB 驱动");
+                stage("安装系统 WinUSB 驱动");
                 var parameters = NewParams();
                 Require(SetupDiGetDeviceInstallParamsW(set, ref data, ref parameters));
-                parameters.Flags |= QuietInstall | InstallDisabled;
+                // Do not let the default installer start the device before the
+                // private interface and its access policy have been verified.
+                parameters.Flags |= QuietInstall | InstallDisabled | NoConfigManager;
                 Require(SetupDiSetDeviceInstallParamsW(set, ref data, ref parameters));
-                var driver = NewDriver();
-                Require(SetupDiEnumDriverInfoW(set, ref data, ClassDriver, 0, ref driver));
-                var second = NewDriver();
-                if (SetupDiEnumDriverInfoW(set, ref data, ClassDriver, 1, ref second))
-                    throw new InvalidOperationException("系统 WinUSB 驱动选择不唯一，停止安装。");
-                int enumerationError = Marshal.GetLastWin32Error();
-                if (enumerationError != NoMoreItems)
-                    throw new Win32Exception(enumerationError);
                 Require(SetupDiSetSelectedDriverW(set, ref data, ref driver));
-                stage("安装系统 WinUSB 驱动");
                 Require(DiInstallDevice(0, set, ref data, ref driver, 0, out var restart));
-                if (restart) throw new IOException("Windows 要求重启才能完成 WinUSB 驱动切换。重启后请重新配置该介质。");
+                if (restart)
+                    throw new IOException("Windows 要求重启才能完成 WinUSB 驱动切换。重启后请重新配置该介质。");
+                // Installation can replace a devnode; refresh its identity
+                // before writing device-specific properties.
+                data = NewDevice();
+                Require(SetupDiOpenDeviceInfoW(set, candidate.DeviceInstanceId, 0, 0, ref data));
+                node = data.DevInst;
+                if (Candidate(set, ref data) is not { } current || current.HardwareSerial != candidate.HardwareSerial)
+                    throw new IOException("所选设备已变化。");
+                Disable(node);
             }
             stage("验证 WinUSB 驱动");
             if (!ReadText(set, ref data, Service).Equals("WinUSB", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Windows 未确认目标设备使用 WinUSB。");
-            // 安装过程中如驱动包重置设备属性，在设备启用前再次写入并核对。
-            stage("重新核对私有接口和访问权限");
-            WritePrivateSettings(set, ref data);
+            DeviceDiscovery.EnsureStandardStorageDisabled();
+            stage("配置私有接口和复核访问权限");
+            WriteSecurity(set, ref data);
+            WriteInterface(set, ref data);
             stage("启用受保护设备");
-            if (CM_Enable_DevNode(node, 0) != 0)
-                throw new IOException("Windows 未能启用受保护的设备。");
+            uint enabled = CM_Enable_DevNode(node, 0);
+            if (enabled != 0)
+                throw new IOException($"Windows 未能启用受保护的设备，PnP 返回 0x{enabled:X}。");
+            DeviceDiscovery.EnsureStandardStorageDisabled();
         }
         catch
         {
@@ -201,7 +309,7 @@ public static class UsbProvisioning
         Disable(data.DevInst);
     }
 
-    private static void WritePrivateSettings(DeviceSet set, ref DeviceInfo data)
+    private static void WriteInterface(DeviceSet set, ref DeviceInfo data)
     {
         using (var handle = SetupDiOpenDevRegKey(set, ref data, 1, 0, 1, 2))
         {
@@ -209,6 +317,10 @@ public static class UsbProvisioning
             using var key = RegistryKey.FromHandle(handle);
             key.SetValue("DeviceInterfaceGUIDs", InterfaceIds, RegistryValueKind.MultiString);
         }
+    }
+
+    private static void WriteSecurity(DeviceSet set, ref DeviceInfo data)
+    {
         var flags = new byte[4];
         if (SetupDiGetDeviceRegistryPropertyW(set, ref data, Characteristics, out var type, flags, 4, out var length))
         {
@@ -224,12 +336,17 @@ public static class UsbProvisioning
 
     private static void Disable(uint node)
     {
-        if (CM_Get_DevNode_Status(out var status, out _, node, 0) != 0)
-            throw new IOException("无法核对设备状态。");
-        if ((status & DeviceStarted) != 0 && CM_Disable_DevNode(node, 0) != 0)
-            throw new IOException("Windows 未能隔离目标设备。");
-        if (CM_Get_DevNode_Status(out status, out _, node, 0) != 0 || (status & DeviceStarted) != 0)
-            throw new IOException("目标设备仍在运行，停止设备配置。");
+        uint result = CM_Get_DevNode_Status(out var status, out var problem, node, 0);
+        if (result != 0) throw new IOException($"无法核对设备状态，PnP 返回 0x{result:X}。");
+        // A failed or stopped storage driver is not the same as a disabled device.
+        if ((status & DeviceStarted) != 0 || problem != DisabledProblem)
+        {
+            result = CM_Disable_DevNode(node, DisablePersist);
+            if (result != 0) throw new IOException($"Windows 未能隔离目标设备，PnP 返回 0x{result:X}。");
+        }
+        result = CM_Get_DevNode_Status(out status, out problem, node, 0);
+        if (result != 0 || (status & DeviceStarted) != 0 || problem != DisabledProblem)
+            throw new IOException($"未确认目标设备已禁用，PnP 返回 0x{result:X}，设备问题码 {problem}。");
     }
 
     private static void RequireSystem()
@@ -282,6 +399,19 @@ public static class UsbProvisioning
         internal ulong Version;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DriverDetail
+    {
+        internal uint Size;
+        internal System.Runtime.InteropServices.ComTypes.FILETIME InfDate;
+        internal uint CompatIdsOffset, CompatIdsLength;
+        internal nint Reserved;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] internal string SectionName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] internal string InfFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] internal string Description;
+        internal ushort FirstHardwareId;
+    }
+
     private sealed class DeviceSet : SafeHandleMinusOneIsInvalid
     {
         private DeviceSet() : base(true) { }
@@ -304,6 +434,12 @@ public static class UsbProvisioning
     [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)] private static extern bool SetupDiBuildDriverInfoList(DeviceSet set, nint data, uint type);
     [DllImport("setupapi.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool SetupDiEnumDriverInfoW(DeviceSet set, ref DeviceInfo data, uint type, uint index, ref DriverInfo driver);
     [DllImport("setupapi.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool SetupDiSetSelectedDriverW(DeviceSet set, ref DeviceInfo data, ref DriverInfo driver);
+    [DllImport("setupapi.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool SetupGetInfDriverStoreLocationW(string file, nint platform, nint locale, StringBuilder path, uint size, out uint required);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)] private static extern bool SetupDiEnumDriverInfoW(DeviceSet set, nint data, uint type, uint index, ref DriverInfo driver);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)] private static extern bool SetupDiGetDriverInfoDetailW(DeviceSet set, nint data, ref DriverInfo driver, nint detail, uint size, out uint required);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)] private static extern bool SetupDiGetDriverInfoDetailW(DeviceSet set, ref DeviceInfo data, ref DriverInfo driver, nint detail, uint size, out uint required);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)] private static extern bool SetupDiSetSelectedDriverW(DeviceSet set, nint data, ref DriverInfo driver);
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)] private static extern bool SetupDiGetSelectedDriverW(DeviceSet set, ref DeviceInfo data, ref DriverInfo driver);
     [DllImport("newdev.dll", ExactSpelling = true, SetLastError = true)] private static extern bool DiInstallDevice(nint window, DeviceSet set, ref DeviceInfo data, ref DriverInfo driver, uint flags, [MarshalAs(UnmanagedType.Bool)] out bool restart);
     [DllImport("cfgmgr32.dll", ExactSpelling = true)] private static extern uint CM_Get_DevNode_Status(out uint status, out uint problem, uint node, uint flags);
     [DllImport("cfgmgr32.dll", ExactSpelling = true)] private static extern uint CM_Disable_DevNode(uint node, uint flags);

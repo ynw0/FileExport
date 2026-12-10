@@ -1,6 +1,9 @@
 using System.Security.Cryptography;
 using FileExport.WindowsMedia;
 
+UsbProvisioning.VerifyInboxDriverSelection();
+Console.WriteLine("WinUSB inbox driver selection: PASS (read-only native Windows enumeration)");
+
 var root = Path.Combine(Path.GetTempPath(), "FileExport-media-test-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 try
