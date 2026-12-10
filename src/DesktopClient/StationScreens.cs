@@ -49,7 +49,7 @@ internal sealed partial class MainWindow
 
     private (FrameworkElement, Func<Task>) BindingScreen()
     {
-        var current = new TextBlock { Text = "正在查询当前绑定…", TextWrapping = TextWrapping.Wrap };
+        var current = new TextBlock { Text = "正在查询当前绑定…", Foreground = Brush("Ink"), FontSize = 17, TextWrapping = TextWrapping.Wrap };
         Guid? binding = null;
         Button? bindButton = null;
         Button? releaseButton = null;
@@ -115,16 +115,28 @@ internal sealed partial class MainWindow
         bindButton = Button("绑定介质", Bind);
         releaseButton = Button("解除绑定", Release);
         bindButton.IsEnabled = releaseButton.IsEnabled = false;
-        var card = new Border { Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(240, 246, 255)), CornerRadius = new CornerRadius(9), Padding = new Thickness(12), Child = Form(Label("当前绑定介质"), current, bindingState) };
-        return (Scroll(Form(PageHeading("介质管理", "绑定、更换外发专用 U 盘，或检查当前介质的使用状态。"), card,
+        var currentGroup = new GroupBox { Header = "当前绑定介质", Foreground = Brush("Ink"), BorderBrush = Brush("Line"),
+            Padding = new Thickness(10), Margin = new Thickness(0, 8, 0, 14),
+            Content = Form(current, bindingState) };
+        var recoveryGroup = new GroupBox { Header = "维护与诊断", Foreground = Brush("Ink"), BorderBrush = Brush("Line"), Padding = new Thickness(8),
+            Content = Form(Row(Button("取消未完成的介质配置", CancelPreparation), Button("打开客户端日志", OpenClientLogs))) };
+        return (Scroll(Form(PageHeading("介质管理", "外发专用 U 盘的登记、更换和状态检查。"),
             Row(bindButton, releaseButton, Button("刷新绑定", Refresh)),
-            Label("故障处理"), Hint("如果上一次绑定没有完成，可在确认设备状态后取消该配置。取消不会恢复已经格式化的数据。"),
-            Button("取消未完成的介质配置", CancelPreparation), Button("打开客户端日志", OpenClientLogs))), Refresh);
+            currentGroup, recoveryGroup)), Refresh);
     }
 
     private BindingSelection? SelectBindingCandidate()
     {
-        var table = Table(("设备型号", "Device.Model"), ("序列号", "Device.HardwareSerial"), ("容量", "Capacity"));
+        var table = Table(("设备名称", "Device.Model"), ("VID", "Vid"), ("PID", "Pid"), ("硬件序列号", "Device.HardwareSerial"), ("容量", "Capacity"));
+        table.Columns[0].Width = new DataGridLength(1.6, DataGridLengthUnitType.Star);
+        table.Columns[1].Width = new DataGridLength(78);
+        table.Columns[2].Width = new DataGridLength(78);
+        table.Columns[3].Width = new DataGridLength(1.3, DataGridLengthUnitType.Star);
+        table.Columns[4].Width = new DataGridLength(130);
+        table.Columns[1].MinWidth = table.Columns[2].MinWidth = 65;
+        table.MinHeight = 130; table.MaxHeight = 220;
+        var identity = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MinHeight = 82, Text = "请选择上方设备。", Foreground = Brush("Ink") };
+        var details = new GroupBox { Header = "所选设备硬件信息（可复制）", Foreground = Brush("Ink"), BorderBrush = Brush("Line"), Padding = new Thickness(6), Content = identity };
         var message = Hint("正在识别移动存储设备…");
         message.MinHeight = 42;
         var scanning = new ProgressBar { Height = 3, IsIndeterminate = true, Visibility = Visibility.Collapsed };
@@ -137,12 +149,12 @@ internal sealed partial class MainWindow
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(10, 5, 10, 5) };
         var dialog = new Window
         {
-            Owner = this, Title = "绑定介质", Width = 760, MaxHeight = SystemParameters.WorkArea.Height - 40, SizeToContent = SizeToContent.Height,
-            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = Scroll(Form(PageHeading("绑定外发专用 U 盘", "插入 U 盘后自动刷新列表。请根据型号、序列号核对目标设备。"),
-                scanning, table, message, Label("格式化后的文件系统"), fileSystem,
-                Hint("NTFS 为默认选项；exFAT 适用于跨平台读取；FAT32 单文件不得达到 4 GiB。"),
-                warning, consent, Row(confirm, refresh, cancel)))
+            Owner = this, Title = "绑定介质", Width = Math.Min(980, SystemParameters.WorkArea.Width - 40), MaxHeight = SystemParameters.WorkArea.Height - 40, SizeToContent = SizeToContent.Height,
+            Foreground = Brush("Ink"), Background = System.Windows.Media.Brushes.White,
+            ResizeMode = ResizeMode.CanResizeWithGrip, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = Scroll(Form(PageHeading("绑定外发专用 U 盘", "核对设备名称、VID、PID 和硬件序列号后再选择。"),
+                Row(refresh), scanning, table, message, details, Row(Field("格式化后的文件系统", fileSystem)),
+                warning, consent, Row(confirm, cancel)))
         };
         BindingSelection? selected = null;
         confirm.Style = (Style)FindResource("PrimaryButton");
@@ -179,7 +191,11 @@ internal sealed partial class MainWindow
             finally { loading = false; if (!closed) { refresh.IsEnabled = true; scanning.Visibility = Visibility.Collapsed; UpdateConfirm(); } }
         }
 
-        table.SelectionChanged += (_, _) => { consent.IsChecked = false; UpdateConfirm(); };
+        table.SelectionChanged += (_, _) => {
+            consent.IsChecked = false;
+            identity.Text = table.SelectedItem is BindingCandidateRow row ? row.Details : "请选择上方设备。";
+            UpdateConfirm();
+        };
         fileSystem.SelectionChanged += (_, _) => { consent.IsChecked = false; UpdateConfirm(); };
         consent.Checked += (_, _) => UpdateConfirm();
         consent.Unchecked += (_, _) => UpdateConfirm();
@@ -190,7 +206,7 @@ internal sealed partial class MainWindow
             var device = item.Device;
             poll.Stop();
             if (MessageBox.Show(dialog,
-                    $"将格式化 {device.Model}（序列号：{device.HardwareSerial}，{item.Capacity}）为 {format}。盘内全部数据将被删除，是否继续？",
+                    $"将格式化以下 U 盘为 {format}：\n\n{item.Details}\n\n盘内全部数据将被删除，是否继续？",
                     "确认格式化", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) { poll.Start(); return; }
             selected = new BindingSelection(device, format);
             dialog.DialogResult = true;
@@ -206,6 +222,16 @@ internal sealed partial class MainWindow
 
     private sealed record BindingCandidateRow(BindingCandidate Device)
     {
-        public string Capacity => Device.CapacityBytes == 0 ? "配置后识别" : $"{Device.CapacityBytes / 1073741824d:0.#} GiB";
+        public string Capacity => Device.CapacityBytes == 0 ? "尚未读取" : $"{Device.CapacityBytes / 1073741824d:0.##} GiB";
+        public string Vid => HardwareId("VID");
+        public string Pid => HardwareId("PID");
+        public string Details => $"设备名称：{Device.Model}\nVID：{Vid}    PID：{Pid}    硬件序列号：{Device.HardwareSerial}\n容量：{Capacity}    驱动状态：{(Device.NeedsConfiguration ? "待配置 WinUSB" : "已配置私有接口")}\n设备实例 ID：{Device.DeviceInstanceId}";
+        private string HardwareId(string name)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(Device.DeviceInstanceId,
+                $@"(?:^|[\\&]){name}_([0-9a-f]{{4}})(?=[\\&]|$)",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            return match.Success ? match.Groups[1].Value.ToUpperInvariant() : "未知";
+        }
     }
 }

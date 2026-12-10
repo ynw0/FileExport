@@ -14,7 +14,7 @@ public static class UsbProvisioning
     private const uint PresentAllClasses = 6, ClassDriver = 1, InheritClassDrivers = 2;
     private const uint QuietInstall = 0x00800000, SingleInf = 0x00010000, InstallDisabled = 0x00040000;
     private const uint AllowExcluded = 0x800, DeviceStarted = 8;
-    private const uint CompatibleIds = 2, Capabilities = 0x0f, Service = 4, Description = 0;
+    private const uint CompatibleIds = 2, Capabilities = 0x0f, Service = 4, Description = 0, FriendlyName = 12;
     private const uint SecuritySddl = 0x18, Characteristics = 0x1b, SecureOpen = 0x100;
     private const int NoMoreItems = 259;
     private static readonly string[] InterfaceIds = ["{6F4E4C50-1A60-4C67-A5EB-40FE2143CB40}"];
@@ -74,6 +74,12 @@ public static class UsbProvisioning
         var hardware = parts[1].ToUpperInvariant();
         var serial = parts[2];
         var model = ReadText(set, ref data, Description);
+        try
+        {
+            var friendly = ReadText(set, ref data, FriendlyName);
+            if (!string.IsNullOrWhiteSpace(friendly)) model = friendly;
+        }
+        catch (IOException) { }
         return new(instance, serial, $"USB-{hardware[4..8]}-{hardware[13..17]}-{serial}", model, 0, true);
     }
 

@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Diagnostics;
 
 namespace FileExport.DesktopClient;
@@ -10,7 +9,7 @@ internal sealed partial class MainWindow : Window
 {
     private readonly Gateway api;
     private readonly bool station;
-    private readonly DockPanel root = new() { Margin = new Thickness(18) };
+    private readonly DockPanel root = new() { Margin = new Thickness(14) };
     private readonly DockPanel header = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, 16) };
     private readonly ProgressBar activity = new() { Height = 3, IsIndeterminate = true, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 8) };
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
@@ -31,13 +30,14 @@ internal sealed partial class MainWindow : Window
         MinHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = new FontFamily("Microsoft YaHei UI");
-        FontSize = 14;
-        Background = new SolidColorBrush(Color.FromRgb(245, 247, 250));
+        FontSize = 15;
+        Foreground = Brush("Ink");
+        Background = new SolidColorBrush(Color.FromRgb(240, 242, 239));
         Content = root;
         DockPanel.SetDock(header, Dock.Top);
-        var footer = new StackPanel();
+        var footer = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
         footer.Children.Add(activity);
-        footer.Children.Add(status);
+        footer.Children.Add(new Border { BorderBrush = Brush("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(8, 4, 8, 4), Child = status });
         DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(header);
         root.Children.Add(footer);
@@ -82,7 +82,7 @@ internal sealed partial class MainWindow : Window
         submit.HorizontalAlignment = HorizontalAlignment.Stretch;
         panel.Children.Add(submit);
         panel.Children.Add(Button("打开诊断日志", OpenClientLogs));
-        var card = new Border { Background = Brushes.White, BorderBrush = Brush("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(26), Width = 430, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = panel };
+        var card = new Border { Background = Brushes.White, BorderBrush = Brush("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(2), Padding = new Thickness(22), Width = 430, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = panel };
         SetPage(card);
         login.Focus();
     }
@@ -98,7 +98,7 @@ internal sealed partial class MainWindow : Window
             }));
         DockPanel.SetDock(account, Dock.Right);
         header.Children.Add(account);
-        header.Children.Add(new TextBlock { Text = Title, FontSize = 22, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        header.Children.Add(new TextBlock { Text = Title, FontSize = 21, Foreground = Brush("Ink"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
 
         var tabs = new TabControl();
         var loads = new List<Func<Task>>();
@@ -149,8 +149,7 @@ internal sealed partial class MainWindow : Window
         if (page is not null) root.Children.Remove(page);
         page = element;
         root.Children.Add(element);
-        if (SystemParameters.ClientAreaAnimation)
-            element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.55, 1, TimeSpan.FromMilliseconds(160)));
+        element.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, Brush("Ink"));
     }
 
     private async Task RunAsync(Func<Task> action)
@@ -186,12 +185,12 @@ internal sealed partial class MainWindow : Window
     private static Brush Brush(string key) => (Brush)Application.Current.FindResource(key);
     private static string RoleName(string role) => role switch
     { "Admin" => "管理员", "Applicant" => "申请人", "Approver" => "审批人", "Auditor" => "审计员", _ => role };
-    private static TextBlock Label(string text) => new() { Text = text, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 10, 0, 5), TextWrapping = TextWrapping.Wrap };
-    private static TextBlock Hint(string text) => new() { Text = text, Foreground = Brush("Muted"), FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 10) };
+    private static TextBlock Label(string text) => new() { Text = text, Foreground = Brush("Ink"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 4), TextWrapping = TextWrapping.Wrap };
+    private static TextBlock Hint(string text) => new() { Text = text, Foreground = Brush("Muted"), FontSize = 14, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 10) };
     private static StackPanel PageHeading(string title, string description)
     {
-        var result = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
-        result.Children.Add(new TextBlock { Text = title, FontSize = 26, FontWeight = FontWeights.SemiBold });
+        var result = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+        result.Children.Add(new TextBlock { Text = title, Foreground = Brush("Ink"), FontSize = 23, FontWeight = FontWeights.SemiBold });
         result.Children.Add(Hint(description));
         return result;
     }
@@ -208,7 +207,8 @@ internal sealed partial class MainWindow : Window
     }
     private static StackPanel Form(params UIElement[] elements)
     {
-        var panel = new StackPanel { Margin = new Thickness(12) };
+        var panel = new StackPanel { Margin = new Thickness(10), Background = Brushes.Transparent };
+        panel.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, Brush("Ink"));
         foreach (var element in elements) panel.Children.Add(element);
         return panel;
     }
@@ -222,13 +222,13 @@ internal sealed partial class MainWindow : Window
 
     private static DataGrid Table(params (string Title, string Property)[] fields)
     {
-        var table = new DataGrid { AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
+        var table = new DataGrid { Foreground = Brush("Ink"), AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
             SelectionMode = DataGridSelectionMode.Single, SelectionUnit = DataGridSelectionUnit.FullRow,
             MinHeight = 150, MaxHeight = 420, Margin = new Thickness(0, 8, 0, 10) };
         foreach (var (title, property) in fields)
             table.Columns.Add(new DataGridTextColumn { Header = title,
                 Binding = new System.Windows.Data.Binding(property) { StringFormat = property is "LocalTime" or "CreatedAt" ? "yyyy-MM-dd HH:mm" : null },
-                Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+                MinWidth = 85, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
         return table;
     }
 
