@@ -13,17 +13,19 @@ internal sealed class StationCoordinator
     private readonly Guid station;
     private readonly MediaBridge bridge;
     private readonly string root;
+    private readonly ILogger<StationCoordinator> logger;
     private readonly SemaphoreSlim gate = new(1);
     private string JournalPath => Path.Combine(root, "operation.json");
     private string StationPath => $"stations/{station:D}";
 
-    internal StationCoordinator(HttpClient client, Guid stationId, MediaBridge media, string data)
+    internal StationCoordinator(HttpClient client, Guid stationId, MediaBridge media, string data, ILogger<StationCoordinator> diagnostics)
     {
         if (!Path.IsPathFullyQualified(data)) throw new ArgumentException("输出服务数据目录必须为绝对路径。");
         api = client;
         station = stationId;
         bridge = media;
         root = data;
+        logger = diagnostics;
         Directory.CreateDirectory(root);
     }
 
@@ -244,22 +246,53 @@ internal sealed class StationCoordinator
     private async Task<BindingCandidatesReply> ListBindingCandidatesAsync(string? token, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(token)) return new([], "请重新登录管理员账号。");
-        var current = await CurrentAsync(ct);
-        if (current is { Binding.State: not MediaState.Available })
-            return new([], "当前专用盘尚不可更换，请先归还或完成核对。");
-        IReadOnlyList<BindingCandidate> candidates;
-        try { candidates = bridge.ListEligibleMedia(ct); }
-        catch (InvalidOperationException error) { return new([], error.Message); }
-
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"{StationPath}/bindings/available");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        request.Content = JsonContent.Create(candidates.Select(candidate => candidate.HardwareSerial).ToArray());
-        using var response = await api.SendAsync(request, ct);
-        if (!response.IsSuccessStatusCode) return new([], BindingError(response.StatusCode));
-        var available = await response.Content.ReadFromJsonAsync<string[]>(ct)
-            ?? throw new IOException("服务端未返回可绑定盘。");
-        var devices = candidates.Where(candidate => available.Contains(candidate.HardwareSerial, StringComparer.Ordinal)).ToArray();
-        return new(devices, devices.Length == 0 ? "请插入要绑定的专用 U 盘。" : null);
+        string stage = "查询本机绑定";
+        try
+        {
+            var current = await CurrentAsync(ct);
+            if (current is { Binding.State: not MediaState.Available })
+                return new([], "当前专用盘尚不可更换，请先归还或完成核对。");
+            stage = "检查本机 USB 防护及枚举设备";
+            var reasons = new List<string>();
+            var candidates = bridge.ListEligibleMedia(ct, reason =>
+            {
+                if (reasons.Count < 12 && !reasons.Contains(reason)) reasons.Add(reason);
+            });
+            stage = "查询服务器允许绑定的介质";
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{StationPath}/bindings/available");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Content = JsonContent.Create(candidates.Select(candidate => candidate.HardwareSerial).ToArray());
+            using var response = await api.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                logger.LogWarning("介质查询失败：{Stage}，HTTP {Code}", stage, (int)response.StatusCode);
+                return new([], $"{stage}失败：{BindingError(response.StatusCode)}");
+            }
+            var available = await response.Content.ReadFromJsonAsync<string[]>(ct)
+                ?? throw new IOException("服务端未返回可绑定盘。");
+            var devices = candidates.Where(candidate => available.Contains(candidate.HardwareSerial, StringComparer.OrdinalIgnoreCase)).ToArray();
+            if (devices.Length > 0) return new(devices, reasons.Count == 0 ? null : string.Join("；", reasons));
+            if (candidates.Count > 0)
+                return new([], "检测到移动存储设备，但当前设备已被绑定、挂失或正在其他输出机配置。");
+            if (reasons.Count > 0)
+                return new([], "已检测到 USB 存储设备，但未满足当前绑定条件：" + string.Join("；", reasons));
+            return new([], "未检测到符合条件的 USB 存储设备。请插入专用 U 盘；虚拟机请确认设备已连接至虚拟机。");
+        }
+        catch (Exception error) when (!ct.IsCancellationRequested)
+        {
+            var cause = error;
+            while (cause.InnerException is { } inner) cause = inner;
+            string code = error is HttpRequestException { StatusCode: { } status } ? $"HTTP {(int)status}" :
+                cause is System.ComponentModel.Win32Exception native ? $"Windows 错误 {native.NativeErrorCode}" :
+                $"{cause.GetType().Name}，0x{cause.HResult:X8}";
+            // 不将证书、连接字符串、会话或其他异常原文写入诊断日志。
+            logger.LogWarning("介质查询失败：{Stage}，{Code}", stage, code);
+            string detail = stage == "检查本机 USB 防护及枚举设备" && error is InvalidOperationException &&
+                (error.Message.StartsWith("必须先在输出机禁用", StringComparison.Ordinal) ||
+                 error.Message.StartsWith("Windows 仍公开", StringComparison.Ordinal))
+                ? error.Message : code;
+            return new([], $"{stage}失败：{detail}。请查看输出服务诊断日志。");
+        }
     }
 
     private async Task<string> CancelPreparationAsync(string? token, CancellationToken ct)

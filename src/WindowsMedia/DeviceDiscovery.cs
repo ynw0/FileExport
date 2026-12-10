@@ -134,15 +134,16 @@ internal static class DeviceDiscovery
         for (int depth = 0; depth < 64; depth++)
         {
             var name = new StringBuilder(512);
-            if (CM_Get_Device_IDW(node, name, (uint)name.Capacity, 0) != 0)
-                throw new IOException("无法确认普通磁盘的连接拓扑。");
+            var idResult = CM_Get_Device_IDW(node, name, (uint)name.Capacity, 0);
+            if (idResult != 0)
+                throw new IOException($"无法确认普通磁盘的连接拓扑，PnP 返回 0x{idResult:X}。");
             var id = name.ToString();
             if (id.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase) ||
                 id.StartsWith(@"USBSTOR\", StringComparison.OrdinalIgnoreCase))
                 return true;
             var result = CM_Get_Parent(out uint parent, node, 0);
             if (result == NoSuchDevNode) return false;
-            if (result != 0 || parent == node) throw new IOException("无法确认磁盘设备父节点。");
+            if (result != 0 || parent == node) throw new IOException($"无法确认磁盘设备父节点，PnP 返回 0x{result:X}。");
             node = parent;
         }
         throw new IOException("磁盘设备拓扑超过核验范围。");

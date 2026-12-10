@@ -26,16 +26,16 @@ public sealed class PrivateUsbMedia : IDisposable
         EnsurePrivateDirectory(stationDirectory);
     }
 
-    public IReadOnlyList<BindingCandidate> ListEligibleMedia(CancellationToken ct)
+    public IReadOnlyList<BindingCandidate> ListEligibleMedia(CancellationToken ct, Action<string>? diagnostic = null)
     {
         var candidates = new List<BindingCandidate>();
         foreach (var device in DeviceDiscovery.ListPrivate(serviceSid))
         {
             ct.ThrowIfCancellationRequested();
-            var candidate = InspectCandidate(device);
+            var candidate = InspectCandidate(device, diagnostic);
             if (candidate is not null) candidates.Add(candidate);
         }
-        candidates.AddRange(UsbProvisioning.ListCandidates().Where(candidate => !candidates.Any(known =>
+        candidates.AddRange(UsbProvisioning.ListCandidates(diagnostic).Where(candidate => !candidates.Any(known =>
             known.DeviceInstanceId.Equals(candidate.DeviceInstanceId, StringComparison.OrdinalIgnoreCase))));
         return candidates.GroupBy(candidate => candidate.HardwareSerial, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
@@ -48,7 +48,7 @@ public sealed class PrivateUsbMedia : IDisposable
         return string.Equals(candidate?.HardwareSerial, serial, StringComparison.OrdinalIgnoreCase) ? candidate : null;
     }
 
-    private BindingCandidate? InspectCandidate(PrivateInterface device)
+    private BindingCandidate? InspectCandidate(PrivateInterface device, Action<string>? diagnostic = null)
     {
         try
         {
@@ -57,9 +57,10 @@ public sealed class PrivateUsbMedia : IDisposable
             using var probe = new BulkDisk(device);
             return CreateCandidate(device, probe);
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            // 打开失败或物理设备身份不合要求的设备不能绑定。
+            diagnostic?.Invoke(error is InvalidDataException ? error.Message : error is System.ComponentModel.Win32Exception win32
+                ? $"私有设备接口无法访问（Windows 错误 {win32.NativeErrorCode}）" : "私有设备接口无法打开或设备身份校验失败");
             return null;
         }
     }

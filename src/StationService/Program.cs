@@ -77,6 +77,7 @@ using var api = new HttpClient(handler) { BaseAddress = url, Timeout = TimeSpan.
 
 string data = configuration["StationData"] ?? "";
 using var media = new MediaBridge(data);
-builder.Services.AddSingleton(new StationCoordinator(api, station, media, data));
+builder.Services.AddSingleton(services => new StationCoordinator(api, station, media, data,
+    services.GetRequiredService<ILogger<StationCoordinator>>()));
 builder.Services.AddHostedService<StationWorker>();
 await builder.Build().RunAsync();

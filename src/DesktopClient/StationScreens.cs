@@ -25,7 +25,7 @@ internal sealed partial class MainWindow
 
     private (FrameworkElement, Func<Task>) BindingScreen()
     {
-        var current = new TextBlock();
+        var current = new TextBlock { Text = "正在查询当前绑定…", TextWrapping = TextWrapping.Wrap };
         Guid? binding = null;
         Button? bindButton = null;
         async Task Refresh()
@@ -41,7 +41,10 @@ internal sealed partial class MainWindow
             {
                 var parts = result.Split('|', 2);
                 if (parts.Length != 2 || !Guid.TryParse(parts[0], out var id))
+                {
+                    current.Text = result;
                     throw new InvalidOperationException(result);
+                }
                 binding = id;
                 current.Text = $"当前专用盘 {parts[1]}";
                 if (bindButton is not null) bindButton.Content = "修改绑定介质";

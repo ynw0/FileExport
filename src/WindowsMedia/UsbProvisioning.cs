@@ -19,7 +19,7 @@ public static class UsbProvisioning
     private const int NoMoreItems = 259;
     private static readonly string[] InterfaceIds = ["{6F4E4C50-1A60-4C67-A5EB-40FE2143CB40}"];
 
-    public static IReadOnlyList<BindingCandidate> ListCandidates()
+    public static IReadOnlyList<BindingCandidate> ListCandidates(Action<string>? diagnostic = null)
     {
         DeviceDiscovery.EnsureStandardStorageDisabled();
         using var set = SetupDiGetClassDevsW(0, "USB", 0, PresentAllClasses);
@@ -35,26 +35,41 @@ public static class UsbProvisioning
             }
             try
             {
-                var candidate = Candidate(set, ref data);
+                var candidate = Candidate(set, ref data, diagnostic);
                 if (candidate is not null) candidates.Add(candidate);
             }
             catch (Exception error) when (error is Win32Exception or IOException or ArgumentException) { }
         }
-        return candidates.GroupBy(x => x.HardwareSerial, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
+        var groups = candidates.GroupBy(x => x.HardwareSerial, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (groups.Any(group => group.Count() > 1)) diagnostic?.Invoke("多个 USB 设备使用相同硬件序列号，已排除");
+        return groups.Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
     }
 
-    private static BindingCandidate? Candidate(DeviceSet set, ref DeviceInfo data)
+    private static BindingCandidate? Candidate(DeviceSet set, ref DeviceInfo data, Action<string>? diagnostic = null)
     {
         var id = new StringBuilder(512);
         Require(SetupDiGetDeviceInstanceIdW(set, ref data, id, (uint)id.Capacity, out _));
         var instance = id.ToString();
-        if (!DeviceDiscovery.IsPrivateUsbInstance(instance)) return null;
+        if (!instance.StartsWith(@"USB\VID_", StringComparison.OrdinalIgnoreCase)) return null;
         var compatible = ReadProperty(set, ref data, CompatibleIds, 7);
-        if (!Encoding.Unicode.GetString(compatible).Split('\0').Contains(
-            @"USB\Class_08&SubClass_06&Prot_50", StringComparer.OrdinalIgnoreCase)) return null;
+        var ids = Encoding.Unicode.GetString(compatible).Split('\0');
+        if (!ids.Contains(@"USB\Class_08&SubClass_06&Prot_50", StringComparer.OrdinalIgnoreCase))
+        {
+            if (ids.Any(id => id.StartsWith(@"USB\Class_08", StringComparison.OrdinalIgnoreCase)))
+                diagnostic?.Invoke("设备使用当前版本不支持的 USB 存储通信协议（例如 UASP）");
+            return null;
+        }
+        if (!DeviceDiscovery.IsPrivateUsbInstance(instance))
+        {
+            diagnostic?.Invoke("设备实例不含符合要求的独立硬件序列号，或属于复合设备");
+            return null;
+        }
         var flags = ReadProperty(set, ref data, Capabilities, 4);
-        if (flags.Length != 4 || (BitConverter.ToUInt32(flags) & 0x10) == 0) return null;
+        if (flags.Length != 4 || (BitConverter.ToUInt32(flags) & 0x10) == 0)
+        {
+            diagnostic?.Invoke("Windows 未确认该设备具有唯一硬件标识");
+            return null;
+        }
         var parts = instance.Split('\\');
         var hardware = parts[1].ToUpperInvariant();
         var serial = parts[2];

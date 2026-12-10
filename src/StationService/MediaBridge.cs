@@ -13,7 +13,7 @@ internal sealed class MediaBridge(string stationData) : IDisposable
 {
     private readonly PrivateUsbMedia media = new(stationData);
 
-    internal IReadOnlyList<BindingCandidate> ListEligibleMedia(CancellationToken ct) => media.ListEligibleMedia(ct);
+    internal IReadOnlyList<BindingCandidate> ListEligibleMedia(CancellationToken ct, Action<string>? diagnostic = null) => media.ListEligibleMedia(ct, diagnostic);
 
     internal BindingCandidate? InspectSelectedMedia(string instance, string serial) =>
         media.InspectSelectedMedia(instance, serial);
