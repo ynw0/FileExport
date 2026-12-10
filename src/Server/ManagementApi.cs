@@ -1,0 +1,179 @@
+using System.Net;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Identity;
+using Npgsql;
+
+namespace FileExport.Server;
+
+internal static class ManagementApi
+{
+    internal static void Map(WebApplication app)
+    {
+        app.MapGet("/management/setup", SetupStatusAsync);
+        app.MapPost("/management/setup", SetupAsync).RequireRateLimiting("credentials");
+        app.MapPost("/stations/{id:guid}/heartbeat", StationHeartbeatAsync);
+        var group = RequestApi.UserRoutes(app, "/management");
+        group.AddEndpointFilter(async (context, next) =>
+            RequestApi.User(context.HttpContext).Has("Admin") ? await next(context) : Results.StatusCode(403));
+        group.MapGet("/dashboard", DashboardAsync);
+        group.MapGet("/settings", SettingsAsync);
+        group.MapPut("/settings", SaveSettingsAsync);
+        group.MapGet("/services", ServicesAsync);
+        group.MapGet("/roles", () => Results.Ok(new[] {
+            new { id="Admin", name="管理员", description="用户、角色、系统设置与介质管理" },
+            new { id="Applicant", name="申请人", description="提交外发申请、查询本人任务、领取批准文件" },
+            new { id="Approver", name="审批人", description="审核分配的申请及文件预览" },
+            new { id="Auditor", name="审计员", description="查看业务及外发审计记录" }
+        }));
+    }
+
+    private static bool Local(HttpContext http) => http.Connection.RemoteIpAddress is { } address &&
+        (IPAddress.IsLoopback(address) || (address.IsIPv4MappedToIPv6 && IPAddress.IsLoopback(address.MapToIPv4())));
+
+    private static async Task<IResult> SetupStatusAsync(HttpContext http, NpgsqlDataSource db, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand("SELECT EXISTS(SELECT 1 FROM user_role WHERE role='Admin')");
+        return Results.Ok(new { initialized = await command.ExecuteScalarAsync(ct) is true, local = Local(http) });
+    }
+
+    private static async Task<IResult> SetupAsync(InitialPassword input, HttpContext http, NpgsqlDataSource db,
+        PasswordHasher<string> passwords, CancellationToken ct)
+    {
+        if (!Local(http)) return Results.StatusCode(403);
+        if (input.Password is not { Length: >= 12 and <= 256 } || input.Password != input.ConfirmPassword)
+            return Results.BadRequest("密码须为 12 至 256 个字符，两次输入必须一致。");
+        await using var connection = await db.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using var lockUsers = connection.Command(tx, "LOCK TABLE app_user IN SHARE ROW EXCLUSIVE MODE");
+        await lockUsers.ExecuteNonQueryAsync(ct);
+        await using var check = connection.Command(tx, """
+            SELECT EXISTS(SELECT 1 FROM user_role WHERE role='Admin') OR
+                EXISTS(SELECT 1 FROM app_user WHERE lower(login)='admin')
+            """);
+        if (await check.ExecuteScalarAsync(ct) is true) return Results.Conflict("系统已初始化或 admin 账号已存在。");
+        var id = Guid.NewGuid();
+        await using var create = connection.Command(tx, """
+            WITH created AS (
+                INSERT INTO app_user(id,login,password_hash) VALUES($1,'admin',$2) RETURNING id
+            ), roles AS (
+                INSERT INTO user_role(user_id,role) SELECT id, unnest(ARRAY['Admin','Auditor']) FROM created
+            )
+            INSERT INTO management_audit(actor_id,action,detail) SELECT id,'Initialize','首次注册管理员' FROM created
+            """, id, passwords.HashPassword("admin",input.Password));
+        await create.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.NoContent();
+    }
+
+    private static async Task<IResult> DashboardAsync(NpgsqlDataSource db, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand("""
+            SELECT (SELECT count(*) FROM app_user WHERE enabled),
+                   (SELECT count(*) FROM station WHERE enabled),
+                   (SELECT count(*) FROM export_request WHERE status='Review'),
+                   (SELECT count(*) FROM export_request WHERE status='Delivered'),
+                   (SELECT count(*) FROM media_binding WHERE released_at IS NULL)
+            """);
+        await using var rows = await command.ExecuteReaderAsync(ct);
+        await rows.ReadAsync(ct);
+        return Results.Ok(new { users=rows.GetInt64(0), stations=rows.GetInt64(1), pending=rows.GetInt64(2),
+            delivered=rows.GetInt64(3), media=rows.GetInt64(4) });
+    }
+
+    private static async Task<IResult> ServicesAsync(NpgsqlDataSource db, CancellationToken ct)
+    {
+        await using var connection = await db.OpenConnectionAsync(ct);
+        await using var heartbeat = connection.Command(null,"SELECT seen_at FROM service_heartbeat WHERE name='Scan'");
+        var seen = await heartbeat.ExecuteScalarAsync(ct) as DateTime?;
+        var services = new List<object> {
+            new { name="业务 API", state="正常", detail="当前请求响应正常" },
+            new { name="PostgreSQL", state="正常", detail="数据库查询成功" },
+            new { name="文件检测服务", state=seen is DateTime stamp && DateTime.UtcNow-stamp<TimeSpan.FromSeconds(60)?"在线":"未确认在线",
+                detail=seen?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "尚未收到心跳" }
+        };
+        await using var command = connection.Command(null, """
+            SELECT s.id,s.enabled,s.last_seen_at,b.asset_tag,b.file_system,b.state
+            FROM station s LEFT JOIN media_binding b ON b.station_id=s.id AND b.released_at IS NULL
+            ORDER BY s.id
+            """);
+        var stations = new List<object>();
+        await using var rows=await command.ExecuteReaderAsync(ct);
+        while(await rows.ReadAsync(ct))
+        {
+            var last=rows.IsDBNull(2)?(DateTime?)null:rows.GetDateTime(2);
+            stations.Add(new { id=rows.GetGuid(0), enabled=rows.GetBoolean(1), lastSeen=last,
+                online=last is DateTime moment && DateTime.UtcNow-moment<TimeSpan.FromSeconds(60),
+                asset=rows.IsDBNull(3)?null:rows.GetString(3), fileSystem=rows.IsDBNull(4)?null:rows.GetString(4),
+                mediaState=rows.IsDBNull(5)?null:rows.GetString(5) });
+        }
+        return Results.Ok(new { services, stations });
+    }
+
+    private static async Task<IResult> StationHeartbeatAsync(Guid id,HttpContext http,NpgsqlDataSource db,CancellationToken ct)
+    {
+        using var certificate=await http.Connection.GetClientCertificateAsync(ct);
+        if (!http.Request.IsHttps || certificate is null) return Results.StatusCode(403);
+        await using var command=db.CreateCommand("""
+            UPDATE station SET last_seen_at=clock_timestamp()
+            WHERE id=$1 AND certificate_sha256=$2 AND enabled
+            """);
+        command.Parameters.AddWithValue(id);
+        command.Parameters.AddWithValue(certificate.GetCertHashString(HashAlgorithmName.SHA256));
+        return await command.ExecuteNonQueryAsync(ct)==1?Results.NoContent():Results.StatusCode(403);
+    }
+
+    private static async Task<IResult> SettingsAsync(NpgsqlDataSource db,CancellationToken ct)
+    {
+        await using var command=db.CreateCommand("SELECT system_name,retention_days FROM system_settings WHERE id=1");
+        await using var rows=await command.ExecuteReaderAsync(ct);
+        await rows.ReadAsync(ct);
+        return Results.Ok(new { systemName=rows.GetString(0), retentionDays=rows.IsDBNull(1)?(int?)null:rows.GetInt32(1),
+            defaultFileSystem="NTFS", ruleVersion=ContentInspection.RuleVersion });
+    }
+
+    private static async Task<IResult> SaveSettingsAsync(SystemSettings input,HttpContext http,NpgsqlDataSource db,CancellationToken ct)
+    {
+        if(string.IsNullOrWhiteSpace(input.SystemName)||input.SystemName.Length>80||input.SystemName.Any(char.IsControl)||
+            input.RetentionDays is <0 or >36500) return Results.BadRequest("系统名称或留存天数无效。");
+        var actor=RequestApi.User(http);
+        await using var connection=await db.OpenConnectionAsync(ct);
+        await using var tx=await connection.BeginTransactionAsync(ct);
+        await using var check=connection.Command(tx,"""
+            SELECT 1 FROM app_user u JOIN user_role r ON r.user_id=u.id
+            WHERE u.id=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
+            """,actor.Id);
+        if(await check.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+        await using var save=connection.Command(tx,"""
+            UPDATE system_settings SET system_name=$1,retention_days=$2::integer WHERE id=1
+            """,input.SystemName.Trim(),input.RetentionDays is int days?(object)days:DBNull.Value);
+        await save.ExecuteNonQueryAsync(ct);
+        await using var audit=connection.Command(tx,"INSERT INTO management_audit(actor_id,action,detail) VALUES($1,'Settings',$2)",
+            actor.Id,$"留存天数：{input.RetentionDays?.ToString()??"使用部署配置"}");
+        await audit.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.NoContent();
+    }
+
+    private sealed record InitialPassword(string Password,string ConfirmPassword);
+    private sealed record SystemSettings(string SystemName,int? RetentionDays);
+}
+
+internal sealed class ScanHeartbeat(NpgsqlDataSource database,ILogger<ScanHeartbeat> logger):BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        using var timer=new PeriodicTimer(TimeSpan.FromSeconds(15));
+        do
+        {
+            try
+            {
+                await using var command=database.CreateCommand("""
+                    INSERT INTO service_heartbeat(name,seen_at) VALUES('Scan',clock_timestamp())
+                    ON CONFLICT(name) DO UPDATE SET seen_at=excluded.seen_at
+                    """);
+                await command.ExecuteNonQueryAsync(ct);
+            }
+            catch(Exception e) when(!ct.IsCancellationRequested) {logger.LogWarning("检测进程心跳未确认：{ErrorType}",e.GetType().Name);}
+        }while(await timer.WaitForNextTickAsync(ct));
+    }
+}

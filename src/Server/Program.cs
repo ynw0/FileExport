@@ -44,13 +44,11 @@ if (args.FirstOrDefault() == "scan")
     worker.Services.AddSingleton(files);
     worker.Services.AddSingleton(new DocumentTools(builder.Configuration));
     worker.Services.AddHostedService<ScanWorker>();
-    if (builder.Configuration["FileRetentionDays"] is { } value)
-    {
-        if (!int.TryParse(value, out int days) || days is < 1 or > 36500)
-            throw new InvalidOperationException("FileRetentionDays 必须是 1 至 36500 的整数。");
-        worker.Services.AddHostedService(services => new FileRetentionWorker(database, files,
-            TimeSpan.FromDays(days), services.GetRequiredService<ILogger<FileRetentionWorker>>()));
-    }
+    worker.Services.AddHostedService<ScanHeartbeat>();
+    int defaultRetention = builder.Configuration.GetValue<int>("FileRetentionDays");
+    if (defaultRetention is < 0 or > 36500) throw new InvalidOperationException("FileRetentionDays 无效。");
+    worker.Services.AddHostedService(services => new FileRetentionWorker(database, files,
+        defaultRetention, services.GetRequiredService<ILogger<FileRetentionWorker>>()));
     await worker.Build().RunAsync();
     return;
 }
@@ -93,6 +91,16 @@ app.Use(async (http, next) =>
     await next();
 });
 app.UseRateLimiter();
+app.Use(async (http, next) =>
+{
+    http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    http.Response.Headers["Referrer-Policy"] = "no-referrer";
+    http.Response.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+    await next();
+});
+app.UseDefaultFiles();
+app.UseStaticFiles();
+ManagementApi.Map(app);
 app.MapGet("/health/ready", async (NpgsqlDataSource source, CancellationToken ct) =>
 {
     await using var command = source.CreateCommand("SELECT 1");

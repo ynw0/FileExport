@@ -17,7 +17,25 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        Task.WhenAll(ListenAsync(stoppingToken), PollAsync(stoppingToken));
+        Task.WhenAll(ListenAsync(stoppingToken), PollAsync(stoppingToken), HeartbeatAsync(stoppingToken));
+
+    private async Task HeartbeatAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        do
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(8));
+                await station.HeartbeatAsync(timeout.Token);
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning("输出服务心跳未确认：{ErrorType}", error.GetType().Name);
+            }
+        } while (await timer.WaitForNextTickAsync(ct));
+    }
 
     private async Task ListenAsync(CancellationToken ct)
     {

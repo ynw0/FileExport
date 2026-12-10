@@ -71,6 +71,12 @@ internal sealed class StationCoordinator
         finally { gate.Release(); }
     }
 
+    internal async Task HeartbeatAsync(CancellationToken ct)
+    {
+        using var response = await api.PostAsync($"{StationPath}/heartbeat", null, ct);
+        response.EnsureSuccessStatusCode();
+    }
+
     internal async Task PollAsync(CancellationToken ct)
     {
         await gate.WaitAsync(ct);

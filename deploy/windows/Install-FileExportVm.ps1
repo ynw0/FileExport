@@ -171,6 +171,8 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO fileexport_a
 GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO fileexport_api,fileexport_scan;
 GRANT SELECT,UPDATE ON export_request,request_file TO fileexport_scan;
 GRANT INSERT ON workflow_audit,approval_notification TO fileexport_scan;
+GRANT SELECT ON system_settings TO fileexport_scan;
+GRANT SELECT,INSERT,UPDATE ON service_heartbeat TO fileexport_scan;
 '@)
 }
 finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
@@ -186,7 +188,6 @@ $stationCertificate = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileEx
 $stationCer = Join-Path $root 'station.cer'
 Export-Certificate -Cert $stationCertificate -FilePath $stationCer | Out-Null
 
-$adminSecret = New-Secret
 $requesterSecret = New-Secret
 $reviewerSecret = New-Secret
 $machine = [Guid]::NewGuid().ToString()
@@ -198,7 +199,6 @@ function Provision-User {
     if ($LASTEXITCODE -ne 0) { throw "无法初始化账号 $Login。" }
 }
 try {
-    Provision-User 'fileadmin' $adminSecret @('Admin','Auditor')
     Provision-User 'applicant' $requesterSecret @('Applicant')
     Provision-User 'reviewer' $reviewerSecret @('Approver')
     & $server provision station $machine $stationCer
@@ -269,10 +269,10 @@ $accounts = Join-Path $root 'Accounts.txt'
 @(
     'FileExport 单机验收账号'
     "服务器：$uri"
-    "账号 fileadmin（管理员、审计）：$adminSecret"
+    '管理员 admin：首次打开本机管理网页设置密码。'
     "账号 applicant（申请和领取）：$requesterSecret"
     "账号 reviewer（审批）：$reviewerSecret"
-    '首次登录后可在账号管理中配置其他账号。'
+    '管理网页：https://localhost:7443/；初始化后可在网页管理用户与角色。'
 ) | Set-Content -LiteralPath $accounts -Encoding UTF8
 $installerIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
 try {

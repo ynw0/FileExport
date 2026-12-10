@@ -34,7 +34,10 @@ internal static class AccountApi
         var admin = RequestApi.User(http);
         if (!admin.Has("Admin")) return Results.StatusCode(403);
         if (string.IsNullOrWhiteSpace(input.Login) || input.Login.Length > 120 || input.Login.Contains(':') ||
-            input.Login.Any(char.IsControl) || input.Login.Trim() != input.Login || input.Login == admin.Login ||
+            input.Login.Any(char.IsControl) || input.Login.Trim() != input.Login ||
+            (input.Login.Equals("admin", StringComparison.OrdinalIgnoreCase) && input.Login != "admin") ||
+            input.Login == admin.Login ||
+            (input.Login == "admin" && (!input.Enabled || input.Roles is null || !input.Roles.Contains("Admin"))) ||
             input.Password is null || input.Password.Length > 256 || input.Password.Length is > 0 and < 12 ||
             input.Roles is not { Length: >= 1 and <= 4 } ||
             input.Roles.Distinct().Count() != input.Roles.Length || input.Roles.Any(role => !Roles.Contains(role)))

@@ -3,7 +3,7 @@ using Npgsql;
 namespace FileExport.Server;
 
 internal sealed class FileRetentionWorker(NpgsqlDataSource database, RequestFiles files,
-    TimeSpan retention, ILogger<FileRetentionWorker> logger) : BackgroundService
+    int defaultRetention, ILogger<FileRetentionWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -25,6 +25,10 @@ internal sealed class FileRetentionWorker(NpgsqlDataSource database, RequestFile
     private async Task MarkExpiredAsync(CancellationToken ct)
     {
         await using var connection = await database.OpenConnectionAsync(ct);
+        await using var settings = connection.Command(null, "SELECT retention_days FROM system_settings WHERE id=1");
+        var configured = await settings.ExecuteScalarAsync(ct);
+        var days = configured is int value ? value : defaultRetention;
+        if (days == 0) return;
         await using var command = connection.Command(null, """
             WITH eligible AS (
                 SELECT r.id FROM export_request r JOIN LATERAL (
@@ -42,7 +46,7 @@ internal sealed class FileRetentionWorker(NpgsqlDataSource database, RequestFile
             )
             UPDATE export_request SET purge_started_at=clock_timestamp()
             WHERE id IN (SELECT id FROM eligible)
-            """, retention);
+            """, TimeSpan.FromDays(days));
         await command.ExecuteNonQueryAsync(ct);
     }
 
