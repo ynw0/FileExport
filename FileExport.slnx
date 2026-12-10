@@ -6,4 +6,5 @@
   <Project Path="src/WindowsMedia/WindowsMedia.csproj" />
   <Project Path="tests/MediaFileSystems.Tests/MediaFileSystems.Tests.csproj" />
   <Project Path="tests/StationTls.Tests/StationTls.Tests.csproj" />
+  <Project Path="tests/DesktopClient.Tests/DesktopClient.Tests.csproj" />
 </Solution>

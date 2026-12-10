@@ -220,7 +220,7 @@ internal sealed partial class MainWindow
 
     private sealed record BindingSelection(BindingCandidate Device, string FileSystem);
 
-    private sealed record BindingCandidateRow(BindingCandidate Device)
+    internal sealed record BindingCandidateRow(BindingCandidate Device)
     {
         public string Capacity => Device.CapacityBytes == 0 ? "尚未读取" : $"{Device.CapacityBytes / 1073741824d:0.##} GiB";
         public string Vid => HardwareId("VID");
