@@ -271,7 +271,17 @@ $accounts = Join-Path $root 'Accounts.txt'
     "账号 reviewer（审批）：$reviewerSecret"
     '首次登录后可在账号管理中配置其他账号。'
 ) | Set-Content -LiteralPath $accounts -Encoding UTF8
-Set-PrivatePath -Path $accounts
+$installerIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    # 验收账号只允许安装者读取，避免快捷方式受 UAC 的管理员组权限影响。
+    Set-PrivatePath -Path $accounts -Accounts @($installerIdentity.Name) -Rights 'Read'
+    $rootAcl = Get-Acl -LiteralPath $root
+    $traverse = [Security.AccessControl.FileSystemAccessRule]::new(
+        $installerIdentity.User,'Traverse,ReadAttributes','None','None','Allow')
+    $rootAcl.AddAccessRule($traverse)
+    Set-Acl -LiteralPath $root -AclObject $rootAcl
+}
+finally { $installerIdentity.Dispose() }
 
 Set-SetupPhase 'service-readiness'
 foreach ($service in @($apiService,$scanService,$stationService)) {
