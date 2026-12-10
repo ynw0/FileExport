@@ -1,3 +1,24 @@
+using FileExport.Server;
+
+static void CheckPasswordPolicy()
+{
+    string[] accepted = ["a", "1", "!", "abc", "密码", " ", new string('x', 256)];
+    foreach (var password in accepted)
+        if (!PasswordPolicy.IsValid(password))
+            throw new Exception($"Password policy unexpectedly rejected a non-empty password ({password.Length} chars).");
+    if (PasswordPolicy.IsValid(""))
+        throw new Exception("An empty password must not be accepted for a new account.");
+    if (!PasswordPolicy.IsValid("", allowEmpty: true))
+        throw new Exception("An empty password must be accepted only for an unchanged existing account.");
+    if (PasswordPolicy.IsValid(new string('x', 257), allowEmpty: true))
+        throw new Exception("Passwords longer than 256 characters must be rejected.");
+    if (PasswordPolicy.IsValid(null, allowEmpty: true))
+        throw new Exception("A null password must be rejected.");
+    Console.WriteLine("Password policy: PASS (no minimum length or complexity; non-empty for new credentials; max 256)");
+}
+
+CheckPasswordPolicy();
+
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;

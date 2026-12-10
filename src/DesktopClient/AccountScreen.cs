@@ -37,7 +37,7 @@ internal sealed partial class MainWindow
             {
                 if (string.IsNullOrWhiteSpace(login.Text) || !roles.Values.Any(role => role.IsChecked == true)) throw new InvalidOperationException("请填写账号并选择至少一个角色。");
                 var secret = password.Password;
-                if ((!login.IsReadOnly || secret.Length != 0) && secret.Length < 12) throw new InvalidOperationException("密码至少需要 12 个字符。");
+                if (!login.IsReadOnly && secret.Length == 0) throw new InvalidOperationException("新账号必须设置初始密码。");
                 password.Clear();
                 await api.PutAsync("accounts", new
                 {

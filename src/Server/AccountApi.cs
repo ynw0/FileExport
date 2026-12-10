@@ -38,7 +38,7 @@ internal static class AccountApi
             (input.Login.Equals("admin", StringComparison.OrdinalIgnoreCase) && input.Login != "admin") ||
             input.Login == admin.Login ||
             (input.Login == "admin" && (!input.Enabled || input.Roles is null || !input.Roles.Contains("Admin"))) ||
-            input.Password is null || input.Password.Length > 256 || input.Password.Length is > 0 and < 12 ||
+            !PasswordPolicy.IsValid(input.Password, allowEmpty: true) ||
             input.Roles is not { Length: >= 1 and <= 4 } ||
             input.Roles.Distinct().Count() != input.Roles.Length || input.Roles.Any(role => !Roles.Contains(role)))
             return Results.BadRequest("账号、口令或角色无效。");

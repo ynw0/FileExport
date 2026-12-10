@@ -40,8 +40,8 @@ internal static class ManagementApi
         PasswordHasher<string> passwords, CancellationToken ct)
     {
         if (!Local(http)) return Results.StatusCode(403);
-        if (input.Password is not { Length: >= 12 and <= 256 } || input.Password != input.ConfirmPassword)
-            return Results.BadRequest("密码须为 12 至 256 个字符，两次输入必须一致。");
+        if (!PasswordPolicy.IsValid(input.Password) || input.Password != input.ConfirmPassword)
+            return Results.BadRequest("密码不能为空，最多 256 个字符，且两次输入必须一致。");
         await using var connection = await db.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
         await using var lockUsers = connection.Command(tx, "LOCK TABLE app_user IN SHARE ROW EXCLUSIVE MODE");
