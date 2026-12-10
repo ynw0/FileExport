@@ -1,7 +1,6 @@
 using System.Security.Principal;
 using System.Security.AccessControl;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using FileExport.MediaPolicy;
 
 namespace FileExport.WindowsMedia;
@@ -10,20 +9,15 @@ public sealed record PrivateObservation(string? Attachment, MediaObservation? Me
 
 public sealed class PrivateUsbMedia : IDisposable
 {
-    private readonly string hardwareId;
     private readonly string ledgerPath;
     private readonly SecurityIdentifier serviceSid;
     private Attachment? attached;
 
-    public PrivateUsbMedia(string qualifiedHardwareId, string stationDirectory)
+    public PrivateUsbMedia(string stationDirectory)
     {
-        if (!Regex.IsMatch(qualifiedHardwareId, @"\AUSB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\z",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-            throw new ArgumentException("必须为专用盘明确指定单一 WinUSB 硬件 ID。");
         if (!Path.IsPathFullyQualified(stationDirectory) ||
             new DriveInfo(Path.GetPathRoot(stationDirectory)!).DriveType != DriveType.Fixed)
             throw new ArgumentException("输出服务数据目录必须为本机固定存储的绝对路径。");
-        hardwareId = qualifiedHardwareId;
         ledgerPath = Path.Combine(stationDirectory, "physical-media.json");
         serviceSid = (SecurityIdentifier)new NTAccount(StationSecurity.AccountName).Translate(typeof(SecurityIdentifier));
         using var identity = WindowsIdentity.GetCurrent();
@@ -32,7 +26,50 @@ public sealed class PrivateUsbMedia : IDisposable
         EnsurePrivateDirectory(stationDirectory);
     }
 
-    public PrivateObservation Observe(Guid? checkout)
+    public IReadOnlyList<BindingCandidate> ListEligibleMedia(CancellationToken ct)
+    {
+        var candidates = new List<BindingCandidate>();
+        foreach (var device in DeviceDiscovery.ListPrivate(serviceSid))
+        {
+            ct.ThrowIfCancellationRequested();
+            var candidate = InspectCandidate(device);
+            if (candidate is not null) candidates.Add(candidate);
+        }
+        return candidates;
+    }
+
+    public BindingCandidate? InspectSelectedMedia(string instanceId, string serial)
+    {
+        var device = DeviceDiscovery.FindPrivate(instanceId, serviceSid);
+        var candidate = device is null ? null : InspectCandidate(device);
+        return candidate?.HardwareSerial == serial ? candidate : null;
+    }
+
+    private BindingCandidate? InspectCandidate(PrivateInterface device)
+    {
+        try
+        {
+            if (attached is { } active && active.Interface == device && active.Disk.CheckHandle())
+                return CreateCandidate(device, active.Disk);
+            using var probe = new BulkDisk(device);
+            return CreateCandidate(device, probe);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            // 打开失败、已有文件或布局不合要求的设备不能绑定。
+            return null;
+        }
+    }
+
+    private static BindingCandidate? CreateCandidate(PrivateInterface device, BulkDisk disk)
+    {
+        if (!new ExportVolume(disk).IsEmpty()) return null;
+        var hardware = device.InstanceId.Split('\\')[1].ToUpperInvariant();
+        var asset = $"USB-{hardware[4..8]}-{hardware[13..17]}-{disk.Serial}";
+        return new(device.InstanceId, disk.Serial, asset, disk.Model, (long)disk.Sectors * BulkDisk.SectorSize);
+    }
+
+    public PrivateObservation Observe(string instanceId, Guid? checkout)
     {
         var ledger = ReadLedger();
         if (ledger is { Ejected: true, Removed: false } && checkout == ledger.Job)
@@ -50,7 +87,7 @@ public sealed class PrivateUsbMedia : IDisposable
                 SaveLedger(ledger);
             }
         }
-        var current = DeviceDiscovery.FindPrivate(hardwareId, serviceSid);
+        var current = DeviceDiscovery.FindPrivate(instanceId, serviceSid);
         if (current is null)
         {
             CloseAttachment();
@@ -141,7 +178,7 @@ public sealed class PrivateUsbMedia : IDisposable
         catch
         {
             // 被拒绝时保持同一插入证据。当前实例发生变化或无法打开时只能转人工。
-            var stillPresent = DeviceDiscovery.FindPrivate(hardwareId, serviceSid);
+            var stillPresent = DeviceDiscovery.FindPrivate(instance, serviceSid);
             if (stillPresent == current.Interface)
                 attached = current with { Disk = new BulkDisk(stillPresent) };
             throw;
@@ -166,7 +203,7 @@ public sealed class PrivateUsbMedia : IDisposable
         var current = attached;
         if (current is null || attachment != current.Id || serial != current.Disk.Serial ||
             !current.Interface.InstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase) ||
-            DeviceDiscovery.FindPrivate(hardwareId, serviceSid) != current.Interface || !current.Disk.CheckHandle())
+            DeviceDiscovery.FindPrivate(instance, serviceSid) != current.Interface || !current.Disk.CheckHandle())
             throw new InvalidOperationException("设备已移除或当前设备身份与授权不一致。");
         return current;
     }

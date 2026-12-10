@@ -18,6 +18,7 @@ internal sealed class BulkDisk : IDisposable
 
     internal uint Sectors { get; }
     internal string Serial { get; }
+    internal string Model { get; }
 
     internal BulkDisk(PrivateInterface info)
     {
@@ -64,6 +65,8 @@ internal sealed class BulkDisk : IDisposable
             Command([0x12, 0, 0, 0, 36, 0], inquiry, true);
             if ((inquiry[0] & 0x1f) != 0 || (inquiry[1] & 0x80) == 0)
                 throw new InvalidDataException("设备没有报告可移动数据介质。");
+            Model = string.Concat(Encoding.ASCII.GetString(inquiry, 8, 24)
+                .Where(character => character is >= ' ' and <= '~')).Trim();
             VerifyReady();
             var capacity = new byte[8];
             Command([0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0], capacity, true);

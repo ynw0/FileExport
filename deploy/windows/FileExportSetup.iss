@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.3"
+  #define AppVersion "0.1.4"
 #endif
 [Setup]
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
@@ -65,20 +65,15 @@ var
 
 procedure InitializeWizard;
 begin
-  OptionsPage := CreateInputQueryPage(wpSelectComponents, '连接设置', '配置申请端地址或单机验收用盘',
-    '单机验收使用本机 HTTPS。已有业务服务器时，请填写该服务器地址。');
+  OptionsPage := CreateInputQueryPage(wpSelectComponents, '连接设置', '配置申请端地址',
+    '请填写业务服务器的 HTTPS 地址。');
   OptionsPage.Add('已有服务器 HTTPS 地址：', False);
   OptionsPage.Values[0] := 'https://localhost:7443/';
-  OptionsPage.Add('单机验收盘硬件 ID：', False);
-  OptionsPage.Values[1] := 'USB\VID_3535&PID_6300';
 end;
 
-procedure CurPageChanged(CurPageID: Integer);
+function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  if CurPageID = OptionsPage.ID then begin
-    OptionsPage.Edits[0].Enabled := not WizardIsComponentSelected('vm');
-    OptionsPage.Edits[1].Enabled := WizardIsComponentSelected('vm');
-  end;
+  Result := (PageID = OptionsPage.ID) and WizardIsComponentSelected('vm');
 end;
 
 function ServerAddress(Param: String): String;
@@ -87,33 +82,15 @@ begin
   else Result := Trim(OptionsPage.Values[0]);
 end;
 
-function HardwareIdIsValid(Value: String): Boolean;
-var Index: Integer;
-begin
-  Result := False;
-  Value := Uppercase(Value);
-  if Length(Value) <> 21 then Exit;
-  if (Copy(Value, 1, 8) <> 'USB\VID_') or (Copy(Value, 13, 5) <> '&PID_') then Exit;
-  for Index := 9 to 21 do
-    if (Index < 13) or (Index > 17) then
-      if Pos(Value[Index], '0123456789ABCDEF') = 0 then Exit;
-  Result := True;
-end;
-
 function NextButtonClick(CurPageID: Integer): Boolean;
 var Value: String;
 begin
   Result := True;
-  if CurPageID <> OptionsPage.ID then Exit;
-  if WizardIsComponentSelected('vm') then begin
-    Result := HardwareIdIsValid(Trim(OptionsPage.Values[1]));
-    if not Result then MsgBox('请输入设备管理器中的 USB 硬件 ID，例如 USB\VID_3535&PID_6300。', mbError, MB_OK);
-  end else begin
-    Value := Trim(OptionsPage.Values[0]);
-    Result := (Pos('https://', Lowercase(Value)) = 1) and (Length(Value) > 8) and
-              (Pos('"', Value) = 0) and (Pos(' ', Value) = 0) and (Pos(#9, Value) = 0);
-    if not Result then MsgBox('请输入有效的 HTTPS 服务器地址。', mbError, MB_OK);
-  end;
+  if (CurPageID <> OptionsPage.ID) or WizardIsComponentSelected('vm') then Exit;
+  Value := Trim(OptionsPage.Values[0]);
+  Result := (Pos('https://', Lowercase(Value)) = 1) and (Length(Value) > 8) and
+            (Pos('"', Value) = 0) and (Pos(' ', Value) = 0) and (Pos(#9, Value) = 0);
+  if not Result then MsgBox('请输入有效的 HTTPS 服务器地址。', mbError, MB_OK);
 end;
 
 function SetupLogDescription: String;
@@ -180,8 +157,7 @@ begin
   WizardForm.StatusLabel.Caption := '正在初始化本机数据库、账号与服务，请稍候…';
   Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + ExpandConstant('{app}\tools\Install-FileExportVm.ps1') +
     '" -AppDir "' + ExpandConstant('{app}') + '" -PostgreSqlInstaller "' +
-    ExpandConstant('{app}\tools\postgresql-installer.exe') + '" -HardwareId "' +
-    Trim(OptionsPage.Values[1]) + '"';
+    ExpandConstant('{app}\tools\postgresql-installer.exe') + '"';
   Log('Launching FileExport VM configuration. The installer log exists before PowerShell starts.');
   try
     Started := ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args,

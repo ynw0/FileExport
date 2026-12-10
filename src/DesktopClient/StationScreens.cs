@@ -1,5 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Text.Json;
+using FileExport.MediaPolicy;
 
 namespace FileExport.DesktopClient;
 
@@ -21,11 +23,9 @@ internal sealed partial class MainWindow
             }))), Refresh);
     }
 
-    private (FrameworkElement, Func<Task>) BindingScreen(string login)
+    private (FrameworkElement, Func<Task>) BindingScreen()
     {
         var current = new TextBlock();
-        var asset = new TextBox { MaxLength = 120, Width = 260, HorizontalAlignment = HorizontalAlignment.Left };
-        var password = new PasswordBox { Width = 260, HorizontalAlignment = HorizontalAlignment.Left };
         Guid? binding = null;
         async Task Refresh()
         {
@@ -44,17 +44,76 @@ internal sealed partial class MainWindow
                 current.Text = $"当前专用盘 {parts[1]}";
             }
         }
-        async Task Change(bool install)
+        async Task Bind()
         {
-            if (!install && MessageBox.Show(this, "解除当前专用 U 盘绑定？", "确认解绑",
-                MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-            var credential = password.Password;
-            password.Clear();
-            status.Text = await Gateway.StationAsync(new { action = install ? "Bind" : "Release",
-                login, password = credential, bindingId = binding, assetTag = asset.Text });
+            var selection = SelectBindingCandidate();
+            if (selection is null) return;
+            status.Text = await Gateway.StationAsync(new {
+                action = "Bind", token = api.Token, bindingId = binding,
+                selection.DeviceInstanceId, selection.HardwareSerial
+            });
             await Refresh();
         }
-        return (Scroll(Form(current, Button("刷新绑定", Refresh), Label("新盘资产号"), asset, Label("管理员口令"), password,
-            Row(Button("绑定或更换", () => Change(true)), Button("解除绑定", () => Change(false))))), Refresh);
+        async Task Release()
+        {
+            if (binding is null) throw new InvalidOperationException("当前没有绑定。");
+            if (MessageBox.Show(this, "解除当前专用 U 盘绑定？", "确认解绑",
+                MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            status.Text = await Gateway.StationAsync(new { action = "Release", token = api.Token, bindingId = binding });
+            await Refresh();
+        }
+        return (Scroll(Form(current,
+            Row(Button("绑定介质", Bind), Button("解除绑定", Release), Button("刷新绑定", Refresh)))), Refresh);
+    }
+
+    private BindingCandidate? SelectBindingCandidate()
+    {
+        var table = Table(("设备型号", "Device.Model"), ("序列号", "Device.HardwareSerial"), ("容量", "Capacity"));
+        var message = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
+        var refresh = new Button { Content = "刷新列表", Margin = new Thickness(0, 0, 12, 0), Padding = new Thickness(10, 5, 10, 5) };
+        var confirm = new Button { Content = "确定绑定", Margin = new Thickness(0, 0, 12, 0),
+            Padding = new Thickness(10, 5, 10, 5), IsEnabled = false, IsDefault = true };
+        var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(10, 5, 10, 5) };
+        var dialog = new Window
+        {
+            Owner = this, Title = "绑定介质", Width = 640, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = Form(table, message, Row(refresh, confirm, cancel))
+        };
+        BindingCandidate? selected = null;
+
+        async Task Load()
+        {
+            refresh.IsEnabled = false;
+            table.ItemsSource = null;
+            message.Text = "正在读取可绑定介质…";
+            try
+            {
+                var response = await Gateway.StationAsync(new { action = "BindingCandidates", token = api.Token });
+                if (!response.TrimStart().StartsWith('{')) throw new InvalidOperationException(response);
+                var candidates = JsonSerializer.Deserialize<BindingCandidatesReply>(response, Gateway.Json)
+                    ?? throw new InvalidOperationException("输出服务未返回 U 盘列表。");
+                table.ItemsSource = candidates.Devices.Select(device => new BindingCandidateRow(device)).ToArray();
+                message.Text = candidates.Message ?? "";
+            }
+            catch (Exception error) { message.Text = error.Message; }
+            finally { refresh.IsEnabled = true; }
+        }
+
+        table.SelectionChanged += (_, _) => confirm.IsEnabled = table.SelectedItem is BindingCandidateRow;
+        confirm.Click += (_, _) =>
+        {
+            if (table.SelectedItem is not BindingCandidateRow item) return;
+            selected = item.Device;
+            dialog.DialogResult = true;
+        };
+        refresh.Click += async (_, _) => await Load();
+        dialog.Loaded += async (_, _) => await Load();
+        return dialog.ShowDialog() == true ? selected : null;
+    }
+
+    private sealed record BindingCandidateRow(BindingCandidate Device)
+    {
+        public string Capacity => $"{Device.CapacityBytes / 1073741824d:0.#} GiB";
     }
 }

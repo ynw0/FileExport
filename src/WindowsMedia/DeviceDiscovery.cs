@@ -31,36 +31,43 @@ internal static class DeviceDiscovery
     private const int InsufficientBuffer = 122;
     private const uint NoSuchDevNode = 0x0d;
 
-    internal static PrivateInterface? FindPrivate(string hardwareId, SecurityIdentifier serviceSid)
+    internal static IReadOnlyList<PrivateInterface> ListPrivate(SecurityIdentifier serviceSid)
     {
         EnsureStandardStorageDisabled();
-        var expectedPrefix = hardwareId + "\\";
         var candidates = Enumerate(PrivateClass, (info, data, path) =>
         {
-            var instanceId = InstanceId(info, data);
-            if (!instanceId.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(ReadString(info, data, ServiceProperty), "WinUSB", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("私有接口存在未经登记的硬件或驱动。");
-            // SetupAPI 的字符串安全属性仅供设置。读取二进制描述符并确认整个设备命名空间受保护。
-            var security = ReadSecurity(info, data);
-            if (!IsServiceOnly(security, serviceSid) ||
-                (ReadDword(info, data, CharacteristicsProperty) & SecureOpen) == 0)
-                throw new InvalidDataException("专用设备的访问控制不符合服务独占要求。");
-            if (CM_Get_Child(out _, data.DevInst, 0) != NoSuchDevNode)
-                throw new InvalidDataException("私有 USB 功能存在子设备或无法确认其状态。");
-            if (CM_Get_Parent(out var parent, data.DevInst, 0) != 0)
-                throw new IOException("无法读取专用盘的父设备。");
-            var port = ReadDword(info, data, AddressProperty);
-            if (port is 0 or > 255) throw new InvalidDataException("专用盘没有可核实的 USB 端口。");
-            return new PrivateInterface(path, instanceId, data.DevInst, parent, port);
+            try
+            {
+                var instanceId = InstanceId(info, data);
+                if (!IsPrivateUsbInstance(instanceId) ||
+                    !string.Equals(ReadString(info, data, ServiceProperty), "WinUSB", StringComparison.OrdinalIgnoreCase) ||
+                    !IsServiceOnly(ReadSecurity(info, data), serviceSid) ||
+                    (ReadDword(info, data, CharacteristicsProperty) & SecureOpen) == 0 ||
+                    CM_Get_Child(out _, data.DevInst, 0) != NoSuchDevNode ||
+                    CM_Get_Parent(out var parent, data.DevInst, 0) != 0)
+                    return null;
+                var port = ReadDword(info, data, AddressProperty);
+                return port is > 0 and <= 255 ? new PrivateInterface(path, instanceId, data.DevInst, parent, port) : null;
+            }
+            catch (Exception error) when (error is IOException or Win32Exception or ArgumentException)
+            {
+                // 插拔或单个设备校验失败时，该设备不进入候选列表。
+                return null;
+            }
         });
-        return candidates.Count switch
-        {
-            0 => null,
-            1 => candidates[0],
-            _ => throw new InvalidDataException("同时发现多只专用盘，无法建立唯一绑定。")
-        };
+        return candidates.OfType<PrivateInterface>()
+            .GroupBy(device => device.InstanceId, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
     }
+
+    internal static PrivateInterface? FindPrivate(string instanceId, SecurityIdentifier serviceSid) =>
+        ListPrivate(serviceSid).SingleOrDefault(device =>
+            device.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase));
+
+    internal static bool IsPrivateUsbInstance(string instanceId) =>
+        System.Text.RegularExpressions.Regex.IsMatch(instanceId,
+            @"\AUSB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\[A-Z0-9_-]{1,100}\z",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     internal static IReadOnlyList<(string Kind, string Path)> AuditInterfaces(string instanceId)
     {

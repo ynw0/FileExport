@@ -1,8 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $AppDir,
-    [Parameter(Mandatory)] [string] $PostgreSqlInstaller,
-    [Parameter(Mandatory)] [ValidatePattern('^USB\\VID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4}$')] [string] $HardwareId
+    [Parameter(Mandatory)] [string] $PostgreSqlInstaller
 )
 $ErrorActionPreference = 'Stop'
 $consoleEncoding = [Text.UTF8Encoding]::new($false)
@@ -259,7 +258,7 @@ Grant-FileExportCertificateKeyRead $stationCertificate $stationAccount
 
 Write-Json (Join-Path $AppDir 'station\appsettings.json') @{
     StationId=$machine; ServerUrl="$uri/"; CertificateThumbprint=$stationCertificate.Thumbprint
-    StationData=$stationData; ProtectedUsbHardwareId=$HardwareId
+    StationData=$stationData
 } @($stationAccount)
 
 $accounts = Join-Path $root 'Accounts.txt'

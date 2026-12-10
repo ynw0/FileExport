@@ -1,12 +1,11 @@
 using FileExport.MediaPolicy;
-using Microsoft.AspNetCore.Identity;
 using Npgsql;
 
 namespace FileExport.Server;
 
-internal sealed class BindingStore(NpgsqlDataSource database, PasswordHasher<string> passwords)
+internal sealed class BindingStore(NpgsqlDataSource database)
 {
-    internal async Task<IResult> ExecuteAsync(Guid stationId, string fingerprint, AdminCredentials? admin,
+    internal async Task<IResult> ExecuteAsync(Guid stationId, string fingerprint, Guid? admin,
         BindRequest? request, Guid? releaseId, CancellationToken ct)
     {
         await using var connection = await database.OpenConnectionAsync(ct);
@@ -22,8 +21,11 @@ internal sealed class BindingStore(NpgsqlDataSource database, PasswordHasher<str
         if (admin is null)
             return current is null ? Results.NotFound() : Results.Ok(current);
 
-        var actor = await AuthenticateAsync(connection, transaction, admin, ct);
-        if (actor is null) return Results.Unauthorized();
+        await using var authorize = Command(connection, transaction, """
+            SELECT 1 FROM app_user u JOIN user_role r ON r.user_id=u.id
+            WHERE u.id=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
+            """, admin.Value);
+        if (await authorize.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
         if (request is not null && current?.BindingId == request.BindingId)
         {
             bool same = current.AssetTag == request.AssetTag &&
@@ -54,7 +56,7 @@ internal sealed class BindingStore(NpgsqlDataSource database, PasswordHasher<str
                     """, current.BindingId);
                 if (await release.ExecuteNonQueryAsync(ct) != 1)
                     return Results.Conflict("介质尚未处于可解绑状态。");
-                await AuditAsync(connection, transaction, current.BindingId, actor.Value, "Release", ct);
+                await AuditAsync(connection, transaction, current.BindingId, admin.Value, "Release", ct);
             }
 
             if (request is null)
@@ -68,7 +70,7 @@ internal sealed class BindingStore(NpgsqlDataSource database, PasswordHasher<str
                 VALUES ($1,$2,$3,$4,$5,'Available')
                 """, request.BindingId, stationId, request.AssetTag, request.DeviceInstanceId, request.HardwareSerial);
             await insert.ExecuteNonQueryAsync(ct);
-            await AuditAsync(connection, transaction, request.BindingId, actor.Value, "Bind", ct);
+            await AuditAsync(connection, transaction, request.BindingId, admin.Value, "Bind", ct);
             var bound = await ReadCurrentAsync(connection, transaction, stationId, ct);
             await transaction.CommitAsync(ct);
             return Results.Ok(bound);
@@ -80,17 +82,20 @@ internal sealed class BindingStore(NpgsqlDataSource database, PasswordHasher<str
         }
     }
 
-    private async Task<Guid?> AuthenticateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        AdminCredentials admin, CancellationToken ct)
+    internal async Task<IResult> FilterAvailableAsync(Guid stationId, string fingerprint, string[] serials, CancellationToken ct)
     {
-        await using var command = Command(connection, transaction, """
-            SELECT u.id,u.password_hash FROM app_user u JOIN user_role r ON r.user_id=u.id
-            WHERE u.login=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
-            """, admin.Login);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct)) return null;
-        return passwords.VerifyHashedPassword(admin.Login, reader.GetString(1), admin.Password) ==
-            PasswordVerificationResult.Failed ? null : reader.GetGuid(0);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var station = Command(connection, null,
+            "SELECT 1 FROM station WHERE id=$1 AND certificate_sha256=$2 AND enabled", stationId, fingerprint);
+        if (await station.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+        await using var available = Command(connection, null, """
+            SELECT ARRAY(SELECT DISTINCT serial FROM unnest($1::text[]) AS disks(serial)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM media_binding WHERE hardware_serial=serial
+                        AND (released_at IS NULL OR state IN ('Lost','NeedsReview'))
+                ))
+            """, (object)serials);
+        return Results.Ok(await available.ExecuteScalarAsync(ct));
     }
 
     private static async Task<BindingView?> ReadCurrentAsync(NpgsqlConnection connection,
@@ -116,7 +121,7 @@ internal sealed class BindingStore(NpgsqlDataSource database, PasswordHasher<str
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static NpgsqlCommand Command(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    private static NpgsqlCommand Command(NpgsqlConnection connection, NpgsqlTransaction? transaction,
         string sql, params object[] values)
     {
         var command = new NpgsqlCommand(sql, connection, transaction);

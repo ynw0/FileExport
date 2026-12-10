@@ -101,7 +101,7 @@ internal sealed partial class MainWindow : Window
             Add("账号管理", AccountScreen());
             Add("介质处置", MediaAdministrationScreen());
         }
-        if (station && session.Roles.Contains("Admin")) Add("介质绑定", BindingScreen(session.Login));
+        if (station && session.Roles.Contains("Admin")) Add("介质绑定", BindingScreen());
         if (!station && session.Roles.Contains("Applicant"))
         {
             var tab = new TabItem { Header = "通知" };

@@ -15,9 +15,3 @@ internal sealed record BindRequest(Guid BindingId, Guid? PreviousBindingId, stri
 }
 
 internal sealed record BindingView(Guid BindingId, string AssetTag, ActiveBinding Binding);
-// 避免凭据随记录对象的默认字符串表示进入诊断日志。
-internal sealed class AdminCredentials(string login, string password)
-{
-    internal string Login { get; } = login;
-    internal string Password { get; } = password;
-}

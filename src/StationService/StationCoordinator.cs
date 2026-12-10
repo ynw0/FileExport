@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using FileExport.MediaPolicy;
 
@@ -44,9 +43,19 @@ internal sealed class StationCoordinator
                 if (result is not null) return result;
                 var current = await CurrentAsync(ct);
                 if (current is null) return "输出机未绑定专用 U 盘。";
-                var detected = await bridge.ExecuteAsync(new("Observe", current.Binding.CheckoutId), ct);
+                var detected = await bridge.ExecuteAsync(new("Observe", current.Binding.CheckoutId,
+                    current.Binding.DeviceInstanceId), ct);
                 var decision = MediaInsertionPolicy.Evaluate(station, current.Binding, detected.Observation);
-                return decision == InsertionDecision.AwaitApprovedClaim ? "绑定盘已就绪。" : "请插入本机绑定的可用 U 盘。";
+                return decision == InsertionDecision.AwaitApprovedClaim && detected.InitializedEmpty
+                    ? "绑定盘已就绪。" : "请插入本机绑定的可用 U 盘。";
+            }
+
+            if (input.Action == "BindingCandidates")
+            {
+                var available = File.Exists(JournalPath)
+                    ? new BindingCandidatesReply([], "上次作业尚待对账，请先刷新输出机状态。")
+                    : await ListBindingCandidatesAsync(input.Token, ct);
+                return JsonSerializer.Serialize(available, StationWorker.Json);
             }
 
             if (File.Exists(JournalPath)) return "上次作业尚待对账，请先刷新输出机状态。";
@@ -73,7 +82,7 @@ internal sealed class StationCoordinator
             }
             var current = await CurrentAsync(ct);
             if (current?.Binding.CheckoutId is not Guid job || current.Binding.State != MediaState.CheckedOut) return;
-            var connected = await bridge.ExecuteAsync(new("Observe", job), ct);
+            var connected = await bridge.ExecuteAsync(new("Observe", job, current.Binding.DeviceInstanceId), ct);
             if (MediaInsertionPolicy.Evaluate(station, current.Binding, connected.Observation)
                 != InsertionDecision.RequestReturnCleaning || string.IsNullOrWhiteSpace(connected.Attachment)) return;
 
@@ -98,8 +107,8 @@ internal sealed class StationCoordinator
     {
         var current = await CurrentAsync(ct);
         if (current is null) return "输出机未绑定专用 U 盘。";
-        var observed = await bridge.ExecuteAsync(new("Observe"), ct);
-        if (string.IsNullOrWhiteSpace(observed.Attachment) ||
+        var observed = await bridge.ExecuteAsync(new("Observe", DeviceInstanceId: current.Binding.DeviceInstanceId), ct);
+        if (!observed.InitializedEmpty || string.IsNullOrWhiteSpace(observed.Attachment) ||
             MediaInsertionPolicy.Evaluate(station, current.Binding, observed.Observation) != InsertionDecision.AwaitApprovedClaim)
             return "请插入本机绑定的可用 U 盘。";
 
@@ -225,29 +234,57 @@ internal sealed class StationCoordinator
         }
     }
 
+    private async Task<BindingCandidatesReply> ListBindingCandidatesAsync(string? token, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(token)) return new([], "请重新登录管理员账号。");
+        var current = await CurrentAsync(ct);
+        if (current is { Binding.State: not MediaState.Available })
+            return new([], "当前专用盘尚不可更换，请先归还或完成核对。");
+        IReadOnlyList<BindingCandidate> candidates;
+        try { candidates = bridge.ListEligibleMedia(ct); }
+        catch (InvalidOperationException error) { return new([], error.Message); }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{StationPath}/bindings/available");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Content = JsonContent.Create(candidates.Select(candidate => candidate.HardwareSerial).ToArray());
+        using var response = await api.SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode) return new([], BindingError(response.StatusCode));
+        var available = await response.Content.ReadFromJsonAsync<string[]>(ct)
+            ?? throw new IOException("服务端未返回可绑定盘。");
+        var devices = candidates.Where(candidate => available.Contains(candidate.HardwareSerial, StringComparer.Ordinal)).ToArray();
+        return new(devices, devices.Length == 0 ? "请插入已安装专用驱动的空白 FAT32 U 盘，然后刷新。" : null);
+    }
+
     private async Task<string> ChangeBindingAsync(StationCommand input, CancellationToken ct)
     {
-        if (input.Login is not { Length: > 0 } login || input.Password is not { Length: > 0 } password)
-            return "请输入管理员账号及口令。";
+        if (string.IsNullOrEmpty(input.Token)) return "请重新登录管理员账号。";
         var current = await CurrentAsync(ct);
         if (input.BindingId != current?.BindingId) return "绑定已变更，请刷新后重试。";
         if (input.Action == "Release" && current is null) return "当前没有绑定。";
         using var request = new HttpRequestMessage(input.Action == "Bind" ? HttpMethod.Post : HttpMethod.Delete,
             input.Action == "Bind" ? $"{StationPath}/bindings" : $"{StationPath}/bindings/{current!.BindingId:D}");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Basic",
-            Convert.ToBase64String(Encoding.UTF8.GetBytes($"{login}:{password}")));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", input.Token);
         if (input.Action == "Bind")
         {
-            if (string.IsNullOrWhiteSpace(input.AssetTag)) return "请输入资产号。";
-            var observed = await bridge.ExecuteAsync(new("Observe"), ct);
-            if (!observed.InitializedEmpty || observed.Observation is not { VerifiedExportDisk: true } disk)
-                return "请插入已受控初始化的空白专用盘。";
+            if (input.DeviceInstanceId is not { Length: > 0 } instance ||
+                input.HardwareSerial is not { Length: > 0 } serial)
+                return "请选择可绑定的 U 盘。";
+            var disk = bridge.InspectSelectedMedia(instance, serial);
+            if (disk is null) return "所选 U 盘已拔出或状态已变化，请刷新列表。";
             request.Content = JsonContent.Create(new { bindingId = Guid.NewGuid(), previousBindingId = current?.BindingId,
-                assetTag = input.AssetTag.Trim(), disk.DeviceInstanceId, disk.HardwareSerial, verifiedInitializedEmptyDisk = true });
+                disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, verifiedInitializedEmptyDisk = true });
         }
         using var response = await api.SendAsync(request, ct);
-        return response.IsSuccessStatusCode ? "绑定设置已保存。" : $"绑定设置失败（HTTP {(int)response.StatusCode}）。";
+        return response.IsSuccessStatusCode ? "绑定设置已保存。" : BindingError(response.StatusCode);
     }
+
+    private static string BindingError(HttpStatusCode status) => status switch
+    {
+        HttpStatusCode.Unauthorized => "登录已失效，请重新登录。",
+        HttpStatusCode.Forbidden => "当前账号或输出机无权管理绑定。",
+        HttpStatusCode.Conflict => "绑定状态已变化，或此盘已被使用，请刷新后重试。",
+        _ => $"无法读取或更新介质绑定（HTTP {(int)status}）。"
+    };
 
     private async Task<BindingView?> CurrentAsync(CancellationToken ct)
     {

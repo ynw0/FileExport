@@ -60,7 +60,7 @@ handler.ClientCertificates.Add(cert);
 using var api = new HttpClient(handler) { BaseAddress = url, Timeout = TimeSpan.FromMinutes(3) };
 
 string data = configuration["StationData"] ?? "";
-using var media = new MediaBridge(configuration["ProtectedUsbHardwareId"] ?? "", data);
+using var media = new MediaBridge(data);
 builder.Services.AddSingleton(new StationCoordinator(api, station, media, data));
 builder.Services.AddHostedService<StationWorker>();
 await builder.Build().RunAsync();

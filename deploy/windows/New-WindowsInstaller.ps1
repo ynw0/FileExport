@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)] [string] $PublishedPayload,
     [Parameter(Mandatory)] [string] $PostgreSqlInstaller,
     [Parameter(Mandatory)] [string] $OutputDirectory,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.1.3'
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.1.4'
 )
 $ErrorActionPreference = 'Stop'
 $compiler = (Get-Item -LiteralPath $InnoCompiler).FullName

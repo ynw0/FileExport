@@ -7,8 +7,8 @@ using FileExport.MediaPolicy;
 
 namespace FileExport.StationService;
 
-internal sealed record StationCommand(string Action, string? Token, Guid? RequestId, string? Login, string? Password,
-    string? AssetTag, Guid? BindingId);
+internal sealed record StationCommand(string Action, string? Token, Guid? RequestId,
+    string? DeviceInstanceId, string? HardwareSerial, Guid? BindingId);
 
 internal sealed class StationWorker(StationCoordinator station, ILogger<StationWorker> logger) : BackgroundService
 {

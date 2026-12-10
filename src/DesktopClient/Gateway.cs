@@ -81,9 +81,14 @@ internal sealed class Gateway(Uri address) : IDisposable
         pipe.ReadMode = PipeTransmissionMode.Message;
         await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(request, Json));
         var bytes = new byte[8192];
-        int length = await pipe.ReadAsync(bytes);
-        if (length == 0 || !pipe.IsMessageComplete) throw new IOException("输出服务未返回完整结果。");
-        return Encoding.UTF8.GetString(bytes, 0, length);
+        using var response = new MemoryStream();
+        do
+        {
+            int length = await pipe.ReadAsync(bytes);
+            if (length == 0) throw new IOException("输出服务未返回完整结果。");
+            response.Write(bytes, 0, length);
+        } while (!pipe.IsMessageComplete);
+        return Encoding.UTF8.GetString(response.ToArray());
     }
 
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content = null)

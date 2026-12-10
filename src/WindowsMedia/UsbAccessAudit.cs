@@ -1,5 +1,4 @@
 using System.Security.Principal;
-using System.Text.RegularExpressions;
 using FileExport.MediaPolicy;
 
 namespace FileExport.WindowsMedia;
@@ -24,8 +23,7 @@ public static class UsbAccessAudit
 {
     public static UsbAccessReport ProbeUnauthorizedAccount(string deviceInstanceId, bool includeTransport)
     {
-        if (!Regex.IsMatch(deviceInstanceId, @"\AUSB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\[A-Z0-9_-]{1,100}\z",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        if (!DeviceDiscovery.IsPrivateUsbInstance(deviceInstanceId))
             throw new ArgumentException("请提供专用盘完整的 Windows 设备实例 ID。");
 
         using var identity = WindowsIdentity.GetCurrent();

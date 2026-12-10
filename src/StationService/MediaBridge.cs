@@ -9,9 +9,14 @@ internal sealed record StagedFile(Guid Id, string Name, string Path, long Length
 internal sealed record BridgeReply(bool Ok, string? Attachment, MediaObservation? Observation, bool InitializedEmpty,
     Guid[]? VerifiedFiles);
 
-internal sealed class MediaBridge(string hardwareId, string stationData) : IDisposable
+internal sealed class MediaBridge(string stationData) : IDisposable
 {
-    private readonly PrivateUsbMedia media = new(hardwareId, stationData);
+    private readonly PrivateUsbMedia media = new(stationData);
+
+    internal IReadOnlyList<BindingCandidate> ListEligibleMedia(CancellationToken ct) => media.ListEligibleMedia(ct);
+
+    internal BindingCandidate? InspectSelectedMedia(string instance, string serial) =>
+        media.InspectSelectedMedia(instance, serial);
 
     internal Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct)
     {
@@ -19,7 +24,9 @@ internal sealed class MediaBridge(string hardwareId, string stationData) : IDisp
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
         if (operation.Action == "Observe")
         {
-            var observation = media.Observe(operation.Job);
+            if (string.IsNullOrEmpty(operation.DeviceInstanceId))
+                throw new InvalidDataException("缺少已绑定盘的设备实例。");
+            var observation = media.Observe(operation.DeviceInstanceId, operation.Job);
             return Task.FromResult(new BridgeReply(true, observation.Attachment, observation.Media,
                 observation.InitializedEmpty, null));
         }
