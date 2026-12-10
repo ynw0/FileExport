@@ -13,6 +13,7 @@ $errorWriter.AutoFlush = $true
 [Console]::SetError($errorWriter)
 $phase = 'preflight'
 $privateValues = [System.Collections.Generic.List[string]]::new()
+$transcriptStarted = $false
 trap {
     $reason = $_.Exception.GetBaseException().Message
     foreach ($value in $privateValues) { $reason = $reason.Replace($value,'[redacted]') }
@@ -115,8 +116,15 @@ if (((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::
     (Get-ChildItem -LiteralPath $root -Force | Select-Object -First 1)) {
     throw '验收根目录在初始化期间发生变化，保留现有内容并停止安装。'
 }
-# Detailed installation transcript remains restricted; the installer captures redacted phases separately.
-Start-Transcript -LiteralPath (Join-Path $diagnostics ('Installer\setup-detail-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID + '.log')) | Out-Null
+# Diagnostics are optional: an unavailable log directory must not block installation.
+try {
+    & (Join-Path $PSScriptRoot 'Initialize-FileExportDiagnostics.ps1')
+    Start-Transcript -LiteralPath (Join-Path $diagnostics ('Installer\setup-detail-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID + '.log')) | Out-Null
+    $transcriptStarted = $true
+}
+catch {
+    [Console]::Error.WriteLine('FILEEXPORT_DIAGNOSTICS: installer transcript unavailable; continuing installation.')
+}
 Set-SetupPhase 'postgres-install'
 $dbSecret = New-Secret
 $apiSecret = New-Secret
@@ -224,7 +232,12 @@ Set-SetupPhase 'windows-services.FileExportStation'
 $apiAccount = "NT SERVICE\$apiService"
 $scanAccount = "NT SERVICE\$scanService"
 $stationAccount = "NT SERVICE\$stationService"
-& (Join-Path $PSScriptRoot 'Initialize-FileExportDiagnostics.ps1') -Services
+try {
+    & (Join-Path $PSScriptRoot 'Initialize-FileExportDiagnostics.ps1') -Services
+}
+catch {
+    [Console]::Error.WriteLine('FILEEXPORT_DIAGNOSTICS: service logs unavailable; continuing installation.')
+}
 $rootAcl = Get-Acl -LiteralPath $root
 foreach ($account in @($apiAccount,$scanAccount,$stationAccount)) {
     # 服务可遍历根目录和读取根目录权限，子文件权限仍由各自的独立 ACL 决定。
@@ -341,4 +354,4 @@ foreach ($service in @('USBSTOR','UASPStor')) {
         throw "USB 防护未生效：$service。请拔出移动存储设备并在专用测试机重新配置。"
     }
 }
-Stop-Transcript | Out-Null
+if ($transcriptStarted) { Stop-Transcript | Out-Null }

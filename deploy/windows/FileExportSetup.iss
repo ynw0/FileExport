@@ -44,7 +44,6 @@ Name: "vm"; Description: "本地服务端、数据库与输出端"; Types: vm
 
 [Files]
 Source: "Remove-FileExportForReinstall.ps1"; Flags: dontcopy
-Source: "Initialize-FileExportDiagnostics.ps1"; Flags: dontcopy
 Source: "Initialize-FileExportDiagnostics.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "Remove-FileExportForReinstall.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "{#Payload}\desktop\*"; DestDir: "{app}\desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: desktop
@@ -68,16 +67,6 @@ Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Acco
 [Code]
 var
   OptionsPage: TInputQueryWizardPage;
-
-function InitializeSetup: Boolean;
-var Code: Integer;
-begin
-  ExtractTemporaryFile('Initialize-FileExportDiagnostics.ps1');
-  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
-    ExpandConstant('{tmp}\Initialize-FileExportDiagnostics.ps1') + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
-  if not Result then MsgBox('无法建立受保护的诊断日志目录，安装已停止。', mbError, MB_OK);
-end;
 
 procedure SaveLifecycleLog(Prefix: String);
 var Source, Destination: String;
