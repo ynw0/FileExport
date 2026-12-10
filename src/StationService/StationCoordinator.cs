@@ -307,6 +307,9 @@ internal sealed class StationCoordinator
     private async Task<string> ChangeBindingAsync(StationCommand input, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(input.Token)) return "请重新登录管理员账号。";
+        string stage = "查询当前绑定";
+        try
+        {
         var current = await CurrentAsync(ct);
         if (input.BindingId != current?.BindingId) return "绑定已变更，请刷新后重试。";
         if (input.Action == "Release" && current is null) return "当前没有绑定。";
@@ -320,30 +323,49 @@ internal sealed class StationCoordinator
                 return "请选择可绑定的 U 盘。";
             if (!input.ConfirmFormat || input.FileSystem is not ("NTFS" or "exFAT" or "FAT32") || input.CapacityBytes is null or < 0)
                 return "请确认文件系统，并明确确认格式化所选 U 盘。";
+            stage = "核对所选设备";
             var disk = bridge.ListEligibleMedia(ct).SingleOrDefault(candidate =>
                 candidate.DeviceInstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase) &&
                 candidate.HardwareSerial.Equals(serial, StringComparison.OrdinalIgnoreCase));
             if (disk is null || disk.CapacityBytes != input.CapacityBytes)
                 return "所选 U 盘已拔出或状态已变化，请刷新列表。";
             // 先取得目标介质的排他配置资格；列表查询不能替代破坏性操作授权。
+            stage = "获取服务器绑定授权";
             using var reserve = new HttpRequestMessage(HttpMethod.Post, $"{StationPath}/bindings/prepare");
             reserve.Headers.Authorization = new AuthenticationHeaderValue("Bearer", input.Token);
             reserve.Content = JsonContent.Create(new { previousBindingId = current?.BindingId,
                 disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem });
             using var reserved = await api.SendAsync(reserve, ct);
-            if (!reserved.IsSuccessStatusCode) return BindingError(reserved.StatusCode);
+            if (!reserved.IsSuccessStatusCode) return $"{stage}失败：{BindingError(reserved.StatusCode)}";
             var reservation = await reserved.Content.ReadFromJsonAsync<BindingPreparation>(ct)
                 ?? throw new IOException("服务端未返回介质配置资格。");
             if (reservation.Id == Guid.Empty)
                 throw new IOException("服务端介质配置编号无效。");
             // 失败时保留配置资格与旧绑定，不会让其他站点抢占该盘。相同确认可以重试。
+            stage = "配置 WinUSB 驱动及设备权限";
+            logger.LogInformation("介质绑定：{Stage}", stage);
             disk = await bridge.ConfigureSelectedMediaAsync(disk, ct);
+            stage = "初始化并验证文件系统";
+            logger.LogInformation("介质绑定：{Stage}", stage);
             bridge.InitializeSelectedMedia(disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem!, ct);
             request.Content = JsonContent.Create(new { bindingId = reservation.Id, previousBindingId = current?.BindingId,
                 disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem, verifiedInitializedEmptyDisk = true });
         }
+        stage = "保存服务器绑定记录";
         using var response = await api.SendAsync(request, ct);
-        return response.IsSuccessStatusCode ? "绑定设置已保存。" : BindingError(response.StatusCode);
+        return response.IsSuccessStatusCode ? "绑定设置已保存。" : $"{stage}失败：{BindingError(response.StatusCode)}";
+        }
+        catch (Exception error) when (!ct.IsCancellationRequested)
+        {
+            var detail = FileExport.Diagnostics.DiagnosticLogProvider.DescribeException(error);
+            logger.LogWarning("介质绑定失败：{Stage}；{Diagnostic}", stage, detail);
+            // Only the controlled USB provisioning error is intended for the operator.
+            string reason = error is UsbProvisioningException ? error.Message :
+                error is HttpRequestException { StatusCode: { } code } ? $"HTTP {(int)code}" :
+                error is System.ComponentModel.Win32Exception native ? $"Windows 错误 {native.NativeErrorCode}" :
+                $"{error.GetType().Name} (0x{error.HResult:X8})";
+            return $"{stage}失败：{reason}。请查看输出服务诊断日志。";
+        }
     }
 
     private static string BindingError(HttpStatusCode status) => status switch

@@ -9,6 +9,8 @@ using FileExport.MediaPolicy;
 namespace FileExport.WindowsMedia;
 
 // 不使用盘符或按 VID/PID 批量安装；只处理有唯一硬件序列号的 USB BOT 设备实例。
+public sealed class UsbConfigurationException(string message, Exception inner) : IOException(message, inner);
+
 public static class UsbProvisioning
 {
     private const uint PresentAllClasses = 6, ClassDriver = 1, InheritClassDrivers = 2;
@@ -85,10 +87,26 @@ public static class UsbProvisioning
 
     public static void Configure(string instance)
     {
+        string stage = "核对设备和防护策略";
+        try
+        {
+            ConfigureCore(instance, value => stage = value);
+        }
+        catch (Exception error)
+        {
+            string code = error is Win32Exception native ? $"Windows 错误 {native.NativeErrorCode} (0x{native.NativeErrorCode:X8})" :
+                $"{error.GetType().Name} (0x{error.HResult:X8})";
+            throw new UsbConfigurationException($"{stage}：{code}", error);
+        }
+    }
+
+    private static void ConfigureCore(string instance, Action<string> stage)
+    {
         RequireSystem();
         DeviceDiscovery.EnsureStandardStorageDisabled();
         var candidate = ListCandidates().SingleOrDefault(x => x.DeviceInstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("未找到具有唯一硬件序列号的 USB BOT 存储设备。");
+        stage("建立设备安装列表");
         using var set = SetupDiCreateDeviceInfoList(0, 0);
         Require(!set.IsInvalid);
         var global = NewParams();
@@ -98,15 +116,19 @@ public static class UsbProvisioning
         global.DriverPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", "winusb.inf");
         if (!File.Exists(global.DriverPath)) throw new IOException("当前 Windows 缺少系统 WinUSB 驱动包。");
         Require(SetupDiSetDeviceInstallParamsW(set, 0, ref global));
+        stage("读取系统 WinUSB 驱动列表");
         Require(SetupDiBuildDriverInfoList(set, 0, ClassDriver));
         var data = NewDevice();
+        stage("打开所选设备实例");
         Require(SetupDiOpenDeviceInfoW(set, candidate.DeviceInstanceId, 0, InheritClassDrivers, ref data));
         if (Candidate(set, ref data) is not { } present || present.HardwareSerial != candidate.HardwareSerial)
             throw new IOException("所选设备已变化。");
         var node = data.DevInst;
         try
         {
+            stage("隔离所选设备");
             Disable(node);
+            stage("写入私有接口和访问权限");
             WritePrivateSettings(set, ref data);
             // 已有 WinUSB 的设备仅重新配置其私有接口及 ACL，不重新安装驱动。
             string? installed = null;
@@ -114,6 +136,7 @@ public static class UsbProvisioning
             catch (IOException) { }
             if (!string.Equals(installed, "WinUSB", StringComparison.OrdinalIgnoreCase))
             {
+                stage("选择系统 WinUSB 驱动");
                 var parameters = NewParams();
                 Require(SetupDiGetDeviceInstallParamsW(set, ref data, ref parameters));
                 parameters.Flags |= QuietInstall | InstallDisabled;
@@ -124,13 +147,17 @@ public static class UsbProvisioning
                 if (SetupDiEnumDriverInfoW(set, ref data, ClassDriver, 1, ref second) || Marshal.GetLastWin32Error() != NoMoreItems)
                     throw new InvalidOperationException("系统 WinUSB 驱动选择不唯一，停止安装。");
                 Require(SetupDiSetSelectedDriverW(set, ref data, ref driver));
+                stage("安装系统 WinUSB 驱动");
                 Require(DiInstallDevice(0, set, ref data, ref driver, 0, out var restart));
                 if (restart) throw new IOException("Windows 要求重启才能完成 WinUSB 驱动切换。重启后请重新配置该介质。");
             }
+            stage("验证 WinUSB 驱动");
             if (!ReadText(set, ref data, Service).Equals("WinUSB", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Windows 未确认目标设备使用 WinUSB。");
             // 安装过程中如驱动包重置设备属性，在设备启用前再次写入并核对。
+            stage("重新核对私有接口和访问权限");
             WritePrivateSettings(set, ref data);
+            stage("启用受保护设备");
             if (CM_Enable_DevNode(node, 0) != 0)
                 throw new IOException("Windows 未能启用受保护的设备。");
         }

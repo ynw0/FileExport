@@ -5,11 +5,13 @@ using System.Text;
 using System.Text.Json;
 using FileExport.MediaPolicy;
 using FileExport.WindowsMedia;
+using FileExport.Diagnostics;
 
 namespace FileExport.StationService;
 
 internal sealed record UsbProvisioningRequest(string Action, string DeviceInstanceId);
 internal sealed record UsbProvisioningReply(bool Ok, string? Error = null);
+internal sealed class UsbProvisioningException(string message) : IOException(message);
 
 // 系统特权仅限选中 USB 存储设备的驱动配置；不具备业务文件读取或格式化接口。
 internal sealed class UsbProvisioningWorker(ILogger<UsbProvisioningWorker> logger) : BackgroundService
@@ -61,14 +63,16 @@ internal sealed class UsbProvisioningWorker(ILogger<UsbProvisioningWorker> logge
                 }
                 catch (Exception error)
                 {
-                    logger.LogWarning("USB 设备配置未完成：{ErrorType}", error.GetType().Name);
-                    result = new(false, error.Message);
+                    logger.LogWarning("USB 设备配置未完成：{Diagnostic}", DiagnosticLogProvider.DescribeException(error));
+                    result = new(false, error is UsbConfigurationException ? error.Message :
+                        error is System.ComponentModel.Win32Exception native ? $"Windows 错误 {native.NativeErrorCode}" :
+                        $"{error.GetType().Name} (0x{error.HResult:X8})");
                 }
                 await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(result), stoppingToken);
             }
             catch (Exception error) when (!stoppingToken.IsCancellationRequested)
             {
-                logger.LogWarning("设备配置通信中断：{ErrorType}", error.GetType().Name);
+                logger.LogWarning("设备配置通信中断：{Diagnostic}", DiagnosticLogProvider.DescribeException(error));
             }
         }
     }
@@ -94,6 +98,6 @@ internal static class UsbProvisioningClient
         var length = await pipe.ReadAsync(buffer, ct);
         if (length == 0 || !pipe.IsMessageComplete) throw new IOException("设备配置服务未返回完整结果。");
         var result = JsonSerializer.Deserialize<UsbProvisioningReply>(buffer.AsSpan(0, length));
-        if (result is not { Ok: true }) throw new IOException(result?.Error ?? "设备配置未完成。");
+        if (result is not { Ok: true }) throw new UsbProvisioningException(result?.Error ?? "设备配置未完成。");
     }
 }

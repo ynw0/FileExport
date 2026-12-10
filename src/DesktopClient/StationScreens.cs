@@ -90,11 +90,16 @@ internal sealed partial class MainWindow
             var selection = SelectBindingCandidate();
             if (selection is null) return;
             status.Text = "正在配置 WinUSB 驱动、格式化并验证介质，请勿拔出 U 盘。";
-            status.Text = await Gateway.StationAsync(new {
+            var result = await Gateway.StationAsync(new {
                 action = "Bind", token = api.Token, bindingId = binding,
                 selection.Device.DeviceInstanceId, selection.Device.HardwareSerial,
                 selection.Device.CapacityBytes, fileSystem = selection.FileSystem, confirmFormat = true
             });
+            status.Text = result;
+            if (result != "绑定设置已保存。")
+            {
+                MessageBox.Show(this, result, "介质绑定未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
             await Refresh();
         }
         async Task Release()
