@@ -252,7 +252,7 @@ internal sealed class StationCoordinator
         var available = await response.Content.ReadFromJsonAsync<string[]>(ct)
             ?? throw new IOException("服务端未返回可绑定盘。");
         var devices = candidates.Where(candidate => available.Contains(candidate.HardwareSerial, StringComparer.Ordinal)).ToArray();
-        return new(devices, devices.Length == 0 ? "请插入已安装专用驱动的空白 FAT32 U 盘，然后刷新。" : null);
+        return new(devices, devices.Length == 0 ? "请插入已配置的空白专用 U 盘，然后刷新。" : null);
     }
 
     private async Task<string> ChangeBindingAsync(StationCommand input, CancellationToken ct)

@@ -167,7 +167,7 @@ public sealed class PrivateUsbMedia : IDisposable
         var current = RequireAttachment(instance, serial, attachment);
         current.Disk.Flush();
         var pending = new PhysicalLedger(job, instance, serial, current.Hub, current.Interface.Port,
-            current.Id, false, false, false, false);
+            current.Id, false, false, false, false, new ExportVolume(current.Disk).InspectLayout());
         SaveLedger(pending);
         var node = current.Interface.DevNode;
         CloseAttachment();
@@ -194,7 +194,9 @@ public sealed class PrivateUsbMedia : IDisposable
             previous.EjectAttachment == attachment)
             throw new InvalidOperationException("未取得此绑定盘在本借出周期内重新插入的物理证据。");
         if (previous.Cleaned) return;
-        new ExportVolume(current.Disk).Clean(ct);
+        if (previous.Layout is null)
+            throw new InvalidOperationException("旧版借出记录缺少分区信息，请由管理员核对介质。 ");
+        new ExportVolume(current.Disk).Clean(previous.Layout, ct);
         SaveLedger(previous with { Cleaned = true });
     }
 
@@ -239,5 +241,5 @@ public sealed class PrivateUsbMedia : IDisposable
 
     private sealed record Attachment(string Id, PrivateInterface Interface, string Hub, BulkDisk Disk);
     private sealed record PhysicalLedger(Guid Job, string Instance, string Serial, string Hub, uint Port,
-        string EjectAttachment, bool Ejected, bool ConnectedAfterEject, bool Removed, bool Cleaned);
+        string EjectAttachment, bool Ejected, bool ConnectedAfterEject, bool Removed, bool Cleaned, VolumeLayout? Layout = null);
 }

@@ -27,13 +27,15 @@ internal sealed partial class MainWindow
     {
         var current = new TextBlock();
         Guid? binding = null;
+        Button? bindButton = null;
         async Task Refresh()
         {
             var result = await Gateway.StationAsync(new { action = "Binding" });
             if (result == "none")
             {
                 binding = null;
-                current.Text = "当前没有绑定。";
+                current.Text = "尚未绑定外发专用 U 盘。";
+                if (bindButton is not null) bindButton.Content = "绑定介质";
             }
             else
             {
@@ -42,6 +44,7 @@ internal sealed partial class MainWindow
                     throw new InvalidOperationException(result);
                 binding = id;
                 current.Text = $"当前专用盘 {parts[1]}";
+                if (bindButton is not null) bindButton.Content = "修改绑定介质";
             }
         }
         async Task Bind()
@@ -62,8 +65,9 @@ internal sealed partial class MainWindow
             status.Text = await Gateway.StationAsync(new { action = "Release", token = api.Token, bindingId = binding });
             await Refresh();
         }
-        return (Scroll(Form(current,
-            Row(Button("绑定介质", Bind), Button("解除绑定", Release), Button("刷新绑定", Refresh)))), Refresh);
+        bindButton = Button("绑定介质", Bind);
+        return (Scroll(Form(Label("介质管理"), current,
+            Row(bindButton, Button("解除绑定", Release), Button("刷新绑定", Refresh)))), Refresh);
     }
 
     private BindingCandidate? SelectBindingCandidate()
