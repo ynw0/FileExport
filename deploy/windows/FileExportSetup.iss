@@ -18,6 +18,7 @@ Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
+UninstallLogging=yes
 CloseApplications=no
 
 [Languages]
@@ -43,6 +44,9 @@ Name: "vm"; Description: "本地服务端、数据库与输出端"; Types: vm
 
 [Files]
 Source: "Remove-FileExportForReinstall.ps1"; Flags: dontcopy
+Source: "Initialize-FileExportDiagnostics.ps1"; Flags: dontcopy
+Source: "Initialize-FileExportDiagnostics.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
+Source: "Remove-FileExportForReinstall.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "{#Payload}\desktop\*"; DestDir: "{app}\desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: desktop
 Source: "{#Payload}\server\*"; DestDir: "{app}\server"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
 Source: "{#Payload}\station\*"; DestDir: "{app}\station"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
@@ -55,6 +59,8 @@ Source: "{#PostgreSqlInstaller}"; DestDir: "{app}\tools"; DestName: "postgresql-
 Source: "..\部署与设备接入.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
+Name: "{group}\服务端管理网页"; Filename: "https://localhost:7443/"; Components: vm
+Name: "{group}\诊断日志（管理员）"; Filename: "{commonappdata}\FileExportDiagnostics"
 Name: "{group}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; Components: desktop
 Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "https://localhost:7443/ --station"; Components: vm
 Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
@@ -62,6 +68,35 @@ Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Acco
 [Code]
 var
   OptionsPage: TInputQueryWizardPage;
+
+function InitializeSetup: Boolean;
+var Code: Integer;
+begin
+  ExtractTemporaryFile('Initialize-FileExportDiagnostics.ps1');
+  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
+    ExpandConstant('{tmp}\Initialize-FileExportDiagnostics.ps1') + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+  if not Result then MsgBox('无法建立受保护的诊断日志目录，安装已停止。', mbError, MB_OK);
+end;
+
+procedure SaveLifecycleLog(Prefix: String);
+var Source, Destination: String;
+begin
+  Source := ExpandConstant('{log}');
+  if (Source = '') or not FileExists(Source) then Exit;
+  Destination := ExpandConstant('{commonappdata}\FileExportDiagnostics\Installer\') + Prefix + '-' + ExtractFileName(Source);
+  if not FileCopy(Source, Destination, True) then Log('Could not preserve log at ' + Destination);
+end;
+
+procedure DeinitializeSetup;
+begin
+  SaveLifecycleLog('install');
+end;
+
+procedure DeinitializeUninstall;
+begin
+  SaveLifecycleLog('uninstall');
+end;
 
 procedure InitializeWizard;
 begin
@@ -86,6 +121,11 @@ function NextButtonClick(CurPageID: Integer): Boolean;
 var Value: String;
 begin
   Result := True;
+  if (CurPageID = wpSelectComponents) and WizardIsComponentSelected('vm') then begin
+    Result := MsgBox('单机测试模式将禁用本机普通 USB 存储驱动。请仅在专用测试机或虚拟机安装，确认没有正在使用的移动存储设备。是否继续？',
+      mbConfirmation, MB_YESNO) = IDYES;
+    Exit;
+  end;
   if (CurPageID <> OptionsPage.ID) or WizardIsComponentSelected('vm') then Exit;
   Value := Trim(OptionsPage.Values[0]);
   Result := (Pos('https://', Lowercase(Value)) = 1) and (Length(Value) > 8) and
@@ -197,6 +237,11 @@ begin
   end;
 end;
 
+function InitializeUninstall: Boolean;
+begin
+  Result := True;
+end;
+
 procedure RemoveLocalService(Name: String);
 var Code: Integer;
 begin
@@ -211,5 +256,6 @@ begin
     RemoveLocalService('FileExportUsbProvisioner');
     RemoveLocalService('FileExportScan');
     RemoveLocalService('FileExportApi');
+    Log('FileExport services removed. Diagnostic files and test database are retained.');
   end;
 end;

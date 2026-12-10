@@ -66,6 +66,7 @@ internal sealed partial class MainWindow : Window
             password.Clear();
             var session = await api.LoginAsync(login.Text.Trim(), credentials);
             api.Token = session.Token;
+            ClientDiagnostics.Write("登录成功");
             await ShowWorkspaceAsync(session);
         }));
         SetPage(panel);
@@ -79,7 +80,7 @@ internal sealed partial class MainWindow : Window
         header.Children.Add(Button("退出登录", async () =>
         {
             try { await api.LogoutAsync(); }
-            finally { ShowLogin(); }
+            finally { ClientDiagnostics.Write("退出登录"); ShowLogin(); }
         }));
 
         var tabs = new TabControl();
@@ -137,7 +138,7 @@ internal sealed partial class MainWindow : Window
             await action();
             if (status.Text == "正在处理…") status.Text = "操作完成。";
         }
-        catch (Exception error) { status.Text = error.Message; }
+        catch (Exception error) { ClientDiagnostics.Write("界面操作失败", error.GetType().Name); status.Text = error.Message; }
         finally { busy = false; }
     }
 

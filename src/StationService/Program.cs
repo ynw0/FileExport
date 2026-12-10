@@ -2,6 +2,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.ServiceProcess;
 using System.Text.Json;
 using FileExport.MediaPolicy;
+using FileExport.Diagnostics;
 using FileExport.StationService;
 using FileExport.WindowsMedia;
 
@@ -12,6 +13,8 @@ if (args is ["--usb-provisioner"])
         Args = [], ContentRootPath = AppContext.BaseDirectory
     });
     provisioner.Services.AddWindowsService(options => options.ServiceName = UsbProvisioningWorker.ServiceName);
+    DiagnosticLogProvider.Add(provisioner.Logging, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "FileExportDiagnostics","UsbProvisioner"));
     provisioner.Services.AddHostedService<UsbProvisioningWorker>();
     await provisioner.Build().RunAsync();
     return;
@@ -57,6 +60,7 @@ var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
 });
 builder.Services.AddWindowsService(options => options.ServiceName = StationSecurity.ServiceName);
 var configuration = builder.Configuration;
+DiagnosticLogProvider.Add(builder.Logging, configuration["DiagnosticsDirectory"]);
 var station = Guid.Parse(configuration["StationId"] ?? "");
 var url = new Uri(configuration["ServerUrl"] ?? "");
 if (station == Guid.Empty || url.Scheme != Uri.UriSchemeHttps)

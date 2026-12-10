@@ -1,4 +1,4 @@
-name: Windows build and media image tests
+name: Windows build, media tests and test installer
 on:
   push:
     branches: [main, winusb-multifs]
@@ -16,3 +16,50 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet build FileExport.slnx -c Release
       - run: dotnet run --project tests/MediaFileSystems.Tests/MediaFileSystems.Tests.csproj -c Release --no-build
+      - name: Verify browser script syntax
+        run: node --check src/Server/wwwroot/admin.js
+  test-installer:
+    needs: build-and-test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish all Windows components with .NET runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($component in @(@('Server','server'),@('DesktopClient','desktop'),@('StationService','station'))) {
+            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.0
+            if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
+          }
+      - name: Obtain signed PostgreSQL installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $file=Join-Path $PWD 'postgresql.exe'
+          Invoke-WebRequest 'https://get.enterprisedb.com/postgresql/postgresql-17.12-3-windows-x64.exe' -OutFile $file
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ine 'e738477a0391b4c1c65a15ab1fc192b500262dd12a8e8dbeb49676c5ff73544e') { throw 'PostgreSQL checksum mismatch' }
+          $sig=Get-AuthenticodeSignature $file
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'EnterpriseDB') { throw 'PostgreSQL signature not valid' }
+      - name: Compile integrated test installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $compiler=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' }
+          }
+          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.0
+          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.0.exe
+          Rename-Item $exe.FullName 'FileExport-TEST-Setup-x64-0.2.0.exe'
+          Get-FileHash ./dist/FileExport-TEST-Setup-x64-0.2.0.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-TEST-Setup-x64-0.2.0.exe" } | Set-Content ./dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FileExport-TEST-Setup-x64-0.2.0
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error

@@ -88,6 +88,7 @@ internal sealed class Gateway(Uri address) : IDisposable
             if (length == 0) throw new IOException("输出服务未返回完整结果。");
             response.Write(bytes, 0, length);
         } while (!pipe.IsMessageComplete);
+        ClientDiagnostics.Write("输出服务响应", $"{response.Length} bytes");
         return Encoding.UTF8.GetString(response.ToArray());
     }
 
@@ -101,7 +102,13 @@ internal sealed class Gateway(Uri address) : IDisposable
     {
         if (Token is not null) message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
         using var deadline = streamingUpload ? null : new CancellationTokenSource(TimeSpan.FromMinutes(5));
-        var response = await http.SendAsync(message, deadline?.Token ?? CancellationToken.None);
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.SendAsync(message, deadline?.Token ?? CancellationToken.None);
+            ClientDiagnostics.Write("API 响应", $"{message.Method} {(int)response.StatusCode}");
+        }
+        catch (Exception error) { ClientDiagnostics.Write("API 连接失败", error.GetType().Name); throw; }
         if (response.IsSuccessStatusCode) return response;
         using (response)
         {

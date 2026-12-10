@@ -1,4 +1,5 @@
 using FileExport.Server;
+using FileExport.Diagnostics;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
@@ -19,6 +20,7 @@ if (OperatingSystem.IsWindows())
     builder.Services.AddWindowsService();
     builder.Logging.AddEventLog(options => options.SourceName = "FileExport-Api");
 }
+DiagnosticLogProvider.Add(builder.Logging, builder.Configuration["DiagnosticsDirectory"]);
 var connection = builder.Configuration.GetConnectionString("FileExport")
     ?? throw new InvalidOperationException("缺少 ConnectionStrings__FileExport。");
 await using var database = NpgsqlDataSource.Create(connection);
@@ -40,6 +42,7 @@ if (args.FirstOrDefault() == "scan")
         worker.Services.AddWindowsService();
         worker.Logging.AddEventLog(options => options.SourceName = "FileExport-Scan");
     }
+    DiagnosticLogProvider.Add(worker.Logging, builder.Configuration["DiagnosticsDirectory"]);
     worker.Services.AddSingleton(database);
     worker.Services.AddSingleton(files);
     worker.Services.AddSingleton(new DocumentTools(builder.Configuration));
@@ -114,6 +117,7 @@ AuditApi.Map(app);
 AccountApi.Map(app);
 NotificationApi.Map(app);
 MediaAdministration.Map(app);
+app.Lifetime.ApplicationStarted.Register(() => app.Logger.LogInformation("FileExport API started."));
 await app.RunAsync();
 
 static X509Certificate2 LoadMachineCertificate(string thumbprint)

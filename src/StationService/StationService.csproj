@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Diagnostics/DiagnosticLogProvider.cs" Link="DiagnosticLogProvider.cs" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
     <ProjectReference Include="../MediaPolicy/MediaPolicy.csproj" />
     <ProjectReference Include="../WindowsMedia/WindowsMedia.csproj" />

@@ -28,6 +28,7 @@ function Set-SetupPhase {
 
 Set-SetupPhase 'preflight'
 $root = Join-Path $env:ProgramData 'FileExportVM'
+$diagnostics = Join-Path $env:ProgramData 'FileExportDiagnostics'
 $pgHome = Join-Path $env:ProgramFiles 'FileExportVM-PostgreSQL'
 $pgData = Join-Path $root 'postgres'
 $library = Join-Path $root 'library'
@@ -114,7 +115,8 @@ if (((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::
     (Get-ChildItem -LiteralPath $root -Force | Select-Object -First 1)) {
     throw '验收根目录在初始化期间发生变化，保留现有内容并停止安装。'
 }
-Start-Transcript -LiteralPath (Join-Path $root 'Setup.log') | Out-Null
+# Detailed installation transcript remains restricted; the installer captures redacted phases separately.
+Start-Transcript -LiteralPath (Join-Path $diagnostics ('Installer\setup-detail-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $PID + '.log')) | Out-Null
 Set-SetupPhase 'postgres-install'
 $dbSecret = New-Secret
 $apiSecret = New-Secret
@@ -222,6 +224,7 @@ Set-SetupPhase 'windows-services.FileExportStation'
 $apiAccount = "NT SERVICE\$apiService"
 $scanAccount = "NT SERVICE\$scanService"
 $stationAccount = "NT SERVICE\$stationService"
+& (Join-Path $PSScriptRoot 'Initialize-FileExportDiagnostics.ps1') -Services
 $rootAcl = Get-Acl -LiteralPath $root
 foreach ($account in @($apiAccount,$scanAccount,$stationAccount)) {
     # 服务可遍历根目录和读取根目录权限，子文件权限仍由各自的独立 ACL 决定。
@@ -238,6 +241,7 @@ Grant-FileExportCertificateKeyRead $serverCertificate $apiAccount
 Write-Json $apiConfig @{
     ConnectionStrings=@{FileExport="Host=127.0.0.1;Port=$port;Database=fileexport;Username=fileexport_api;Password=$apiSecret"}
     FileLibrary=$library
+    DiagnosticsDirectory=(Join-Path $diagnostics 'Api')
     WindowsHttpsCertificateThumbprint=$serverCertificate.Thumbprint
     Kestrel=@{Endpoints=@{Https=@{Url=$uri}}}
 } @($apiAccount)
@@ -254,6 +258,7 @@ foreach ($tool in $systemTools.GetEnumerator()) {
 Write-Json $scanConfig @{
     ConnectionStrings=@{FileExport="Host=127.0.0.1;Port=$port;Database=fileexport;Username=fileexport_scan;Password=$scanSecret"}
     FileLibrary=$library
+    DiagnosticsDirectory=(Join-Path $diagnostics 'Scan')
     ScanTools=$tools
 } @($scanAccount)
 
@@ -263,6 +268,7 @@ Grant-FileExportCertificateKeyRead $stationCertificate $stationAccount
 Write-Json (Join-Path $AppDir 'station\appsettings.json') @{
     StationId=$machine; ServerUrl="$uri/"; CertificateThumbprint=$stationCertificate.Thumbprint
     StationData=$stationData
+    DiagnosticsDirectory=(Join-Path $diagnostics 'Station')
 } @($stationAccount)
 
 $accounts = Join-Path $root 'Accounts.txt'

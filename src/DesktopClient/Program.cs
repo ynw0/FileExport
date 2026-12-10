@@ -14,7 +14,11 @@ internal static class Program
             return;
         }
 
+        ClientDiagnostics.Write("启动", args.Contains("--station", StringComparer.Ordinal) ? "输出端" : "申请端");
         var app = new Application();
+        app.DispatcherUnhandledException += (_, e) => ClientDiagnostics.Write("界面异常", e.Exception.GetType().Name);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => ClientDiagnostics.Write("进程异常", e.ExceptionObject.GetType().Name);
+        app.Exit += (_, _) => ClientDiagnostics.Write("退出");
         using var gateway = new Gateway(address);
         app.Run(new MainWindow(gateway, args.Contains("--station", StringComparer.Ordinal)));
     }

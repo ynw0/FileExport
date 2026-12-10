@@ -92,7 +92,7 @@ if ($oldInstall) {
         throw '无法确定旧版文件外发的卸载程序。'
     }
     if (Test-Path -LiteralPath $uninstall -PathType Leaf) {
-        $job = Start-Process -FilePath $uninstall -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru -WindowStyle Hidden
+        $job = Start-Process -FilePath $uninstall -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG' -Wait -PassThru -WindowStyle Hidden
         if ($job.ExitCode -ne 0) { throw "旧版文件外发卸载失败，退出码 $($job.ExitCode)。" }
     }
 }
