@@ -1,4 +1,5 @@
 using FileExport.Server;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Npgsql;
@@ -13,7 +14,11 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 var configurationArguments = args.FirstOrDefault() == "scan" ? args[1..] : args;
 if (configurationArguments is ["--config", var configurationPath])
     builder.Configuration.AddJsonFile(Path.GetFullPath(configurationPath), optional: false, reloadOnChange: false);
-if (OperatingSystem.IsWindows()) builder.Services.AddWindowsService();
+if (OperatingSystem.IsWindows())
+{
+    builder.Services.AddWindowsService();
+    builder.Logging.AddEventLog(options => options.SourceName = "FileExport-Api");
+}
 var connection = builder.Configuration.GetConnectionString("FileExport")
     ?? throw new InvalidOperationException("缺少 ConnectionStrings__FileExport。");
 await using var database = NpgsqlDataSource.Create(connection);
@@ -30,7 +35,11 @@ var files = new RequestFiles(builder.Configuration["FileLibrary"]
 if (args.FirstOrDefault() == "scan")
 {
     var worker = Host.CreateApplicationBuilder();
-    if (OperatingSystem.IsWindows()) worker.Services.AddWindowsService();
+    if (OperatingSystem.IsWindows())
+    {
+        worker.Services.AddWindowsService();
+        worker.Logging.AddEventLog(options => options.SourceName = "FileExport-Scan");
+    }
     worker.Services.AddSingleton(database);
     worker.Services.AddSingleton(files);
     worker.Services.AddSingleton(new DocumentTools(builder.Configuration));
@@ -46,10 +55,15 @@ if (args.FirstOrDefault() == "scan")
     return;
 }
 
+using var httpsCertificate = builder.Configuration["WindowsHttpsCertificateThumbprint"] is { Length: > 0 } thumbprint
+    ? LoadMachineCertificate(thumbprint) : null;
 builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MaxRequestBodySize = RequestFiles.MaxSize);
 builder.WebHost.ConfigureKestrel(options => options.ConfigureHttpsDefaults(https =>
-    https.ClientCertificateMode = ClientCertificateMode.AllowCertificate));
+{
+    https.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
+    if (httpsCertificate is not null) https.ServerCertificate = httpsCertificate;
+}));
 builder.Services.AddSingleton(database);
 builder.Services.AddSingleton(passwords);
 builder.Services.AddSingleton<BindingStore>();
@@ -91,3 +105,15 @@ AccountApi.Map(app);
 NotificationApi.Map(app);
 MediaAdministration.Map(app);
 await app.RunAsync();
+
+static X509Certificate2 LoadMachineCertificate(string thumbprint)
+{
+    if (!OperatingSystem.IsWindows())
+        throw new InvalidOperationException("Windows HTTPS 证书指纹仅适用于 Windows 部署。");
+    using var store = new X509Store(StoreName.My, StoreLocation.LocalMachine);
+    store.Open(OpenFlags.ReadOnly);
+    var matches = store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, validOnly: false);
+    if (matches.Count != 1 || !matches[0].HasPrivateKey)
+        throw new InvalidOperationException("本机证书库中没有可供输出系统使用的 HTTPS 证书与私钥。");
+    return matches[0];
+}

@@ -182,9 +182,6 @@ Export-Certificate -Cert $ca -FilePath $caFile | Out-Null
 Import-Certificate -FilePath $caFile -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
 $serverCertificate = New-SelfSignedCertificate -Type SSLServerAuthentication -DnsName 'localhost' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(1)
 $stationCertificate = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileExport VM Station' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider 'Microsoft Enhanced RSA and AES Cryptographic Provider' -KeySpec Signature -KeyUsage DigitalSignature -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.2' -NotAfter (Get-Date).AddYears(1)
-$pfxPath = Join-Path $root 'localhost.pfx'
-$pfxSecret = New-Secret
-Export-PfxCertificate -Cert $serverCertificate -FilePath $pfxPath -Password (ConvertTo-SecureString $pfxSecret -AsPlainText -Force) -ChainOption BuildChain | Out-Null
 $stationCer = Join-Path $root 'station.cer'
 Export-Certificate -Cert $stationCertificate -FilePath $stationCer | Out-Null
 
@@ -210,6 +207,8 @@ finally { Remove-Item Env:ConnectionStrings__FileExport -ErrorAction SilentlyCon
 
 Set-SetupPhase 'windows-services'
 . (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
+. (Join-Path $PSScriptRoot 'WindowsServerIdentity.ps1')
+Initialize-FileExportEventLog
 $apiConfig = Join-Path $root 'api.json'
 $scanConfig = Join-Path $root 'scan.json'
 Register-VirtualService $apiService $server ('--config "{0}"' -f $apiConfig)
@@ -232,12 +231,13 @@ foreach ($account in @($apiAccount,$scanAccount,$stationAccount)) {
 Set-Acl -LiteralPath $root -AclObject $rootAcl
 New-Item -ItemType Directory -Path $library | Out-Null
 Set-PrivatePath -Path $library -Accounts @($apiAccount,$scanAccount) -Rights 'Modify'
-Set-PrivatePath -Path $pfxPath -Accounts @($apiAccount)
+Grant-FileExportCertificateKeyRead $serverCertificate $apiAccount
 
 Write-Json $apiConfig @{
     ConnectionStrings=@{FileExport="Host=127.0.0.1;Port=$port;Database=fileexport;Username=fileexport_api;Password=$apiSecret"}
     FileLibrary=$library
-    Kestrel=@{Endpoints=@{Https=@{Url=$uri;Certificate=@{Path=$pfxPath;Password=$pfxSecret}}}}
+    WindowsHttpsCertificateThumbprint=$serverCertificate.Thumbprint
+    Kestrel=@{Endpoints=@{Https=@{Url=$uri}}}
 } @($apiAccount)
 
 $tools = @{}
@@ -255,12 +255,7 @@ Write-Json $scanConfig @{
     ScanTools=$tools
 } @($scanAccount)
 
-$rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($stationCertificate)
-try {
-    $keyFile = Join-Path (Join-Path $env:ProgramData 'Microsoft\Crypto\RSA\MachineKeys') $rsa.CspKeyContainerInfo.UniqueKeyContainerName
-    Set-PrivatePath -Path $keyFile -Accounts @($stationAccount)
-}
-finally { $rsa.Dispose() }
+Grant-FileExportCertificateKeyRead $stationCertificate $stationAccount
 
 Write-Json (Join-Path $AppDir 'station\appsettings.json') @{
     StationId=$machine; ServerUrl="$uri/"; CertificateThumbprint=$stationCertificate.Thumbprint

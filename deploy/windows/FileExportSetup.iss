@@ -49,6 +49,7 @@ Source: "{#Payload}\station\*"; DestDir: "{app}\station"; Flags: ignoreversion r
 Source: "Install-FileExportVm.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "Register-FileExportService.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "ServiceRegistration.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
+Source: "WindowsServerIdentity.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "New-PrivateWinUsbInf.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
 Source: "{#PostgreSqlInstaller}"; DestDir: "{app}\tools"; DestName: "postgresql-installer.exe"; Flags: ignoreversion; Components: vm
 Source: "..\部署与设备接入.md"; DestDir: "{app}"; Flags: ignoreversion
