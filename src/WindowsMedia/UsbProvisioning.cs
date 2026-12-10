@@ -96,7 +96,24 @@ public static class UsbProvisioning
         {
             string code = error is Win32Exception native ? $"Windows 错误 {native.NativeErrorCode} (0x{native.NativeErrorCode:X8})" :
                 $"{error.GetType().Name} (0x{error.HResult:X8})";
-            throw new UsbConfigurationException($"{stage}：{code}", error);
+            // Expose only explicitly authored device-policy and configuration messages.
+            // Never return arbitrary framework exception text.
+            string reason = error.Message switch
+            {
+                "系统 WinUSB 驱动选择不唯一，停止安装。" or
+                "未找到具有唯一硬件序列号的 USB BOT 存储设备。" or
+                "必须先在输出机禁用 USBSTOR 和 UASPStor 并重启。" or
+                "Windows 仍公开了普通 USB 磁盘接口，停止介质操作。" or
+                "当前 Windows 缺少系统 WinUSB 驱动包。" or
+                "所选设备已变化。" or
+                "Windows 要求重启才能完成 WinUSB 驱动切换。重启后请重新配置该介质。" or
+                "Windows 未确认目标设备使用 WinUSB。" or
+                "Windows 未能启用受保护的设备。" or
+                "Windows 未能隔离目标设备。" or
+                "目标设备仍在运行，停止设备配置。" => error.Message + " ",
+                _ => ""
+            };
+            throw new UsbConfigurationException($"{stage}：{reason}{code}", error);
         }
     }
 
@@ -144,8 +161,11 @@ public static class UsbProvisioning
                 var driver = NewDriver();
                 Require(SetupDiEnumDriverInfoW(set, ref data, ClassDriver, 0, ref driver));
                 var second = NewDriver();
-                if (SetupDiEnumDriverInfoW(set, ref data, ClassDriver, 1, ref second) || Marshal.GetLastWin32Error() != NoMoreItems)
+                if (SetupDiEnumDriverInfoW(set, ref data, ClassDriver, 1, ref second))
                     throw new InvalidOperationException("系统 WinUSB 驱动选择不唯一，停止安装。");
+                int enumerationError = Marshal.GetLastWin32Error();
+                if (enumerationError != NoMoreItems)
+                    throw new Win32Exception(enumerationError);
                 Require(SetupDiSetSelectedDriverW(set, ref data, ref driver));
                 stage("安装系统 WinUSB 驱动");
                 Require(DiInstallDevice(0, set, ref data, ref driver, 0, out var restart));
