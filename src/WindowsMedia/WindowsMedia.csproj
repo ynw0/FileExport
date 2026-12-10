@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="MediaFileSystems.Tests" />
     <ProjectReference Include="../MediaPolicy/MediaPolicy.csproj" />
     <PackageReference Include="LTRData.DiscUtils.Fat" Version="1.0.91" />
     <PackageReference Include="LTRData.DiscUtils.Ntfs" Version="1.0.91" />

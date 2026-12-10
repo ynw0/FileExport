@@ -35,7 +35,7 @@ internal sealed class StationCoordinator
             if (input.Action == "Binding")
             {
                 var binding = await CurrentAsync(ct);
-                return binding is null ? "none" : $"{binding.BindingId:D}|{binding.AssetTag}";
+                return binding is null ? "none" : $"{binding.BindingId:D}|{binding.AssetTag} · {binding.FileSystem}";
             }
             if (input.Action == "Status")
             {
@@ -46,7 +46,7 @@ internal sealed class StationCoordinator
                 var detected = await bridge.ExecuteAsync(new("Observe", current.Binding.CheckoutId,
                     current.Binding.DeviceInstanceId), ct);
                 var decision = MediaInsertionPolicy.Evaluate(station, current.Binding, detected.Observation);
-                return decision == InsertionDecision.AwaitApprovedClaim && detected.InitializedEmpty
+                return decision == InsertionDecision.AwaitApprovedClaim && detected.InitializedEmpty && detected.FileSystem == current.FileSystem
                     ? "绑定盘已就绪。" : "请插入本机绑定的可用 U 盘。";
             }
 
@@ -62,6 +62,7 @@ internal sealed class StationCoordinator
             return input.Action switch
             {
                 "Bind" or "Release" => await ChangeBindingAsync(input, ct),
+                "CancelPreparation" => await CancelPreparationAsync(input.Token, ct),
                 "Export" when input.RequestId is Guid request && !string.IsNullOrEmpty(input.Token) =>
                     await ExportAsync(request, input.Token, ct),
                 _ => "无法识别操作或缺少授权。"
@@ -108,7 +109,7 @@ internal sealed class StationCoordinator
         var current = await CurrentAsync(ct);
         if (current is null) return "输出机未绑定专用 U 盘。";
         var observed = await bridge.ExecuteAsync(new("Observe", DeviceInstanceId: current.Binding.DeviceInstanceId), ct);
-        if (!observed.InitializedEmpty || string.IsNullOrWhiteSpace(observed.Attachment) ||
+        if (!observed.InitializedEmpty || observed.FileSystem != current.FileSystem || string.IsNullOrWhiteSpace(observed.Attachment) ||
             MediaInsertionPolicy.Evaluate(station, current.Binding, observed.Observation) != InsertionDecision.AwaitApprovedClaim)
             return "请插入本机绑定的可用 U 盘。";
 
@@ -255,6 +256,15 @@ internal sealed class StationCoordinator
         return new(devices, devices.Length == 0 ? "请插入要绑定的专用 U 盘。" : null);
     }
 
+    private async Task<string> CancelPreparationAsync(string? token, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(token)) return "请重新登录管理员账号。";
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{StationPath}/bindings/prepare/cancel");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await api.SendAsync(request, ct);
+        return response.IsSuccessStatusCode ? "未完成的介质配置已取消，原绑定保持不变。" : BindingError(response.StatusCode);
+    }
+
     private async Task<string> ChangeBindingAsync(StationCommand input, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(input.Token)) return "请重新登录管理员账号。";
@@ -353,7 +363,7 @@ internal sealed class StationCoordinator
 
     private sealed record Journal(Guid Id, BindingView Binding, string Attachment, string Phase,
         Guid[]? VerifiedFiles = null, bool WriteComplete = false);
-    private sealed record BindingView(Guid BindingId, string AssetTag, ActiveBinding Binding);
+    private sealed record BindingView(Guid BindingId, string AssetTag, ActiveBinding Binding, string FileSystem = "FAT32");
     private sealed record DeliveryFile(Guid Id, string Name, long Length, string Sha256);
     private sealed record BindingPreparation(Guid Id);
 }

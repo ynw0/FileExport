@@ -16,12 +16,12 @@ internal sealed record VolumeLayout(uint Start, uint Length, byte PartitionType,
 
 internal sealed class ExportVolume
 {
-    private readonly BulkDisk disk;
+    private readonly IBlockDisk disk;
     private readonly uint start;
     private readonly uint length;
     private readonly byte partitionType;
 
-    internal ExportVolume(BulkDisk medium)
+    internal ExportVolume(IBlockDisk medium)
     {
         disk = medium;
         var mbr = new byte[BulkDisk.SectorSize];
@@ -39,7 +39,7 @@ internal sealed class ExportVolume
 
     // 调用方必须已取得服务端排他配置资格，并持有核验过的目标设备独占句柄。
     // 不读取原文件系统；所有新绑定采用标准单 MBR 数据分区。
-    internal static VolumeLayout Initialize(BulkDisk disk, string format, CancellationToken ct)
+    internal static VolumeLayout Initialize(IBlockDisk disk, string format, CancellationToken ct)
     {
         if (format is not ("NTFS" or "exFAT" or "FAT32"))
             throw new ArgumentException("不支持的文件系统。", nameof(format));

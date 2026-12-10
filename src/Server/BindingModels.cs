@@ -15,7 +15,7 @@ internal sealed record BindRequest(Guid BindingId, Guid? PreviousBindingId, stri
         !string.IsNullOrWhiteSpace(value) && value.Length <= max && value == value.Trim() && !value.Any(char.IsControl);
 }
 
-internal sealed record BindingView(Guid BindingId, string AssetTag, ActiveBinding Binding);
+internal sealed record BindingView(Guid BindingId, string AssetTag, ActiveBinding Binding, string FileSystem);
 
 internal sealed record MediaPreparation(Guid? PreviousBindingId, string AssetTag,
     string DeviceInstanceId, string HardwareSerial, long CapacityBytes, string FileSystem)

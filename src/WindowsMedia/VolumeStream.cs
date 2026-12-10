@@ -1,7 +1,14 @@
 namespace FileExport.WindowsMedia;
 
-// FAT 库只接触已经验证的数据分区，不能寻址到分区外或其他设备。
-internal sealed class VolumeStream(BulkDisk disk, uint firstSector, uint sectors, bool writable, CancellationToken cancellationToken)
+// 文件系统库只接触已经验证的数据分区，不能寻址到分区外或其他设备。
+internal interface IBlockDisk
+{
+    uint Sectors { get; }
+    void Transfer(uint first, byte[] data, bool read);
+    void Flush();
+}
+
+internal sealed class VolumeStream(IBlockDisk disk, uint firstSector, uint sectors, bool writable, CancellationToken cancellationToken)
     : Stream
 {
     private const int Sector = BulkDisk.SectorSize;

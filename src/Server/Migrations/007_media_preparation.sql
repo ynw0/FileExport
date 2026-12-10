@@ -11,10 +11,12 @@ CREATE TABLE media_preparation (
     asset_tag text NOT NULL,
     file_system text NOT NULL CHECK (file_system IN ('NTFS','exFAT','FAT32')),
     capacity_bytes bigint NOT NULL CHECK (capacity_bytes>=0),
-    state text NOT NULL CHECK (state IN ('Pending','Complete')),
+    state text NOT NULL CHECK (state IN ('Pending','Complete','Canceled')),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     completed_at timestamptz,
-    CHECK ((state='Complete') = (completed_at IS NOT NULL))
+    finished_by uuid REFERENCES app_user(id),
+    CHECK ((state<>'Pending') = (completed_at IS NOT NULL)),
+    CHECK ((state<>'Pending') = (finished_by IS NOT NULL))
 );
 CREATE UNIQUE INDEX one_pending_media_station ON media_preparation(station_id) WHERE state='Pending';
 CREATE UNIQUE INDEX one_pending_media_serial ON media_preparation(upper(hardware_serial)) WHERE state='Pending';

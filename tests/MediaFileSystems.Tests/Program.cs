@@ -1,0 +1,58 @@
+using System.Security.Cryptography;
+using FileExport.WindowsMedia;
+
+var root = Path.Combine(Path.GetTempPath(), "FileExport-media-test-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+try
+{
+    var source = Path.Combine(root, "source.bin");
+    var data = RandomNumberGenerator.GetBytes(150_001);
+    File.WriteAllBytes(source, data);
+    var payload = new ApprovedPayload(Guid.NewGuid(), "测试文件.bin", source, data.Length,
+        Convert.ToHexString(SHA256.HashData(data)));
+    foreach (var format in new[] { "NTFS", "exFAT", "FAT32" })
+    {
+        using var disk = new ImageDisk(Path.Combine(root, format + ".img"));
+        var expected = ExportVolume.Initialize(disk, format, CancellationToken.None);
+        var volume = new ExportVolume(disk);
+        Assert(volume.InspectLayout() == expected && volume.IsEmpty(), format + " 初始化");
+        var result = volume.Write([payload], CancellationToken.None);
+        Assert(result.Complete && result.VerifiedFiles.SequenceEqual(new[] { payload.Id }), format + " 写入及读回");
+        Assert(!volume.IsEmpty(), format + " 文件存在");
+        volume.Clean(expected, CancellationToken.None);
+        Assert(volume.IsEmpty() && volume.InspectLayout() == expected, format + " 归还清理");
+        var previous = disk.Writes;
+        try { volume.Clean(expected with { Length = expected.Length - 1 }, CancellationToken.None); throw new Exception("不匹配的分区未被拒绝"); }
+        catch (InvalidDataException) { }
+        Assert(disk.Writes == previous, format + " 错误分区无写入");
+        Console.WriteLine(format + ": PASS");
+    }
+}
+finally { Directory.Delete(root, true); }
+
+static void Assert(bool ok, string name)
+{
+    if (!ok) throw new Exception("测试失败：" + name);
+}
+
+sealed class ImageDisk : IBlockDisk, IDisposable
+{
+    private readonly FileStream file;
+    public uint Sectors => 1_310_720;
+    public int Writes { get; private set; }
+    public ImageDisk(string path)
+    {
+        file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        file.SetLength((long)Sectors * 512);
+    }
+    public void Transfer(uint first, byte[] data, bool read)
+    {
+        if (data.Length % 512 != 0 || (ulong)first + (uint)(data.Length / 512) > Sectors)
+            throw new IOException("测试镜像访问越界");
+        file.Position = (long)first * 512;
+        if (read) file.ReadExactly(data);
+        else { file.Write(data); Writes++; }
+    }
+    public void Flush() => file.Flush();
+    public void Dispose() => file.Dispose();
+}

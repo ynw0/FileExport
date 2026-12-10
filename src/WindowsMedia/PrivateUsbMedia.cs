@@ -5,7 +5,7 @@ using FileExport.MediaPolicy;
 
 namespace FileExport.WindowsMedia;
 
-public sealed record PrivateObservation(string? Attachment, MediaObservation? Media, bool InitializedEmpty);
+public sealed record PrivateObservation(string? Attachment, MediaObservation? Media, bool InitializedEmpty, string? FileSystem = null);
 
 public sealed class PrivateUsbMedia : IDisposable
 {
@@ -37,7 +37,8 @@ public sealed class PrivateUsbMedia : IDisposable
         }
         candidates.AddRange(UsbProvisioning.ListCandidates().Where(candidate => !candidates.Any(known =>
             known.DeviceInstanceId.Equals(candidate.DeviceInstanceId, StringComparison.OrdinalIgnoreCase))));
-        return candidates;
+        return candidates.GroupBy(candidate => candidate.HardwareSerial, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
     }
 
     public BindingCandidate? InspectSelectedMedia(string instanceId, string serial)
@@ -119,9 +120,10 @@ public sealed class PrivateUsbMedia : IDisposable
         }
         var value = attached;
         var observedReturn = ledger is { Removed: true, Cleaned: false } && checkout == ledger.Job && Matches(value, ledger);
-        var initialized = checkout is null && new ExportVolume(value.Disk).IsEmpty();
+        var volume = checkout is null ? new ExportVolume(value.Disk) : null;
+        var initialized = volume?.IsEmpty() == true;
         return new(value.Id, new MediaObservation(current.InstanceId, value.Disk.Serial, true,
-            observedReturn ? checkout : null), initialized);
+            observedReturn ? checkout : null), initialized, initialized ? volume!.InspectLayout().FileSystem : null);
     }
 
     private void EnsurePrivateDirectory(string path)

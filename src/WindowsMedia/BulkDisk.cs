@@ -6,7 +6,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace FileExport.WindowsMedia;
 
-internal sealed class BulkDisk : IDisposable
+internal sealed class BulkDisk : IDisposable, IBlockDisk
 {
     internal const int SectorSize = 512;
     private readonly SafeFileHandle device;
@@ -17,6 +17,9 @@ internal sealed class BulkDisk : IDisposable
     private bool disposed;
 
     internal uint Sectors { get; }
+    uint IBlockDisk.Sectors => Sectors;
+    void IBlockDisk.Transfer(uint first, byte[] data, bool read) => Transfer(first, data, read);
+    void IBlockDisk.Flush() => Flush();
     internal string Serial { get; }
     internal string Model { get; }
 
@@ -72,7 +75,7 @@ internal sealed class BulkDisk : IDisposable
             Command([0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0], capacity, true);
             uint last = BinaryPrimitives.ReadUInt32BigEndian(capacity);
             // 限制首版可选介质和寻址范围，拒绝非 512 字节逻辑扇区及容量不明确的盘。
-            if (last < 1_048_575 || last >= 67_108_864 ||
+            if (last < 1_048_575 || last >= 0x80000000u ||
                 BinaryPrimitives.ReadUInt32BigEndian(capacity.AsSpan(4)) != SectorSize)
                 throw new InvalidDataException("专用盘容量或扇区大小超出当前支持范围。");
             Sectors = last + 1;

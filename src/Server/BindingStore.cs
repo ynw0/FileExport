@@ -61,6 +61,28 @@ internal sealed class BindingStore(NpgsqlDataSource database)
         }
     }
 
+    internal async Task<IResult> CancelPreparationAsync(Guid stationId, string fingerprint, Guid admin, CancellationToken ct)
+    {
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using var station = Command(connection, tx, """
+            SELECT id FROM station WHERE id=$1 AND certificate_sha256=$2 AND enabled FOR UPDATE
+            """, stationId, fingerprint);
+        if (await station.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+        await using var actor = Command(connection, tx, """
+            SELECT 1 FROM app_user u JOIN user_role r ON r.user_id=u.id
+            WHERE u.id=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
+            """, admin);
+        if (await actor.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+        await using var cancel = Command(connection, tx, """
+            UPDATE media_preparation SET state='Canceled', completed_at=clock_timestamp(), finished_by=$2
+            WHERE station_id=$1 AND state='Pending'
+            """, stationId, admin);
+        await cancel.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+        return Results.NoContent();
+    }
+
     internal async Task<IResult> ExecuteAsync(Guid stationId, string fingerprint, Guid? admin,
         BindRequest? request, Guid? releaseId, CancellationToken ct)
     {
@@ -84,7 +106,7 @@ internal sealed class BindingStore(NpgsqlDataSource database)
         if (await authorize.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
         if (request is not null && current?.BindingId == request.BindingId)
         {
-            bool same = current.AssetTag == request.AssetTag &&
+            bool same = current.FileSystem == request.FileSystem && current.AssetTag == request.AssetTag &&
                 current.Binding.HardwareSerial == request.HardwareSerial &&
                 string.Equals(current.Binding.DeviceInstanceId, request.DeviceInstanceId, StringComparison.OrdinalIgnoreCase);
             return same ? Results.Ok(current) : Results.Conflict("绑定编号已用于其他介质。");
@@ -151,8 +173,8 @@ internal sealed class BindingStore(NpgsqlDataSource database)
             await insert.ExecuteNonQueryAsync(ct);
             await AuditAsync(connection, transaction, request.BindingId, admin.Value, "Bind", ct);
             await using var complete = Command(connection, transaction, """
-                UPDATE media_preparation SET state='Complete', completed_at=clock_timestamp(), capacity_bytes=$2 WHERE id=$1
-                """, request.BindingId, request.CapacityBytes);
+                UPDATE media_preparation SET state='Complete', completed_at=clock_timestamp(), capacity_bytes=$2, finished_by=$3 WHERE id=$1
+                """, request.BindingId, request.CapacityBytes, admin.Value);
             await complete.ExecuteNonQueryAsync(ct);
             var bound = await ReadCurrentAsync(connection, transaction, stationId, ct);
             await transaction.CommitAsync(ct);
@@ -186,14 +208,14 @@ internal sealed class BindingStore(NpgsqlDataSource database)
         NpgsqlTransaction transaction, Guid stationId, CancellationToken ct)
     {
         await using var command = Command(connection, transaction, """
-            SELECT id,asset_tag,device_instance,hardware_serial,state,checkout_id FROM media_binding
+            SELECT id,asset_tag,device_instance,hardware_serial,state,checkout_id,file_system FROM media_binding
             WHERE station_id=$1 AND released_at IS NULL
             """, stationId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
         var binding = new ActiveBinding(stationId, reader.GetString(2), reader.GetString(3),
             Enum.Parse<MediaState>(reader.GetString(4)), reader.IsDBNull(5) ? null : reader.GetGuid(5));
-        return new BindingView(reader.GetGuid(0), reader.GetString(1), binding);
+        return new BindingView(reader.GetGuid(0), reader.GetString(1), binding, reader.GetString(6));
     }
 
     private static async Task AuditAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

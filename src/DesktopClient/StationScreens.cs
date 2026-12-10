@@ -66,9 +66,17 @@ internal sealed partial class MainWindow
             status.Text = await Gateway.StationAsync(new { action = "Release", token = api.Token, bindingId = binding });
             await Refresh();
         }
+        async Task CancelPreparation()
+        {
+            if (MessageBox.Show(this, "取消未完成的介质配置？原绑定不变，已经格式化的数据不能恢复，目标盘仍受本机介质策略限制。",
+                "取消介质配置", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            status.Text = await Gateway.StationAsync(new { action = "CancelPreparation", token = api.Token });
+            await Refresh();
+        }
         bindButton = Button("绑定介质", Bind);
         return (Scroll(Form(Label("介质管理"), current,
-            Row(bindButton, Button("解除绑定", Release), Button("刷新绑定", Refresh)))), Refresh);
+            Row(bindButton, Button("解除绑定", Release), Button("刷新绑定", Refresh)),
+            Button("取消未完成的介质配置", CancelPreparation))), Refresh);
     }
 
     private BindingSelection? SelectBindingCandidate()
@@ -108,7 +116,7 @@ internal sealed partial class MainWindow
                 table.SelectedItem = rows.FirstOrDefault(row => row.Device.DeviceInstanceId == previous);
                 message.Text = candidates.Message ?? "";
             }
-            catch (Exception error) { message.Text = error.Message; }
+            catch (Exception error) { table.ItemsSource = null; message.Text = error.Message; }
             finally { refresh.IsEnabled = true; loading = false; }
         }
 

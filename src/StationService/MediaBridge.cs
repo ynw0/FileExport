@@ -7,7 +7,7 @@ internal sealed record BridgeOperation(string Action, Guid? Job = null, string? 
     string? HardwareSerial = null, string? Attachment = null, IReadOnlyList<StagedFile>? Files = null);
 internal sealed record StagedFile(Guid Id, string Name, string Path, long Length, string Sha256);
 internal sealed record BridgeReply(bool Ok, string? Attachment, MediaObservation? Observation, bool InitializedEmpty,
-    Guid[]? VerifiedFiles);
+    Guid[]? VerifiedFiles, string? FileSystem = null);
 
 internal sealed class MediaBridge(string stationData) : IDisposable
 {
@@ -46,7 +46,7 @@ internal sealed class MediaBridge(string stationData) : IDisposable
                 throw new InvalidDataException("缺少已绑定盘的设备实例。");
             var observation = media.Observe(operation.DeviceInstanceId, operation.Job);
             return Task.FromResult(new BridgeReply(true, observation.Attachment, observation.Media,
-                observation.InitializedEmpty, null));
+                observation.InitializedEmpty, null, observation.FileSystem));
         }
 
         if (operation.Job is not Guid job || operation.DeviceInstanceId is not { Length: > 0 } instance ||
