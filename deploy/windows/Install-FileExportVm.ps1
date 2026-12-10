@@ -179,8 +179,9 @@ $ca = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileExport VM Local CA
 $caFile = Join-Path $root 'vm-ca.cer'
 Export-Certificate -Cert $ca -FilePath $caFile | Out-Null
 Import-Certificate -FilePath $caFile -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
-$serverCertificate = New-SelfSignedCertificate -Type SSLServerAuthentication -DnsName 'localhost' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(1)
-$stationCertificate = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileExport VM Station' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider 'Microsoft Enhanced RSA and AES Cryptographic Provider' -KeySpec Signature -KeyUsage DigitalSignature -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.2' -NotAfter (Get-Date).AddYears(1)
+$provider = 'Microsoft Software Key Storage Provider'
+$serverCertificate = New-SelfSignedCertificate -Type SSLServerAuthentication -DnsName 'localhost' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider $provider -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(1)
+$stationCertificate = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileExport VM Station' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider $provider -KeyAlgorithm RSA -KeyLength 2048 -KeyUsage DigitalSignature -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.2' -NotAfter (Get-Date).AddYears(1)
 $stationCer = Join-Path $root 'station.cer'
 Export-Certificate -Cert $stationCertificate -FilePath $stationCer | Out-Null
 
@@ -230,6 +231,7 @@ foreach ($account in @($apiAccount,$scanAccount,$stationAccount)) {
 Set-Acl -LiteralPath $root -AclObject $rootAcl
 New-Item -ItemType Directory -Path $library | Out-Null
 Set-PrivatePath -Path $library -Accounts @($apiAccount,$scanAccount) -Rights 'Modify'
+Set-SetupPhase 'windows-keys.FileExportApi'
 Grant-FileExportCertificateKeyRead $serverCertificate $apiAccount
 
 Write-Json $apiConfig @{
@@ -254,6 +256,7 @@ Write-Json $scanConfig @{
     ScanTools=$tools
 } @($scanAccount)
 
+Set-SetupPhase 'windows-keys.FileExportStation'
 Grant-FileExportCertificateKeyRead $stationCertificate $stationAccount
 
 Write-Json (Join-Path $AppDir 'station\appsettings.json') @{

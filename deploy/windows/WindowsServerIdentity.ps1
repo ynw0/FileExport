@@ -3,19 +3,25 @@ function Grant-FileExportCertificateKeyRead {
     param([Security.Cryptography.X509Certificates.X509Certificate2] $Certificate,[string] $ServiceAccount)
     $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
     try {
-        if ($rsa -is [Security.Cryptography.RSACng] -and $rsa.Key.IsMachineKey) {
-            $path = Join-Path (Join-Path $env:ProgramData 'Microsoft\Crypto\Keys') $rsa.Key.UniqueName
+        if ($rsa -isnot [Security.Cryptography.RSACng] -or !$rsa.Key.IsMachineKey) {
+            throw '证书没有可供 Windows 服务使用的本机 CNG RSA 私钥。'
         }
-        elseif ($rsa -is [Security.Cryptography.RSACryptoServiceProvider] -and $rsa.CspKeyContainerInfo.MachineKeyStore) {
-            $path = Join-Path (Join-Path $env:ProgramData 'Microsoft\Crypto\RSA\MachineKeys') $rsa.CspKeyContainerInfo.UniqueKeyContainerName
-        }
-        else { throw '证书没有可供 Windows 服务使用的本机 RSA 私钥。' }
 
-        $access = Get-Acl -LiteralPath $path
-        $principal = [Security.Principal.NTAccount]::new($ServiceAccount)
-        $rule = [Security.AccessControl.FileSystemAccessRule]::new($principal,'Read','Allow')
-        $access.AddAccessRule($rule)
-        Set-Acl -LiteralPath $path -AclObject $access
+        # CNG 提供程序管理持久密钥。直接更新 Windows 密钥描述符的 DACL，不依赖密钥文件位置。
+        $optionType = [Security.Cryptography.CngPropertyOptions]
+        $daclInformation = 4
+        $readOptions = [Enum]::ToObject($optionType,$daclInformation)
+        $persist = [int][Security.Cryptography.CngPropertyOptions]::Persist
+        $writeOptions = [Enum]::ToObject($optionType,($persist -bor $daclInformation))
+        $propertyName = 'Security Descr'
+        $original = $rsa.Key.GetProperty($propertyName,$readOptions).GetValue()
+        $descriptor = [Security.AccessControl.CommonSecurityDescriptor]::new($false,$false,$original,0)
+        $identity = [Security.Principal.NTAccount]::new($ServiceAccount).Translate([Security.Principal.SecurityIdentifier])
+        $genericRead = [int]::MinValue
+        $descriptor.DiscretionaryAcl.AddAccess('Allow',$identity,$genericRead,'None','None')
+        $updated = [byte[]]::new($descriptor.BinaryLength)
+        $descriptor.GetBinaryForm($updated,0)
+        $rsa.Key.SetProperty([Security.Cryptography.CngProperty]::new($propertyName,$updated,$writeOptions))
     }
     finally { if ($rsa) { $rsa.Dispose() } }
 }
