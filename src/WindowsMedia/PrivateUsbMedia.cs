@@ -56,17 +56,33 @@ public sealed class PrivateUsbMedia : IDisposable
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {
-            // 打开失败、已有文件或布局不合要求的设备不能绑定。
+            // 打开失败或物理设备身份不合要求的设备不能绑定。
             return null;
         }
     }
 
-    private static BindingCandidate? CreateCandidate(PrivateInterface device, BulkDisk disk)
+    private static BindingCandidate CreateCandidate(PrivateInterface device, BulkDisk disk)
     {
-        if (!new ExportVolume(disk).IsEmpty()) return null;
         var hardware = device.InstanceId.Split('\\')[1].ToUpperInvariant();
         var asset = $"USB-{hardware[4..8]}-{hardware[13..17]}-{disk.Serial}";
         return new(device.InstanceId, disk.Serial, asset, disk.Model, (long)disk.Sectors * BulkDisk.SectorSize);
+    }
+
+    public BindingCandidate InitializeSelectedMedia(string instanceId, string serial, long capacityBytes,
+        string format, CancellationToken ct)
+    {
+        // 只接受现有私有接口，并重新核对实际物理设备；不使用盘符、任意路径或磁盘编号。
+        var device = DeviceDiscovery.FindPrivate(instanceId, serviceSid)
+            ?? throw new IOException("目标 U 盘已拔出或设备保护未生效。");
+        CloseAttachment();
+        using var disk = new BulkDisk(device);
+        var candidate = CreateCandidate(device, disk);
+        if (!string.Equals(candidate.HardwareSerial, serial, StringComparison.Ordinal) ||
+            candidate.CapacityBytes != capacityBytes || !disk.CheckHandle() ||
+            DeviceDiscovery.FindPrivate(instanceId, serviceSid) != device)
+            throw new IOException("目标设备身份或容量已变化，停止格式化。");
+        ExportVolume.Initialize(disk, format, ct);
+        return candidate;
     }
 
     public PrivateObservation Observe(string instanceId, Guid? checkout)
@@ -195,7 +211,7 @@ public sealed class PrivateUsbMedia : IDisposable
             throw new InvalidOperationException("未取得此绑定盘在本借出周期内重新插入的物理证据。");
         if (previous.Cleaned) return;
         if (previous.Layout is null)
-            throw new InvalidOperationException("旧版借出记录缺少分区信息，请由管理员核对介质。 ");
+            throw new InvalidOperationException("旧版借出记录缺少分区信息，请由管理员核对介质。");
         new ExportVolume(current.Disk).Clean(previous.Layout, ct);
         SaveLedger(previous with { Cleaned = true });
     }

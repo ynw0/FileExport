@@ -61,6 +61,12 @@ internal static class MediaAdministration
             """, actor.Id);
         if (await authorized.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
 
+        await using var preparing = connection.Command(tx, """
+            SELECT 1 FROM media_preparation WHERE station_id=$1 AND state='Pending'
+            """, stationId);
+        if (await preparing.ExecuteScalarAsync(ct) is not null)
+            return Results.Conflict("介质配置尚未完成，请先核对。");
+
         await using var previous = connection.Command(tx, """
             SELECT binding_id=$2 AND operator_id=$3 AND action=$4 AND reason=$5
             FROM binding_audit a JOIN media_binding b ON a.binding_id=b.id

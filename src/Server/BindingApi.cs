@@ -14,6 +14,7 @@ internal static class BindingApi
         routes.MapDelete("/{bindingId:guid}", (Guid stationId, Guid bindingId, HttpContext http, BindingStore store, Sessions sessions) =>
             HandleAsync(stationId, http, store, sessions, null, bindingId));
         routes.MapPost("/available", FilterAvailableAsync);
+        routes.MapPost("/prepare", PrepareAsync);
     }
 
     private static async Task<IResult> HandleAsync(Guid stationId, HttpContext http, BindingStore store,
@@ -35,6 +36,19 @@ internal static class BindingApi
         http.Response.Headers.CacheControl = "no-store";
         return await store.ExecuteAsync(stationId, certificate.GetCertHashString(HashAlgorithmName.SHA256),
             admin?.Id, request, releaseId, http.RequestAborted);
+    }
+
+    private static async Task<IResult> PrepareAsync(Guid stationId, MediaPreparation input, HttpContext http,
+        Sessions sessions, BindingStore store)
+    {
+        var certificate = await http.Connection.GetClientCertificateAsync(http.RequestAborted);
+        if (!http.Request.IsHttps || certificate is null) return Results.StatusCode(403);
+        var actor = await sessions.FindAsync(http);
+        if (actor is null) return Results.Unauthorized();
+        if (!actor.Has("Admin")) return Results.StatusCode(403);
+        if (!input.IsValid) return Results.BadRequest();
+        return await store.PrepareAsync(stationId, certificate.GetCertHashString(HashAlgorithmName.SHA256),
+            actor.Id, input, http.RequestAborted);
     }
 
     private static async Task<IResult> FilterAvailableAsync(Guid stationId, string[] serials, HttpContext http,

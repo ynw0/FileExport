@@ -28,6 +28,12 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         await using var tx = await connection.BeginTransactionAsync(ct);
         if (!await LockStationAsync(connection, tx, station, ct)) return Results.StatusCode(403);
 
+        await using var preparing = connection.Command(tx, """
+            SELECT 1 FROM media_preparation WHERE station_id=$1 AND state='Pending'
+            """, station.Id);
+        if (await preparing.ExecuteScalarAsync(ct) is not null)
+            return Results.Conflict("输出机正在配置介质，暂不能领取。");
+
         await using var current = connection.Command(tx, """
             SELECT device_instance,hardware_serial,state,checkout_id FROM media_binding
             WHERE id=$1 AND station_id=$2 AND released_at IS NULL FOR UPDATE

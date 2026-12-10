@@ -5,6 +5,62 @@ namespace FileExport.Server;
 
 internal sealed class BindingStore(NpgsqlDataSource database)
 {
+    internal async Task<IResult> PrepareAsync(Guid stationId, string fingerprint, Guid admin, MediaPreparation input, CancellationToken ct)
+    {
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using var station = Command(connection, tx, """
+            SELECT id FROM station WHERE id=$1 AND certificate_sha256=$2 AND enabled FOR UPDATE
+            """, stationId, fingerprint);
+        if (await station.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+        await using var actor = Command(connection, tx, """
+            SELECT 1 FROM app_user u JOIN user_role r ON r.user_id=u.id
+            WHERE u.id=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
+            """, admin);
+        if (await actor.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+        var current = await ReadCurrentAsync(connection, tx, stationId, ct);
+        if (current?.BindingId != input.PreviousBindingId ||
+            current is { Binding.State: not MediaState.Available } || current?.Binding.CheckoutId is not null)
+            return Results.Conflict("当前介质尚不可更换。");
+
+        // 所有新绑定必须先占用配置资格；同一序列号的并发配置由唯一索引裁决。
+        await using var existing = Command(connection, tx, """
+            SELECT id, operator_id=$2 AND device_instance=$3 AND hardware_serial=$4 AND
+                file_system=$5 AND capacity_bytes=$6 AND asset_tag=$7
+            FROM media_preparation WHERE station_id=$1 AND state='Pending'
+            """, stationId, admin, input.DeviceInstanceId, input.HardwareSerial, input.FileSystem,
+            input.CapacityBytes, input.AssetTag);
+        await using (var rows = await existing.ExecuteReaderAsync(ct))
+        {
+            if (await rows.ReadAsync(ct))
+                return rows.GetBoolean(1) ? Results.Ok(new { id = rows.GetGuid(0) }) :
+                    Results.Conflict("本机存在尚未完成的介质配置，请先核对。");
+        }
+        await using var taken = Command(connection, tx, """
+            SELECT 1 FROM media_binding WHERE (upper(hardware_serial)=upper($1) OR asset_tag=$2)
+                AND (released_at IS NULL OR state IN ('Lost','NeedsReview'))
+            """, input.HardwareSerial, input.AssetTag);
+        if (await taken.ExecuteScalarAsync(ct) is not null)
+            return Results.Conflict("该介质已绑定、挂失或隔离。");
+        var id = Guid.NewGuid();
+        await using var insert = Command(connection, tx, """
+            INSERT INTO media_preparation(id,station_id,previous_binding_id,operator_id,device_instance,
+                hardware_serial,asset_tag,file_system,capacity_bytes,state)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'Pending')
+            """, id, stationId, input.PreviousBindingId is Guid previous ? (object)previous : DBNull.Value,
+            admin, input.DeviceInstanceId, input.HardwareSerial, input.AssetTag, input.FileSystem, input.CapacityBytes);
+        try
+        {
+            await insert.ExecuteNonQueryAsync(ct);
+            await tx.CommitAsync(ct);
+            return Results.Ok(new { id });
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            return Results.Conflict("介质正在另一台输出机配置。");
+        }
+    }
+
     internal async Task<IResult> ExecuteAsync(Guid stationId, string fingerprint, Guid? admin,
         BindRequest? request, Guid? releaseId, CancellationToken ct)
     {
@@ -32,6 +88,28 @@ internal sealed class BindingStore(NpgsqlDataSource database)
                 current.Binding.HardwareSerial == request.HardwareSerial &&
                 string.Equals(current.Binding.DeviceInstanceId, request.DeviceInstanceId, StringComparison.OrdinalIgnoreCase);
             return same ? Results.Ok(current) : Results.Conflict("绑定编号已用于其他介质。");
+        }
+
+        if (request is not null)
+        {
+            await using var prepared = Command(connection, transaction, """
+                SELECT 1 FROM media_preparation
+                WHERE id=$1 AND station_id=$2 AND operator_id=$3 AND hardware_serial=$4 AND
+                    device_instance=$5 AND asset_tag=$6 AND file_system=$7 AND state='Pending'
+                    AND previous_binding_id IS NOT DISTINCT FROM $8::uuid
+                FOR UPDATE
+                """, request.BindingId, stationId, admin.Value, request.HardwareSerial, request.DeviceInstanceId,
+                request.AssetTag, request.FileSystem, request.PreviousBindingId is Guid previous ? (object)previous : DBNull.Value);
+            if (await prepared.ExecuteScalarAsync(ct) is null)
+                return Results.Conflict("缺少有效的介质配置资格。");
+        }
+        else
+        {
+            await using var pending = Command(connection, transaction, """
+                SELECT 1 FROM media_preparation WHERE station_id=$1 AND state='Pending'
+                """, stationId);
+            if (await pending.ExecuteScalarAsync(ct) is not null)
+                return Results.Conflict("介质配置尚未完成，暂不能解除绑定。");
         }
 
         if (releaseId.HasValue && current is null)
@@ -66,11 +144,15 @@ internal sealed class BindingStore(NpgsqlDataSource database)
             }
 
             await using var insert = Command(connection, transaction, """
-                INSERT INTO media_binding(id,station_id,asset_tag,device_instance,hardware_serial,state)
-                VALUES ($1,$2,$3,$4,$5,'Available')
-                """, request.BindingId, stationId, request.AssetTag, request.DeviceInstanceId, request.HardwareSerial);
+                INSERT INTO media_binding(id,station_id,asset_tag,device_instance,hardware_serial,state,file_system)
+                VALUES ($1,$2,$3,$4,$5,'Available',$6)
+                """, request.BindingId, stationId, request.AssetTag, request.DeviceInstanceId, request.HardwareSerial, request.FileSystem);
             await insert.ExecuteNonQueryAsync(ct);
             await AuditAsync(connection, transaction, request.BindingId, admin.Value, "Bind", ct);
+            await using var complete = Command(connection, transaction, """
+                UPDATE media_preparation SET state='Complete', completed_at=clock_timestamp() WHERE id=$1
+                """, request.BindingId);
+            await complete.ExecuteNonQueryAsync(ct);
             var bound = await ReadCurrentAsync(connection, transaction, stationId, ct);
             await transaction.CommitAsync(ct);
             return Results.Ok(bound);
@@ -91,10 +173,11 @@ internal sealed class BindingStore(NpgsqlDataSource database)
         await using var available = Command(connection, null, """
             SELECT ARRAY(SELECT DISTINCT serial FROM unnest($1::text[]) AS disks(serial)
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM media_binding WHERE hardware_serial=serial
+                    SELECT 1 FROM media_binding WHERE upper(hardware_serial)=upper(serial)
                         AND (released_at IS NULL OR state IN ('Lost','NeedsReview'))
-                ))
-            """, (object)serials);
+                ) AND NOT EXISTS (SELECT 1 FROM media_preparation WHERE upper(hardware_serial)=upper(serial)
+                    AND station_id<>$2 AND state='Pending'))
+            """, (object)serials, stationId);
         return Results.Ok(await available.ExecuteScalarAsync(ct));
     }
 

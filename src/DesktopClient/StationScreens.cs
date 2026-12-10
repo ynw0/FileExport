@@ -53,7 +53,8 @@ internal sealed partial class MainWindow
             if (selection is null) return;
             status.Text = await Gateway.StationAsync(new {
                 action = "Bind", token = api.Token, bindingId = binding,
-                selection.DeviceInstanceId, selection.HardwareSerial
+                selection.Device.DeviceInstanceId, selection.Device.HardwareSerial,
+                selection.Device.CapacityBytes, fileSystem = selection.FileSystem, confirmFormat = true
             });
             await Refresh();
         }
@@ -70,51 +71,67 @@ internal sealed partial class MainWindow
             Row(bindButton, Button("解除绑定", Release), Button("刷新绑定", Refresh)))), Refresh);
     }
 
-    private BindingCandidate? SelectBindingCandidate()
+    private BindingSelection? SelectBindingCandidate()
     {
         var table = Table(("设备型号", "Device.Model"), ("序列号", "Device.HardwareSerial"), ("容量", "Capacity"));
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
         var refresh = new Button { Content = "刷新列表", Margin = new Thickness(0, 0, 12, 0), Padding = new Thickness(10, 5, 10, 5) };
-        var confirm = new Button { Content = "确定绑定", Margin = new Thickness(0, 0, 12, 0),
+        var fileSystem = new ComboBox { ItemsSource = new[] { "NTFS", "exFAT", "FAT32" }, SelectedIndex = 0, Width = 180, HorizontalAlignment = HorizontalAlignment.Left };
+        var confirm = new Button { Content = "确认格式化并绑定", Margin = new Thickness(0, 0, 12, 0),
             Padding = new Thickness(10, 5, 10, 5), IsEnabled = false, IsDefault = true };
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(10, 5, 10, 5) };
         var dialog = new Window
         {
             Owner = this, Title = "绑定介质", Width = 640, SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = Form(table, message, Row(refresh, confirm, cancel))
+            Content = Form(table, message, Label("格式化后的文件系统"), fileSystem,
+                Label("格式化将删除所选 U 盘上的全部现有数据。"), Row(refresh, confirm, cancel))
         };
-        BindingCandidate? selected = null;
+        BindingSelection? selected = null;
+        bool loading = false;
+        var poll = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
 
         async Task Load()
         {
+            if (loading) return;
+            loading = true;
             refresh.IsEnabled = false;
-            table.ItemsSource = null;
-            message.Text = "正在读取可绑定介质…";
+            var previous = (table.SelectedItem as BindingCandidateRow)?.Device.DeviceInstanceId;
             try
             {
                 var response = await Gateway.StationAsync(new { action = "BindingCandidates", token = api.Token });
                 if (!response.TrimStart().StartsWith('{')) throw new InvalidOperationException(response);
                 var candidates = JsonSerializer.Deserialize<BindingCandidatesReply>(response, Gateway.Json)
                     ?? throw new InvalidOperationException("输出服务未返回 U 盘列表。");
-                table.ItemsSource = candidates.Devices.Select(device => new BindingCandidateRow(device)).ToArray();
+                var rows = candidates.Devices.Select(device => new BindingCandidateRow(device)).ToArray();
+                table.ItemsSource = rows;
+                table.SelectedItem = rows.FirstOrDefault(row => row.Device.DeviceInstanceId == previous);
                 message.Text = candidates.Message ?? "";
             }
             catch (Exception error) { message.Text = error.Message; }
-            finally { refresh.IsEnabled = true; }
+            finally { refresh.IsEnabled = true; loading = false; }
         }
 
         table.SelectionChanged += (_, _) => confirm.IsEnabled = table.SelectedItem is BindingCandidateRow;
         confirm.Click += (_, _) =>
         {
             if (table.SelectedItem is not BindingCandidateRow item) return;
-            selected = item.Device;
+            if (fileSystem.SelectedItem is not string format) return;
+            var device = item.Device;
+            if (MessageBox.Show(dialog,
+                    $"将格式化 {device.Model}（序列号：{device.HardwareSerial}，{item.Capacity}）为 {format}。盘内全部数据将被删除，是否继续？",
+                    "确认格式化", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            selected = new BindingSelection(device, format);
             dialog.DialogResult = true;
         };
         refresh.Click += async (_, _) => await Load();
-        dialog.Loaded += async (_, _) => await Load();
+        poll.Tick += async (_, _) => await Load();
+        dialog.Loaded += async (_, _) => { await Load(); if (dialog.IsLoaded) poll.Start(); };
+        dialog.Closed += (_, _) => poll.Stop();
         return dialog.ShowDialog() == true ? selected : null;
     }
+
+    private sealed record BindingSelection(BindingCandidate Device, string FileSystem);
 
     private sealed record BindingCandidateRow(BindingCandidate Device)
     {

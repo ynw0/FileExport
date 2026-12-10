@@ -252,7 +252,7 @@ internal sealed class StationCoordinator
         var available = await response.Content.ReadFromJsonAsync<string[]>(ct)
             ?? throw new IOException("服务端未返回可绑定盘。");
         var devices = candidates.Where(candidate => available.Contains(candidate.HardwareSerial, StringComparer.Ordinal)).ToArray();
-        return new(devices, devices.Length == 0 ? "请插入已配置的空白专用 U 盘，然后刷新。" : null);
+        return new(devices, devices.Length == 0 ? "请插入要绑定的专用 U 盘。" : null);
     }
 
     private async Task<string> ChangeBindingAsync(StationCommand input, CancellationToken ct)
@@ -269,10 +269,26 @@ internal sealed class StationCoordinator
             if (input.DeviceInstanceId is not { Length: > 0 } instance ||
                 input.HardwareSerial is not { Length: > 0 } serial)
                 return "请选择可绑定的 U 盘。";
+            if (!input.ConfirmFormat || input.FileSystem is not ("NTFS" or "exFAT" or "FAT32") || input.CapacityBytes is not > 0)
+                return "请确认文件系统，并明确确认格式化所选 U 盘。";
             var disk = bridge.InspectSelectedMedia(instance, serial);
-            if (disk is null) return "所选 U 盘已拔出或状态已变化，请刷新列表。";
-            request.Content = JsonContent.Create(new { bindingId = Guid.NewGuid(), previousBindingId = current?.BindingId,
-                disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, verifiedInitializedEmptyDisk = true });
+            if (disk is null || disk.CapacityBytes != input.CapacityBytes)
+                return "所选 U 盘已拔出或状态已变化，请刷新列表。";
+            // 先取得目标介质的排他配置资格；列表查询不能替代破坏性操作授权。
+            using var reserve = new HttpRequestMessage(HttpMethod.Post, $"{StationPath}/bindings/prepare");
+            reserve.Headers.Authorization = new AuthenticationHeaderValue("Bearer", input.Token);
+            reserve.Content = JsonContent.Create(new { previousBindingId = current?.BindingId,
+                disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem });
+            using var reserved = await api.SendAsync(reserve, ct);
+            if (!reserved.IsSuccessStatusCode) return BindingError(reserved.StatusCode);
+            var reservation = await reserved.Content.ReadFromJsonAsync<BindingPreparation>(ct)
+                ?? throw new IOException("服务端未返回介质配置资格。");
+            if (reservation.Id == Guid.Empty)
+                throw new IOException("服务端介质配置编号无效。");
+            // 失败时保留配置资格与旧绑定，不会让其他站点抢占该盘。相同确认可以重试。
+            bridge.InitializeSelectedMedia(instance, serial, disk.CapacityBytes, input.FileSystem!, ct);
+            request.Content = JsonContent.Create(new { bindingId = reservation.Id, previousBindingId = current?.BindingId,
+                disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, input.FileSystem, verifiedInitializedEmptyDisk = true });
         }
         using var response = await api.SendAsync(request, ct);
         return response.IsSuccessStatusCode ? "绑定设置已保存。" : BindingError(response.StatusCode);
@@ -336,4 +352,5 @@ internal sealed class StationCoordinator
         Guid[]? VerifiedFiles = null, bool WriteComplete = false);
     private sealed record BindingView(Guid BindingId, string AssetTag, ActiveBinding Binding);
     private sealed record DeliveryFile(Guid Id, string Name, long Length, string Sha256);
+    private sealed record BindingPreparation(Guid Id);
 }

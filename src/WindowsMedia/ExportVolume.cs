@@ -30,11 +30,42 @@ internal sealed class ExportVolume
         start = BinaryPrimitives.ReadUInt32LittleEndian(entry[8..]);
         length = BinaryPrimitives.ReadUInt32LittleEndian(entry[12..]);
         partitionType = entry[4];
-        // 只接受一个边界明确的 FAT32 MBR 分区。GPT、扩展、多分区或活动分区进入核对。
+        // 只接受一个边界明确的数据分区。GPT、扩展、多分区或活动分区进入核对。
         if (mbr[510] != 0x55 || mbr[511] != 0xaa || entry[0] != 0 || partitionType is not (0x07 or 0x0b or 0x0c) ||
             mbr.AsSpan(462, 48).ContainsAnyExcept((byte)0) || start < 2048 || length < 1_048_576 ||
             (ulong)start + length > disk.Sectors)
             throw new InvalidDataException("专用盘必须含一个边界明确的受支持 MBR 数据分区。");
+    }
+
+    // 调用方必须已取得服务端排他配置资格，并持有核验过的目标设备独占句柄。
+    // 不读取原文件系统；所有新绑定采用标准单 MBR 数据分区。
+    internal static VolumeLayout Initialize(BulkDisk disk, string format, CancellationToken ct)
+    {
+        if (format is not ("NTFS" or "exFAT" or "FAT32"))
+            throw new ArgumentException("不支持的文件系统。", nameof(format));
+        const uint first = 2048;
+        if (disk.Sectors < first + 1_048_576)
+            throw new InvalidDataException("专用盘容量不足，无法建立数据分区。");
+        uint count = disk.Sectors - first;
+        byte type = format == "FAT32" ? (byte)0x0c : (byte)0x07;
+        // 逻辑初始化同时移除旧 GPT 主表和备份表。不是物理介质净化。
+        ct.ThrowIfCancellationRequested();
+        disk.Transfer(1, new byte[33 * BulkDisk.SectorSize], false);
+        disk.Transfer(disk.Sectors - 33, new byte[33 * BulkDisk.SectorSize], false);
+        var mbr = new byte[BulkDisk.SectorSize];
+        var entry = mbr.AsSpan(446, 16);
+        entry[1] = 0xfe; entry[2] = 0xff; entry[3] = 0xff;
+        entry[4] = type;
+        entry[5] = 0xfe; entry[6] = 0xff; entry[7] = 0xff;
+        BinaryPrimitives.WriteUInt32LittleEndian(entry[8..], first);
+        BinaryPrimitives.WriteUInt32LittleEndian(entry[12..], count);
+        RandomNumberGenerator.Fill(mbr.AsSpan(440, 4));
+        mbr[510] = 0x55; mbr[511] = 0xaa;
+        disk.Transfer(0, mbr, false);
+        disk.Flush();
+        var layout = new VolumeLayout(first, count, type, format);
+        new ExportVolume(disk).Clean(layout, ct);
+        return layout;
     }
 
     internal VolumeLayout InspectLayout()
