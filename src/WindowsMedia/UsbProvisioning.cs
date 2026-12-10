@@ -16,7 +16,6 @@ public static class UsbProvisioning
     private const uint PresentAllClasses = 6, ClassDriver = 1, InheritClassDrivers = 2;
     private const uint QuietInstall = 0x00800000, SingleInf = 0x00010000, InstallDisabled = 0x00040000;
     private const uint AllowExcluded = 0x800, DeviceStarted = 8, DisabledProblem = 22, DisablePersist = 0x8;
-    private const uint NoConfigManager = 0x00020000;
     private const uint CompatibleIds = 2, Capabilities = 0x0f, Service = 4, Description = 0, FriendlyName = 12;
     private const uint SecuritySddl = 0x18, Characteristics = 0x1b, SecureOpen = 0x100;
     private const int NoMoreItems = 259;
@@ -261,7 +260,7 @@ public static class UsbProvisioning
                 Require(SetupDiGetDeviceInstallParamsW(set, ref data, ref parameters));
                 // Do not let the default installer start the device before the
                 // private interface and its access policy have been verified.
-                parameters.Flags |= QuietInstall | InstallDisabled | NoConfigManager;
+                parameters.Flags |= QuietInstall | InstallDisabled;
                 Require(SetupDiSetDeviceInstallParamsW(set, ref data, ref parameters));
                 Require(SetupDiSetSelectedDriverW(set, ref data, ref driver));
                 Require(DiInstallDevice(0, set, ref data, ref driver, 0, out var restart));
