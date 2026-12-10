@@ -10,7 +10,7 @@ internal sealed partial class MainWindow : Window
 {
     private readonly Gateway api;
     private readonly bool station;
-    private readonly DockPanel root = new() { Margin = new Thickness(22) };
+    private readonly DockPanel root = new() { Margin = new Thickness(18) };
     private readonly DockPanel header = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, 16) };
     private readonly ProgressBar activity = new() { Height = 3, IsIndeterminate = true, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 8) };
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
@@ -213,9 +213,9 @@ internal sealed partial class MainWindow : Window
         return panel;
     }
 
-    private static StackPanel Row(params UIElement[] children)
+    private static WrapPanel Row(params UIElement[] children)
     {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        var panel = new WrapPanel { Orientation = Orientation.Horizontal };
         foreach (var child in children) panel.Children.Add(child);
         return panel;
     }

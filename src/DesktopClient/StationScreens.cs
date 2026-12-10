@@ -12,10 +12,14 @@ internal sealed partial class MainWindow
         var table = Table(("接收方", "Recipient"), ("用途", "Purpose"), ("申请时间", "CreatedAt"));
         var readiness = Hint("正在检查本机专用 U 盘…");
         var empty = Hint("");
+        Button? exportButton = null;
+        void UpdateExport() { if (exportButton is not null) exportButton.IsEnabled = table.SelectedItem is ExportRow && readiness.Text == "绑定盘已就绪。"; }
         async Task CheckMedia()
         {
             readiness.Text = "正在检查专用 U 盘…";
+            UpdateExport();
             readiness.Text = await Gateway.StationAsync(new { action = "Status" });
+            UpdateExport();
         }
         async Task Refresh()
         {
@@ -26,9 +30,7 @@ internal sealed partial class MainWindow
             empty.Text = rows.Length == 0 ? "暂无已批准、可领取的申请。" : $"共 {rows.Length} 项可领取申请。";
             await CheckMedia();
         }
-        return (Scroll(Form(PageHeading("文件领取", "选择已批准的申请，将文件写入本机绑定的外发专用 U 盘。"),
-            Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", CheckMedia)),
-            Label("可领取申请"), table, empty, Button("导出所选申请", async () =>
+        exportButton = Button("导出所选申请", async () =>
             {
                 if (table.SelectedItem is not ExportRow row) throw new InvalidOperationException("请先选择已批准的申请。");
                 await CheckMedia();
@@ -37,7 +39,12 @@ internal sealed partial class MainWindow
                     MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
                 status.Text = await Gateway.StationAsync(new { action = "Export", token = api.Token, requestId = row.Id });
                 await Refresh();
-            }))), Refresh);
+            });
+        table.SelectionChanged += (_, _) => UpdateExport();
+        UpdateExport();
+        return (Scroll(Form(PageHeading("文件领取", "选择已批准的申请，将文件写入本机绑定的外发专用 U 盘。"),
+            Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", CheckMedia)),
+            Label("可领取申请"), table, empty, exportButton)), Refresh);
     }
 
     private (FrameworkElement, Func<Task>) BindingScreen()
@@ -52,6 +59,7 @@ internal sealed partial class MainWindow
             binding = null;
             if (bindButton is not null) bindButton.IsEnabled = false;
             if (releaseButton is not null) releaseButton.IsEnabled = false;
+            current.Text = "正在查询…";
             bindingState.Text = "正在查询当前绑定…";
             var result = await Gateway.StationAsync(new { action = "Binding" });
             if (result == "none")
@@ -118,6 +126,7 @@ internal sealed partial class MainWindow
     {
         var table = Table(("设备型号", "Device.Model"), ("序列号", "Device.HardwareSerial"), ("容量", "Capacity"));
         var message = Hint("正在识别移动存储设备…");
+        message.MinHeight = 42;
         var scanning = new ProgressBar { Height = 3, IsIndeterminate = true, Visibility = Visibility.Collapsed };
         var warning = new TextBlock { Text = "格式化将删除所选 U 盘上的全部现有数据。", Foreground = System.Windows.Media.Brushes.Firebrick, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 8) };
         var consent = new CheckBox { Content = "我已核对设备，并同意删除盘内数据", Margin = new Thickness(0, 8, 0, 8) };

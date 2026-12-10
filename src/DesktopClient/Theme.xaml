@@ -10,9 +10,6 @@
         <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
         <Setter Property="FontSize" Value="14"/>
     </Style>
-    <Style TargetType="TextBlock">
-        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-    </Style>
     <Style TargetType="Button">
         <Setter Property="Background" Value="White"/>
         <Setter Property="Foreground" Value="{StaticResource Ink}"/>

@@ -95,13 +95,14 @@ internal sealed partial class MainWindow
                 "创建新版", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
             await Create(row.Id);
         }), Button("刷新", Refresh));
-        var selectedActions = Row(Button("添加文件", async () =>
+        var addFiles = Button("添加文件", async () =>
         {
             if (requests.SelectedItem is not RequestRow { Status: "Draft" } row)
                 throw new InvalidOperationException("请先选中草稿。");
             await Upload(row.Id);
             await Refresh();
-        }), Button("提交检测和审批", async () =>
+        });
+        var submitRequest = Button("提交检测和审批", async () =>
         {
             if (requests.SelectedItem is not RequestRow { Status: "Draft" } row)
                 throw new InvalidOperationException("请选择要提交的草稿。");
@@ -109,7 +110,8 @@ internal sealed partial class MainWindow
             if (MessageBox.Show(this, $"提交 {row.Files.Length} 个文件进行检测及审批？提交后不能继续修改该草稿。", "确认提交", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
             await api.PostAsync($"requests/{row.Id:D}/submit");
             await Refresh();
-        }), Button("撤销申请", async () =>
+        });
+        var cancelRequest = Button("撤销申请", async () =>
         {
             if (requests.SelectedItem is not RequestRow row) throw new InvalidOperationException("请选择申请。");
             var prompt = row.Status == "Exporting"
@@ -118,11 +120,25 @@ internal sealed partial class MainWindow
             if (MessageBox.Show(this, prompt, "撤销申请", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
             await api.PostAsync($"requests/{row.Id:D}/cancel");
             await Refresh();
-        }));
+        });
+        var selectedActions = Row(addFiles, submitRequest, cancelRequest);
+        var details = Hint("请先选择一项申请，查看文件和可用操作。");
+        void UpdateActions()
+        {
+            var selected = requests.SelectedItem as RequestRow;
+            addFiles.IsEnabled = selected?.Status == "Draft";
+            submitRequest.IsEnabled = selected?.Status == "Draft" && selected.Files.Length > 0;
+            cancelRequest.IsEnabled = selected?.Status is "Draft" or "Scanning" or "ScanBlocked" or "Review" or "Approved" or "Exporting";
+            details.Text = selected is null ? "请先选择一项申请，查看文件和可用操作。" :
+                $"当前申请：{selected.Recipient} · {selected.State} · {selected.Files.Length} 个文件" +
+                (string.IsNullOrWhiteSpace(selected.Decision) ? "" : $"\n审批意见：{selected.Decision}");
+        }
+        requests.SelectionChanged += (_, _) => UpdateActions();
+        UpdateActions();
         return (Scroll(Form(PageHeading("我的外发申请", "新建草稿、上传文件并提交检测与审批。审批通过后前往输出机领取。"),
             Label("新建申请"), create, Row(Button("清空表单", () => { requests.SelectedItem = null; recipient.Clear(); purpose.Clear(); reviewer.SelectedIndex = -1; draft = null; return Task.CompletedTask; })), actions,
             Label("申请列表"), Row(Field("搜索接收方、用途或文件名", filter), Field("申请状态", stateFilter)), requests, count,
-            Label("所选申请的文件"), selectedActions, files)), Refresh);
+            Label("所选申请的文件"), details, selectedActions, files)), Refresh);
     }
 
     private (FrameworkElement, Func<Task>) ReviewScreen()
