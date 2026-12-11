@@ -43,7 +43,11 @@ internal sealed partial class MainWindow
         table.SelectionChanged += (_, _) => UpdateExport();
         UpdateExport();
         return (Scroll(Form(PageHeading("文件领取", "选择已批准的申请，将文件写入本机绑定的外发专用 U 盘。"),
-            Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", CheckMedia)),
+            Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", CheckMedia), Button("安全弹出 U 盘", async () =>
+            {
+                status.Text = await Gateway.StationAsync(new { action = "Eject" });
+                await Refresh();
+            })),
             Label("可领取申请"), table, empty, exportButton)), Refresh);
     }
 
@@ -138,7 +142,11 @@ internal sealed partial class MainWindow
         var recoveryGroup = new GroupBox { Header = "维护与诊断", Foreground = Brush("Ink"), BorderBrush = Brush("Line"), Padding = new Thickness(8),
             Content = Form(Row(Button("取消未完成的介质配置", CancelPreparation), Button("打开客户端日志", OpenClientLogs))) };
         return (Scroll(Form(PageHeading("介质管理", "外发专用 U 盘的登记、更换和状态检查。"),
-            Row(bindButton, releaseButton, Button("刷新绑定", Refresh)),
+            Row(bindButton, releaseButton, Button("刷新绑定", Refresh), Button("安全弹出 U 盘", async () =>
+            {
+                status.Text = await Gateway.StationAsync(new { action = "Eject" });
+                await Refresh();
+            })),
             currentGroup, recoveryGroup)), Refresh);
     }
 

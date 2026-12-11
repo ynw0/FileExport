@@ -146,11 +146,18 @@ internal sealed record Reviewer(Guid Id, string Login);
 internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages)
 {
     public string SizeText => Length < 1024 ? $"{Length} B" : Length < 1048576 ? $"{Length / 1024d:0.##} KiB" : Length < 1073741824 ? $"{Length / 1048576d:0.##} MiB" : $"{Length / 1073741824d:0.##} GiB";
-    public string Result => ScanMessage ?? (ScanStatus switch { "Complete" => "已检测", _ => "待检测" });
+    public string Result => ScanStatus switch
+    {
+        "Incomplete" => "检测未完成：" + (ScanMessage ?? "无法检测"),
+        "Complete" when Path.GetExtension(Name).ToLowerInvariant() is ".html" or ".htm" => "HTML 文本已检测",
+        "Complete" => string.IsNullOrEmpty(Findings) || Findings.Trim() == "[]" ? "未发现关键词" : "发现敏感关键词",
+        _ => "待检测"
+    };
 }
 internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
     string Status, string? Decision, DateTime CreatedAt, FileRow[] Files, Guid? SupersedesId, DateTime? CancelRequestedAt)
 {
+    public string FileCount => $"{Files.Length} 个";
     public string State => Status switch
     {
         "Draft" => "草稿", "Scanning" => "检测中", "ScanBlocked" => "检测不完整", "Review" => "待审批",

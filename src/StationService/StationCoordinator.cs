@@ -39,9 +39,26 @@ internal sealed class StationCoordinator
                 var binding = await CurrentAsync(ct);
                 return binding is null ? "none" : $"{binding.BindingId:D}|{binding.AssetTag} · {binding.FileSystem}";
             }
+            if (input.Action == "Eject")
+            {
+                if (File.Exists(JournalPath))
+                {
+                    var result = await RecoverAsync(ct);
+                    return result ?? "请刷新 U 盘状态。";
+                }
+                var current = await CurrentAsync(ct);
+                if (current is null) return "输出机未绑定专用 U 盘。";
+                if (current.Binding.State != MediaState.Available) return "当前 U 盘有未完成的任务，不能弹出。";
+                try
+                {
+                    bridge.EjectIdle(current.Binding.DeviceInstanceId, current.Binding.HardwareSerial);
+                    return "已安全弹出 U 盘，可以拔出。";
+                }
+                catch (IOException error) { return error.Message; }
+            }
             if (input.Action == "Status")
             {
-                var result = await RecoverAsync(ct);
+                var result = await RecoverAsync(ct, allowEject: false);
                 if (result is not null) return result;
                 var current = await CurrentAsync(ct);
                 if (current is null) return "输出机未绑定专用 U 盘。";
@@ -86,7 +103,7 @@ internal sealed class StationCoordinator
         {
             if (File.Exists(JournalPath))
             {
-                await RecoverAsync(ct);
+                await RecoverAsync(ct, allowEject: false);
                 return;
             }
             var current = await CurrentAsync(ct);
@@ -182,7 +199,7 @@ internal sealed class StationCoordinator
         return new(file.Id, file.Name, path, file.Length, file.Sha256);
     }
 
-    private async Task<string?> RecoverAsync(CancellationToken ct)
+    private async Task<string?> RecoverAsync(CancellationToken ct, bool allowEject = true)
     {
         if (!File.Exists(JournalPath)) return null;
         var pending = JsonSerializer.Deserialize<Journal>(await File.ReadAllTextAsync(JournalPath, ct), StationWorker.Json)
@@ -208,6 +225,7 @@ internal sealed class StationCoordinator
                 Save(pending);
                 goto case "ReadyToEject";
             case "ReadyToEject":
+                if (!allowEject) return "文件已写入，等待安全弹出。请点击“安全弹出 U 盘”。";
                 await SendDeliveryAsync(pending.Id, "ReadyToEject", null, ct);
                 if (!await SendDeliveryAsync(pending.Id, "AuthorizeEject", null, ct))
                 {
@@ -215,7 +233,12 @@ internal sealed class StationCoordinator
                     Save(pending);
                     goto case "PartialReported";
                 }
-                await bridge.ExecuteAsync(Operation(pending, "Eject"), ct);
+                try { await bridge.ExecuteAsync(Operation(pending, "Eject"), ct); }
+                catch (Exception error) when (error is IOException or InvalidOperationException)
+                {
+                    logger.LogWarning("安全弹出失败：{Reason}", error.Message);
+                    return $"文件已写入，但安全弹出未完成：{error.Message} 请点击“安全弹出 U 盘”重试。";
+                }
                 pending = pending with { Phase = "Ejected" };
                 Save(pending);
                 goto case "Ejected";

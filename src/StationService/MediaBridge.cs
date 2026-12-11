@@ -38,6 +38,8 @@ internal sealed class MediaBridge(string stationData) : IDisposable
         string format, CancellationToken ct, Action<int, string>? progress = null) =>
         media.InitializeSelectedMedia(instance, serial, capacityBytes, format, ct, progress);
 
+    internal void EjectIdle(string instance, string serial) => media.EjectIdle(instance, serial);
+
     internal Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct)
     {
         // 底层 USB 命令有独立的传输超时；不因整个大文件操作持续超过固定时长而中断。

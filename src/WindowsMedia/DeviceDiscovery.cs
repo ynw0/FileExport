@@ -191,8 +191,9 @@ internal static class DeviceDiscovery
     {
         // 用系统安全弹出接口，拒绝或占用时保留原任务并等待重试。
         using var privilege = new EjectPrivilege();
-        var result = CM_Request_Device_EjectW(devNode, out _, new StringBuilder(256), 256, 0);
-        if (result != 0) throw new IOException($"Windows 未确认安全弹出，PnP 返回 {result}。");
+        var name = new StringBuilder(256);
+        var result = CM_Request_Device_EjectW(devNode, out var veto, name, 256, 0);
+        if (result != 0) throw new IOException($"Windows 无法安全弹出 U 盘（PnP 0x{result:X}，拒绝原因 {veto}：{name}）。");
     }
 
     internal static SafeFileHandle OpenDevice(string path, uint access, uint share, uint flags)

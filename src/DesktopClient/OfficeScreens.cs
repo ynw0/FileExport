@@ -7,226 +7,290 @@ namespace FileExport.DesktopClient;
 
 internal sealed partial class MainWindow
 {
+    private static Grid WorkArea(UIElement tools, UIElement upper, UIElement lower, UIElement? footer = null)
+    {
+        var grid = new Grid { Margin = new Thickness(8) };
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2, GridUnitType.Star), MinHeight = 110 });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(5) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3, GridUnitType.Star), MinHeight = 160 });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        void Place(UIElement element, int row) { Grid.SetRow(element, row); grid.Children.Add(element); }
+        Place(tools, 0); Place(upper, 1);
+        Place(new GridSplitter { Height = 5, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brush("Line"), ResizeBehavior = GridResizeBehavior.PreviousAndNext }, 2);
+        Place(lower, 3);
+        if (footer is not null) Place(footer, 4);
+        return grid;
+    }
+
+    private static DockPanel TableArea(string title, DataGrid table, params UIElement[] tools)
+    {
+        var panel = new DockPanel();
+        var top = Row(new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 9, 14, 8) }, Row(tools));
+        DockPanel.SetDock(top, Dock.Top); panel.Children.Add(top);
+        table.MinHeight = 0; table.MaxHeight = double.PositiveInfinity;
+        table.Margin = new Thickness(0, 0, 0, 4);
+        panel.Children.Add(table);
+        return panel;
+    }
+
     private (FrameworkElement, Func<Task>) RequestScreen()
     {
-        var requests = Table(("接收方", "Recipient"), ("用途", "Purpose"), ("状态", "State"),
-            ("审批意见", "Decision"), ("原申请编号", "SupersedesId"));
-        var files = Table(("文件", "Name"), ("大小", "SizeText"), ("检测", "Result"));
-        var reviewer = new ComboBox { DisplayMemberPath = "Login", MinWidth = 130 };
-        var recipient = new TextBox { MinWidth = 160, MaxLength = 256 };
-        var purpose = new TextBox { MinWidth = 260, MaxLength = 2000 };
-        var create = Row(Field("审批人", reviewer), Field("接收方", recipient), Field("外发用途", purpose));
-        reviewer.ToolTip = "审批人";
-        recipient.ToolTip = "接收方";
-        purpose.ToolTip = "用途";
-        purpose.AcceptsReturn = true; purpose.TextWrapping = TextWrapping.Wrap; purpose.Height = 68; purpose.Width = 310;
-        var filter = new TextBox { MinWidth = 220, MaxWidth = 320 };
-        var stateFilter = new ComboBox { ItemsSource = new[] { "全部状态", "草稿", "检测中", "待审批", "审批已通过", "已导出", "已驳回", "已撤销", "检测不完整", "待核对" }, SelectedIndex = 0, MinWidth = 140 };
+        var requests = Table(("申请时间", "CreatedAt"), ("接收方", "Recipient"), ("外发用途", "Purpose"),
+            ("审批人", "Reviewer"), ("文件", "FileCount"), ("状态", "State"));
+        var files = Table(("文件名", "Name"), ("大小", "SizeText"), ("检测结果", "Result"));
+        files.Columns[0].Width = new DataGridLength(2, DataGridLengthUnitType.Star);
+        files.Columns[1].Width = new DataGridLength(100);
+        files.Columns[2].Width = new DataGridLength(2, DataGridLengthUnitType.Star);
+        var search = new TextBox { Width = 200, ToolTip = "搜索接收方、用途或文件名" };
+        var states = new ComboBox { Width = 145, ItemsSource = new[] { "全部状态", "草稿", "检测中", "待审批", "审批已通过", "已导出", "已驳回", "已撤销", "检测不完整", "待核对", "正在导出" }, SelectedIndex = 0 };
         var count = Hint("");
-        RequestRow[] allRows = [];
-        bool refreshing = false;
-        void ApplyFilter(Guid? selected = null)
+        var detail = Hint("请选择申请。");
+        RequestRow[] all = [];
+        Button? add = null, submit = null, cancel = null, revision = null;
+        void Update()
         {
-            string query = filter.Text.Trim();
-            string selectedState = stateFilter.SelectedItem as string ?? "全部状态";
-            var rows = allRows.Where(row => (selectedState == "全部状态" || row.State.StartsWith(selectedState, StringComparison.Ordinal)) &&
-                (query.Length == 0 || row.Recipient.Contains(query, StringComparison.OrdinalIgnoreCase) || row.Purpose.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                 row.Files.Any(file => file.Name.Contains(query, StringComparison.OrdinalIgnoreCase)))).ToArray();
-            refreshing = true;
-            try { requests.ItemsSource = rows; requests.SelectedItem = rows.FirstOrDefault(row => row.Id == selected); }
-            finally { refreshing = false; }
-            files.ItemsSource = (requests.SelectedItem as RequestRow)?.Files;
-            count.Text = $"显示 {rows.Length} / {allRows.Length} 项申请";
+            var row = requests.SelectedItem as RequestRow;
+            files.ItemsSource = row?.Files;
+            if (add is not null) add.IsEnabled = row?.Status == "Draft";
+            if (submit is not null)
+            {
+                submit.Content = row?.Status == "ScanBlocked" ? "重新检测" : "提交审批";
+                submit.IsEnabled = row is { Files.Length: > 0 } && row.Status is ("Draft" or "ScanBlocked");
+            }
+            if (cancel is not null) cancel.IsEnabled = row?.Status is "Draft" or "Scanning" or "ScanBlocked" or "Review" or "Approved" or "Exporting";
+            if (revision is not null) revision.IsEnabled = row is not null && row.Status is not ("Exporting" or "Delivered" or "NeedsReview");
+            detail.Text = row is null ? "请选择申请。" : $"{row.State}    审批人：{row.Reviewer}    {row.FileCount}" +
+                (string.IsNullOrWhiteSpace(row.Decision) ? "" : $"    审批意见：{row.Decision}");
         }
-        filter.TextChanged += (_, _) => ApplyFilter((requests.SelectedItem as RequestRow)?.Id);
-        stateFilter.SelectionChanged += (_, _) => ApplyFilter((requests.SelectedItem as RequestRow)?.Id);
-        DraftCommand? draft = null;
-
+        void Filter(Guid? id = null)
+        {
+            string q = search.Text.Trim();
+            string state = states.SelectedItem as string ?? "全部状态";
+            var rows = all.Where(r => (state == "全部状态" || r.State.StartsWith(state, StringComparison.Ordinal)) &&
+                (q.Length == 0 || r.Recipient.Contains(q, StringComparison.OrdinalIgnoreCase) || r.Purpose.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                 r.Files.Any(file => file.Name.Contains(q, StringComparison.OrdinalIgnoreCase)))).ToArray();
+            requests.ItemsSource = rows;
+            requests.SelectedItem = rows.FirstOrDefault(r => r.Id == id) ?? rows.FirstOrDefault();
+            count.Text = $"共 {rows.Length} 项申请";
+            Update();
+        }
         async Task Refresh()
         {
-            var selected = (requests.SelectedItem as RequestRow)?.Id;
-            allRows = await api.GetAsync<RequestRow[]>("requests");
-            if (reviewer.ItemsSource is null) reviewer.ItemsSource = await api.GetAsync<Reviewer[]>("requests/reviewers");
-            ApplyFilter(selected);
+            var id = (requests.SelectedItem as RequestRow)?.Id;
+            all = await api.GetAsync<RequestRow[]>("requests");
+            Filter(id);
+        }
+        search.TextChanged += (_, _) => Filter((requests.SelectedItem as RequestRow)?.Id);
+        states.SelectionChanged += (_, _) => Filter((requests.SelectedItem as RequestRow)?.Id);
+        requests.SelectionChanged += (_, _) => Update();
+
+        async Task Upload(Guid id, IEnumerable<string> names)
+        {
+            var list = names.ToArray();
+            for (int i = 0; i < list.Length; i++)
+            {
+                status.Text = $"正在上传 {i + 1}/{list.Length}：{Path.GetFileName(list[i])}";
+                await api.UploadAsync(id, list[i]);
+            }
         }
 
-        async Task Upload(Guid id)
+        async Task NewRequest(RequestRow? original = null)
         {
+            var reviewers = await api.GetAsync<Reviewer[]>("requests/reviewers");
+            var reviewer = new ComboBox { ItemsSource = reviewers, DisplayMemberPath = "Login", MinWidth = 240,
+                SelectedItem = reviewers.FirstOrDefault(r => r.Login == original?.Reviewer) ?? (reviewers.Length == 1 ? reviewers[0] : null) };
+            var recipient = new TextBox { Text = original?.Recipient ?? "", MaxLength = 256 };
+            var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, Height = 70, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
+            var selected = new List<string>();
+            var list = new ListBox { MinHeight = 105, MaxHeight = 180 };
+            var choose = new Button { Content = "添加文件" };
+            var remove = new Button { Content = "移除所选文件" };
+            var save = new Button { Content = "保存草稿" };
+            var send = new Button { Content = "提交审批", Style = (Style)FindResource("PrimaryButton"), IsDefault = true };
+            var close = new Button { Content = "取消", IsCancel = true };
+            var note = Hint("选择文件后可直接提交，无需先单独创建草稿。");
+            var dialog = new Window { Owner = this, Title = original is null ? "新建外发申请" : "创建新版申请", Width = 630,
+                MaxHeight = SystemParameters.WorkArea.Height - 40, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Content = Scroll(Form(Label("审批人"), reviewer, Label("接收方"), recipient, Label("外发用途"), purpose,
+                    Label("外发文件"), Row(choose, remove), list, note, Row(send, save, close))) };
+            choose.Click += (_, _) =>
+            {
+                var picker = new OpenFileDialog { Multiselect = true, CheckFileExists = true };
+                if (picker.ShowDialog(dialog) != true) return;
+                foreach (var file in picker.FileNames)
+                    if (!selected.Contains(file, StringComparer.OrdinalIgnoreCase)) selected.Add(file);
+                list.ItemsSource = selected.ToArray();
+            };
+            remove.Click += (_, _) => { if (list.SelectedItem is string item) selected.Remove(item); list.ItemsSource = selected.ToArray(); };
+            bool submitNow = false;
+            void Accept(bool submit)
+            {
+                if (reviewer.SelectedItem is not Reviewer || string.IsNullOrWhiteSpace(recipient.Text) || string.IsNullOrWhiteSpace(purpose.Text))
+                { note.Text = "请选择审批人，填写接收方和外发用途。"; return; }
+                if (submit && selected.Count == 0) { note.Text = "请至少添加一个文件。"; return; }
+                if (selected.Count > 20 || selected.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != selected.Count)
+                { note.Text = "最多选择 20 个文件，文件名不能重复。"; return; }
+                if (original is not null && MessageBox.Show(dialog, "创建新版后，原申请尚未使用的审批或领取资格将取消。继续？", "创建新版", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                submitNow = submit; dialog.DialogResult = true;
+            }
+            save.Click += (_, _) => Accept(false);
+            send.Click += (_, _) => Accept(true);
+            if (dialog.ShowDialog() != true) { status.Text = "已取消。"; return; }
+            var id = Guid.NewGuid();
+            await api.PostAsync("requests", new DraftCommand(id, ((Reviewer)reviewer.SelectedItem).Id, recipient.Text.Trim(), purpose.Text.Trim(), original?.Id));
+            try
+            {
+                await Upload(id, selected);
+                if (submitNow) await api.PostAsync($"requests/{id:D}/submit");
+                status.Text = submitNow ? "申请已提交，正在等待文件检测和审批。" : "草稿已保存。";
+            }
+            finally
+            {
+                search.Clear(); states.SelectedIndex = 0;
+                await Refresh(); Filter(id);
+            }
+        }
+
+        add = Button("添加文件", async () =>
+        {
+            if (requests.SelectedItem is not RequestRow { Status: "Draft" } row) return;
             var picker = new OpenFileDialog { Multiselect = true, CheckFileExists = true };
             if (picker.ShowDialog(this) != true) return;
-            int done = 0;
-            foreach (var item in picker.FileNames)
-            {
-                status.Text = $"正在上传第 {done + 1} / {picker.FileNames.Length} 个文件…";
-                await api.UploadAsync(id, item); done++;
-            }
-            status.Text = $"已上传 {done} 个文件。";
-        }
-
-        async Task Create(Guid? supersedes = null)
-        {
-            if (reviewer.SelectedItem is not Reviewer user || string.IsNullOrWhiteSpace(recipient.Text) ||
-                string.IsNullOrWhiteSpace(purpose.Text))
-                throw new InvalidOperationException("请选择审批人并填写接收方、用途。");
-            var input = new DraftCommand(draft?.Id ?? Guid.NewGuid(), user.Id, recipient.Text.Trim(), purpose.Text.Trim(), supersedes);
-            if (draft is not null && draft != input) input = input with { Id = Guid.NewGuid() };
-            draft = input;
-            await api.PostAsync("requests", input);
-            var created = input.Id;
-            draft = null;
-            filter.Clear(); stateFilter.SelectedIndex = 0;
-            await Refresh();
-            requests.SelectedItem = (requests.ItemsSource as RequestRow[])?.FirstOrDefault(row => row.Id == created);
-        }
-
-        requests.SelectionChanged += (_, _) =>
-        {
-            var selected = requests.SelectedItem as RequestRow;
-            files.ItemsSource = selected?.Files;
-            if (selected is null || refreshing) return;
-            recipient.Text = selected.Recipient;
-            purpose.Text = selected.Purpose;
-            reviewer.SelectedItem = (reviewer.ItemsSource as Reviewer[])?.FirstOrDefault(user => user.Login == selected.Reviewer);
-        };
-        var actions = Row(Button("新建草稿", () => Create()), Button("从所选申请创建新版", async () =>
-        {
-            if (requests.SelectedItem is not RequestRow row) throw new InvalidOperationException("请选择原申请。");
-            if (MessageBox.Show(this, "新草稿需要重新上传文件和提交审批，原版本的待办或领取资格将取消。",
-                "创建新版", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-            await Create(row.Id);
-        }), Button("刷新", Refresh));
-        var addFiles = Button("添加文件", async () =>
-        {
-            if (requests.SelectedItem is not RequestRow { Status: "Draft" } row)
-                throw new InvalidOperationException("请先选中草稿。");
-            await Upload(row.Id);
-            await Refresh();
+            try { await Upload(row.Id, picker.FileNames); } finally { await Refresh(); }
         });
-        var submitRequest = Button("提交检测和审批", async () =>
+        submit = Button("提交审批", async () =>
         {
-            if (requests.SelectedItem is not RequestRow { Status: "Draft" } row)
-                throw new InvalidOperationException("请选择要提交的草稿。");
-            if (row.Files.Length == 0) throw new InvalidOperationException("草稿中没有文件，请先添加文件。");
-            if (MessageBox.Show(this, $"提交 {row.Files.Length} 个文件进行检测及审批？提交后不能继续修改该草稿。", "确认提交", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            if (requests.SelectedItem is not RequestRow row || row.Status is not ("Draft" or "ScanBlocked")) return;
             await api.PostAsync($"requests/{row.Id:D}/submit");
-            await Refresh();
+            status.Text = "已提交，等待检测和审批。"; await Refresh();
         });
-        var cancelRequest = Button("撤销申请", async () =>
+        cancel = Button("撤销申请", async () =>
         {
-            if (requests.SelectedItem is not RequestRow row) throw new InvalidOperationException("请选择申请。");
-            var prompt = row.Status == "Exporting"
-                ? "登记撤销请求？已开始的介质操作可能继续完成，需以输出记录为准。"
-                : "撤销所选申请？";
-            if (MessageBox.Show(this, prompt, "撤销申请", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-            await api.PostAsync($"requests/{row.Id:D}/cancel");
-            await Refresh();
+            if (requests.SelectedItem is not RequestRow row) return;
+            if (MessageBox.Show(this, "撤销所选申请？", "撤销申请", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            await api.PostAsync($"requests/{row.Id:D}/cancel"); await Refresh();
         });
-        var selectedActions = Row(addFiles, submitRequest, cancelRequest);
-        var details = Hint("请先选择一项申请，查看文件和可用操作。");
-        void UpdateActions()
-        {
-            var selected = requests.SelectedItem as RequestRow;
-            addFiles.IsEnabled = selected?.Status == "Draft";
-            submitRequest.IsEnabled = selected?.Status == "Draft" && selected.Files.Length > 0;
-            cancelRequest.IsEnabled = selected?.Status is "Draft" or "Scanning" or "ScanBlocked" or "Review" or "Approved" or "Exporting";
-            details.Text = selected is null ? "请先选择一项申请，查看文件和可用操作。" :
-                $"当前申请：{selected.Recipient} · {selected.State} · {selected.Files.Length} 个文件" +
-                (string.IsNullOrWhiteSpace(selected.Decision) ? "" : $"\n审批意见：{selected.Decision}");
-        }
-        requests.SelectionChanged += (_, _) => UpdateActions();
-        UpdateActions();
-        return (Scroll(Form(PageHeading("我的外发申请", "新建草稿、上传文件并提交检测与审批。审批通过后前往输出机领取。"),
-            Label("新建申请"), create, Row(Button("清空表单", () => { requests.SelectedItem = null; recipient.Clear(); purpose.Clear(); reviewer.SelectedIndex = -1; draft = null; return Task.CompletedTask; })), actions,
-            Label("申请列表"), Row(Field("搜索接收方、用途或文件名", filter), Field("申请状态", stateFilter)), requests, count,
-            Label("所选申请的文件"), details, selectedActions, files)), Refresh);
+        revision = Button("创建新版", () => requests.SelectedItem is RequestRow row ? NewRequest(row) : Task.CompletedTask);
+        var toolbar = Row(Button("新建申请", () => NewRequest()), Button("刷新", Refresh), revision,
+            new TextBlock { Text = "搜索", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14,0,8,0) }, search, states, count);
+        var top = TableArea("我的申请", requests);
+        var bottom = TableArea("申请文件", files, add, submit, cancel);
+        var foot = new Border { BorderBrush = Brush("Line"), BorderThickness = new Thickness(0,1,0,0), Child = detail };
+        Update();
+        return (WorkArea(toolbar, top, bottom, foot), Refresh);
     }
 
     private (FrameworkElement, Func<Task>) ReviewScreen()
     {
-        var reviews = Table(("申请人", "Requester"), ("接收方", "Recipient"), ("用途", "Purpose"), ("状态", "State"));
-        var files = Table(("文件", "Name"), ("检测", "Result"));
-        var evidence = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        var preview = new TextBox { Height = 260, IsReadOnly = true, AcceptsReturn = true,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap };
-        var image = new Image { MaxHeight = 720, Visibility = Visibility.Collapsed };
-        var pageIndicator = new TextBlock { Margin = new Thickness(8, 10, 8, 0) };
+        var reviews = Table(("申请人", "Requester"), ("接收方", "Recipient"), ("外发用途", "Purpose"), ("文件", "FileCount"), ("状态", "State"));
+        var files = Table(("文件名", "Name"), ("大小", "SizeText"), ("检测结果", "Result"));
+        files.Columns[1].Width = new DataGridLength(90);
+        files.Columns[2].Width = new DataGridLength(2, DataGridLengthUnitType.Star);
+        var evidence = Hint("请选择文件查看检测结果。");
+        var preview = new TextBox { IsReadOnly = true, AcceptsReturn = true, VerticalContentAlignment = VerticalAlignment.Top,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.Normal };
+        var image = new Image { Visibility = Visibility.Collapsed, Stretch = System.Windows.Media.Stretch.Uniform };
+        var pageIndicator = Hint("");
+        var comment = new TextBox { MaxLength = 2000, MinWidth = 220, Height = 44, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
+        var count = Hint("");
+        var summary = Hint("请选择一项申请。");
         int page = 0;
-        var comment = new TextBox { MaxLength = 2000, MinHeight = 70, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
+        Button? approveButton = null, rejectButton = null, previewButton = null, previousButton = null, nextButton = null;
         var opened = new HashSet<(Guid Request, Guid File)>();
 
+        void Update()
+        {
+            var row = reviews.SelectedItem as RequestRow;
+            var file = files.SelectedItem as FileRow;
+            if (approveButton is not null) approveButton.IsEnabled = row?.Status == "Review";
+            if (rejectButton is not null) rejectButton.IsEnabled = row?.Status is "Review" or "ScanBlocked";
+            if (previewButton is not null) previewButton.IsEnabled = file?.ScanStatus == "Complete";
+            if (previousButton is not null) previousButton.IsEnabled = page > 1;
+            if (nextButton is not null) nextButton.IsEnabled = page > 0 && page < (file?.PreviewPages ?? 0);
+            summary.Text = row is null ? "请选择一项申请。" : row.Status == "ScanBlocked" ?
+                "检测未完成，暂不能批准。可查看原因、驳回，或请申请人重新检测。" : $"{row.Requester} → {row.Recipient}    {row.State}";
+        }
+        void Clear()
+        {
+            preview.Clear(); image.Source = null; image.Visibility = Visibility.Collapsed; preview.Visibility = Visibility.Visible;
+            page = 0; pageIndicator.Text = "";
+            if (files.SelectedItem is FileRow file)
+            {
+                var matches = file.Findings is { } json ? System.Text.Json.JsonSerializer.Deserialize<Match[]>(json, Gateway.Json) ?? [] : [];
+                evidence.Text = file.Result + (matches.Length == 0 ? "" : "\n" + string.Join("、", matches.Take(30).Select(item => $"{item.Marker}（{item.Location}）")));
+            }
+            else evidence.Text = "请选择文件查看检测结果。";
+            Update();
+        }
         async Task Refresh()
         {
             var selected = (reviews.SelectedItem as RequestRow)?.Id;
-            var rows = await api.GetAsync<RequestRow[]>("reviews");
+            var rows = (await api.GetAsync<RequestRow[]>("reviews")).Where(r => r.Status is "Review" or "ScanBlocked").ToArray();
             reviews.ItemsSource = rows;
-            reviews.SelectedItem = rows.FirstOrDefault(row => row.Id == selected);
-        }
-
-        void Clear()
-        {
-            preview.Clear();
-            evidence.Text = "";
-            image.Source = null;
-            image.Visibility = Visibility.Collapsed;
-            page = 0;
-            pageIndicator.Text = "";
+            reviews.SelectedItem = rows.FirstOrDefault(r => r.Id == selected) ?? rows.FirstOrDefault();
+            count.Text = $"待审批 {rows.Count(r => r.Status == "Review")} 项 / 检测未完成 {rows.Count(r => r.Status == "ScanBlocked")} 项";
+            Update();
         }
         reviews.SelectionChanged += (_, _) =>
         {
             files.ItemsSource = (reviews.SelectedItem as RequestRow)?.Files;
-            Clear();
+            files.SelectedIndex = 0;
+            comment.Clear(); Clear();
         };
         files.SelectionChanged += (_, _) => Clear();
-
         async Task OpenPage(int number)
         {
-            if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow selected ||
-                number < 1 || number > selected.PreviewPages) return;
+            if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow selected || number < 1 || number > selected.PreviewPages) return;
             var bytes = await api.GetImageAsync($"reviews/{row.Id:D}/files/{selected.Id:D}/preview/{number}");
-            if (!ReferenceEquals(files.SelectedItem, selected) || !ReferenceEquals(reviews.SelectedItem, row)) return;
             using var buffer = new MemoryStream(bytes, writable: false);
             var bitmap = new System.Windows.Media.Imaging.BitmapImage();
-            bitmap.BeginInit();
-            bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-            bitmap.StreamSource = buffer;
-            bitmap.EndInit();
-            image.Source = bitmap;
-            image.Visibility = Visibility.Visible;
-            page = number;
-            pageIndicator.Text = $"第 {number} / {selected.PreviewPages} 页";
+            bitmap.BeginInit(); bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bitmap.StreamSource = buffer; bitmap.EndInit();
+            image.Source = bitmap; image.Visibility = Visibility.Visible; preview.Visibility = Visibility.Collapsed;
+            page = number; pageIndicator.Text = $"{number} / {selected.PreviewPages} 页"; Update();
         }
-
+        previewButton = Button("查看文件", async () =>
+        {
+            if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow { ScanStatus: "Complete" } selected) return;
+            preview.Text = await api.GetTextAsync($"reviews/{row.Id:D}/files/{selected.Id:D}/preview");
+            await OpenPage(1); opened.Add((row.Id, selected.Id));
+        });
+        previousButton = Button("上一页", () => OpenPage(page - 1));
+        nextButton = Button("下一页", () => OpenPage(page + 1));
         async Task Decide(bool approve)
         {
-            if (reviews.SelectedItem is not RequestRow { Status: "Review" } row)
-                throw new InvalidOperationException("请选择待审批申请。");
+            if (reviews.SelectedItem is not RequestRow row) return;
+            if (approve && row.Status != "Review") return;
             if (approve && row.Files.Any(file => !opened.Contains((row.Id, file.Id))))
-                throw new InvalidOperationException("请先打开该申请下的所有文件预览。");
-            if (!approve && string.IsNullOrWhiteSpace(comment.Text))
-                throw new InvalidOperationException("请输入驳回原因。");
+                throw new InvalidOperationException("请先查看该申请的所有文件。");
+            if (!approve && string.IsNullOrWhiteSpace(comment.Text)) throw new InvalidOperationException("请输入驳回原因。");
             await api.PostAsync($"reviews/{row.Id:D}/decision", new { approve, message = comment.Text });
-            comment.Clear();
-            await Refresh();
+            status.Text = approve ? "已批准。" : "已驳回。"; await Refresh();
         }
-
-        return (Scroll(Form(PageHeading("待我审批", "查看申请信息、文件检测结果及预览，核对后作出审批决定。"),
-            Button("刷新", Refresh), Label("待审批申请"), reviews, Label("申请文件"), files, Button("打开所选文件预览", async () =>
-        {
-            if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow selected)
-                throw new InvalidOperationException("请选择申请中的文件。");
-            var text = await api.GetTextAsync($"reviews/{row.Id:D}/files/{selected.Id:D}/preview");
-            if (!ReferenceEquals(files.SelectedItem, selected) || !ReferenceEquals(reviews.SelectedItem, row)) return;
-            preview.Text = text;
-            await OpenPage(1);
-            var matches = selected.Findings is { } json
-                ? System.Text.Json.JsonSerializer.Deserialize<Match[]>(json, Gateway.Json) ?? [] : [];
-            evidence.Text = matches.Length == 0 ? "无关键词命中" :
-                string.Join("、", matches.Take(100).Select(item => $"{item.Marker}（{item.Location}）"));
-            if (matches.Length > 100) evidence.Text += $"，共 {matches.Length} 处。";
-            opened.Add((row.Id, selected.Id));
-        }), evidence, Row(Button("上一页", () => OpenPage(page - 1)), pageIndicator,
-            Button("下一页", () => OpenPage(page + 1))), image, preview, Label("审批意见"), comment,
-            Row(Button("批准", () => Decide(true)), Button("驳回", () => Decide(false))))), Refresh);
+        approveButton = Button("批准", () => Decide(true));
+        rejectButton = Button("驳回", () => Decide(false));
+        var lower = new Grid();
+        lower.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star), MinWidth = 280 });
+        lower.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
+        lower.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star), MinWidth = 250 });
+        var fileArea = TableArea("申请文件", files, previewButton);
+        lower.Children.Add(fileArea);
+        var split = new GridSplitter { Width = 5, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch, Background = Brush("Line"), ResizeBehavior = GridResizeBehavior.PreviousAndNext };
+        Grid.SetColumn(split,1); lower.Children.Add(split);
+        var previewArea = new DockPanel { Margin = new Thickness(8,0,0,0) };
+        var tools = Form(Label("文件预览与检测结果"), evidence, Row(previousButton, pageIndicator, nextButton));
+        tools.Margin = new Thickness(0); DockPanel.SetDock(tools,Dock.Top); previewArea.Children.Add(tools);
+        var content = new Grid(); content.Children.Add(preview); content.Children.Add(Scroll(image));
+        // The image viewport must not cover the text preview when no image is loaded.
+        var imageScroll = (ScrollViewer)content.Children[1];
+        imageScroll.SetBinding(UIElement.VisibilityProperty, new System.Windows.Data.Binding("Visibility") { Source = image });
+        previewArea.Children.Add(content); Grid.SetColumn(previewArea,2); lower.Children.Add(previewArea);
+        var footer = Form(summary, Row(Label("审批意见"), comment, approveButton, rejectButton));
+        footer.Margin = new Thickness(0,6,0,0);
+        Update();
+        return (WorkArea(Row(Button("刷新", Refresh), count), TableArea("待我处理的申请", reviews), lower, footer), Refresh);
     }
 
     private (FrameworkElement, Func<Task>) AuditScreen()

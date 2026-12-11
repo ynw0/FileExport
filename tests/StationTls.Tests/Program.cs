@@ -30,6 +30,16 @@ static void CheckPasswordPolicy()
 }
 
 CheckPasswordPolicy();
+var htmlFile = Path.GetTempFileName();
+try
+{
+    await File.WriteAllTextAsync(htmlFile, "<html><body>内部 <b>秘</b>密 &#x673A;&#x5BC6;<script>var a='绝密';</script>" + new string('x', 3_300_000) + "</body></html>");
+    var html = await ContentInspection.ScanAsync(htmlFile, "report.html", Path.GetTempPath(), new DocumentTools(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build()), CancellationToken.None);
+    if (html.IncompleteReason is not null || !new[] { "内部", "秘密", "机密", "绝密" }.All(marker => html.Findings.Any(finding => finding.Marker == marker)))
+        throw new Exception("HTML text and source inspection failed: " + html.IncompleteReason);
+    Console.WriteLine("HTML inspection: PASS (large HTML, text, entities and source)");
+}
+finally { File.Delete(htmlFile); }
 
 
 using var server = MakeCertificate("localhost", false);

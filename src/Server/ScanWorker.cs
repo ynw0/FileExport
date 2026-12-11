@@ -74,6 +74,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             ), notices AS (
                 INSERT INTO approval_notification(request_id,user_id,kind)
                 SELECT id,requester_id,status FROM changed WHERE status='ScanBlocked'
+                ON CONFLICT(request_id) DO UPDATE SET kind=EXCLUDED.kind,created_at=clock_timestamp(),read_at=NULL
             )
             INSERT INTO workflow_audit(request_id,action) SELECT id,status FROM changed
             """, request);

@@ -178,6 +178,28 @@ public sealed class PrivateUsbMedia : IDisposable
         return new ExportVolume(current.Disk).Write(files, ct);
     }
 
+    public void EjectIdle(string instance, string serial)
+    {
+        var device = DeviceDiscovery.FindPrivate(instance, serviceSid)
+            ?? throw new IOException("未检测到已绑定的 U 盘，或设备已经弹出。");
+        if (attached is { } active && active.Interface == device && active.Disk.CheckHandle())
+        {
+            if (!string.Equals(active.Disk.Serial, serial, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("U 盘身份与绑定记录不一致。");
+            active.Disk.Flush();
+            CloseAttachment();
+        }
+        else
+        {
+            CloseAttachment();
+            using var disk = new BulkDisk(device);
+            if (!string.Equals(disk.Serial, serial, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("U 盘身份与绑定记录不一致。");
+            disk.Flush();
+        }
+        DeviceDiscovery.Eject(device.DevNode);
+    }
+
     public void Eject(Guid job, string instance, string serial, string attachment)
     {
         var existing = ReadLedger();
