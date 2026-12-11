@@ -96,26 +96,8 @@ public static class UsbProvisioning
         {
             string code = error is Win32Exception native ? $"Windows 错误 {native.NativeErrorCode} (0x{native.NativeErrorCode:X8})" :
                 $"{error.GetType().Name} (0x{error.HResult:X8})";
-            // Expose only explicitly authored device-policy and configuration messages.
-            // Never return arbitrary framework exception text.
-            string reason = error.Message switch
-            {
-                "系统 WinUSB 存在不同安装段或版本，停止安装。" or
-                "系统 WinUSB 驱动列表没有可核验的通用安装项。" or
-                "设备继承的驱动安装项与已核验的 WinUSB 不一致。" or
-                "未找到具有唯一硬件序列号的 USB BOT 存储设备。" or
-                "必须先在输出机禁用 USBSTOR 和 UASPStor 并重启。" or
-                "Windows 仍公开了普通 USB 磁盘接口，停止介质操作。" or
-                "当前 Windows 缺少系统 WinUSB 驱动包。" or
-                "所选设备已变化。" or
-                "Windows 要求重启才能完成 WinUSB 驱动切换。重启后请重新配置该介质。" or
-                "Windows 未确认目标设备使用 WinUSB。" or
-                "Windows 未能启用受保护的设备。" or
-                "Windows 未能隔离目标设备。" or
-                "目标设备仍在运行，停止设备配置。" => error.Message + " ",
-                _ => ""
-            };
-            throw new UsbConfigurationException($"{stage}：{reason}{code}", error);
+            // This method only handles local device configuration; retain its actual error.
+            throw new UsbConfigurationException($"{stage}：{error.Message}（{code}）", error);
         }
     }
 
@@ -250,7 +232,7 @@ public static class UsbProvisioning
         try
         {
             stage("隔离所选设备");
-            Disable(node);
+            Disable(node, requireDisabledProblem: needsDriver);
             stage("配置设备访问权限");
             WriteSecurity(set, ref data);
             if (needsDriver)
@@ -273,7 +255,10 @@ public static class UsbProvisioning
                 node = data.DevInst;
                 if (Candidate(set, ref data) is not { } current || current.HardwareSerial != candidate.HardwareSerial)
                     throw new IOException("所选设备已变化。");
-                Disable(node);
+                stage("检查驱动安装后的设备状态");
+                // DI_INSTALLDISABLED already requests a stopped device. A stopped
+                // devnode need not report CM_PROB_DISABLED immediately after installation.
+                Disable(node, requireDisabledProblem: false);
             }
             stage("验证 WinUSB 驱动");
             if (!ReadText(set, ref data, Service).Equals("WinUSB", StringComparison.OrdinalIgnoreCase))
@@ -333,19 +318,17 @@ public static class UsbProvisioning
         Require(SetupDiSetDeviceRegistryPropertyW(set, ref data, SecuritySddl, sddl, (uint)sddl.Length));
     }
 
-    private static void Disable(uint node)
+    private static void Disable(uint node, bool requireDisabledProblem = true)
     {
         uint result = CM_Get_DevNode_Status(out var status, out var problem, node, 0);
-        if (result != 0) throw new IOException($"无法核对设备状态，PnP 返回 0x{result:X}。");
-        // A failed or stopped storage driver is not the same as a disabled device.
-        if ((status & DeviceStarted) != 0 || problem != DisabledProblem)
-        {
-            result = CM_Disable_DevNode(node, DisablePersist);
-            if (result != 0) throw new IOException($"Windows 未能隔离目标设备，PnP 返回 0x{result:X}。");
-        }
+        if (result != 0) throw new IOException($"读取设备状态失败，CM_Get_DevNode_Status 返回 0x{result:X}。");
+        if ((status & DeviceStarted) == 0 && (!requireDisabledProblem || problem == DisabledProblem))
+            return;
+        result = CM_Disable_DevNode(node, DisablePersist);
+        if (result != 0) throw new IOException($"禁用设备失败，CM_Disable_DevNode 返回 0x{result:X}，原设备问题码 {problem}。");
         result = CM_Get_DevNode_Status(out status, out problem, node, 0);
-        if (result != 0 || (status & DeviceStarted) != 0 || problem != DisabledProblem)
-            throw new IOException($"未确认目标设备已禁用，PnP 返回 0x{result:X}，设备问题码 {problem}。");
+        if (result != 0 || (status & DeviceStarted) != 0 || (requireDisabledProblem && problem != DisabledProblem))
+            throw new IOException($"未确认设备已停止，CM_Get_DevNode_Status 返回 0x{result:X}，设备状态 0x{status:X}，问题码 {problem}。");
     }
 
     private static void RequireSystem()
