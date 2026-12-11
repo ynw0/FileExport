@@ -68,6 +68,15 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
             throw new Exception("Missing keyword from Office document: " + extension);
         Console.WriteLine($"Bundled preview {extension}: PASS ({inspection.Pages} pages)");
     }
+    foreach (var name in new[] { "picture.docx", "picture.xlsx", "picture.pptx", "review.pdf" })
+    {
+        var output = Path.Combine(fixtureRoot, "rendered-" + name);
+        var scan = await ContentInspection.ScanAsync(Path.Combine(fixtureRoot, name), name, output, tools, CancellationToken.None);
+        if (scan.Pages < 1 || !File.Exists(Path.Combine(output, "1.image")))
+            throw new Exception($"Missing pages for {name}: {scan.IncompleteReason}");
+        if (name == "review.pdf" && (!scan.Preview.Contains("Review note") || !scan.Preview.Contains("Engineering")))
+            throw new Exception("PDF preview missing note or saved field value.");
+    }
 }
 
 

@@ -7,6 +7,8 @@ from openpyxl import Workbook
 from pptx import Presentation
 from pptx.util import Pt as SlidePt, Inches
 from PIL import Image, ImageDraw, ImageFont
+from reportlab.pdfgen import canvas
+from openpyxl.drawing.image import Image as SheetImage
 
 out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
@@ -34,3 +36,20 @@ draw.text((150, 300), "DOCUMENT PREVIEW TEST", fill="black", font=font)
 draw.text((150, 420), "FILE EXPORT 12345", fill="black", font=font)
 for ext in ("png", "jpg", "jpeg", "pdf"):
     im.save(out / ("preview." + ext), resolution=160.0)
+
+# 同一张色块图经过三种 Office 排版引擎，便于在页面图中核对。
+picture = out / "mark.png"
+Image.new("RGB", (120, 80), (23, 180, 90)).save(picture)
+doc.add_picture(str(picture))
+doc.save(out / "picture.docx")
+book.active.add_image(SheetImage(str(picture)), "A4")
+book.save(out / "picture.xlsx")
+slide.shapes.add_picture(str(picture), Inches(1), Inches(3))
+slides.save(out / "picture.pptx")
+
+pdf = canvas.Canvas(str(out / "review.pdf"))
+pdf.drawString(60, 720, "PDF review")
+pdf.textAnnotation("Review note", Rect=(60, 600, 90, 630))
+pdf.acroForm.textfield(name="Department", value="Engineering", x=60, y=650, width=180, height=25)
+pdf.showPage()
+pdf.save()

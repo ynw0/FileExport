@@ -2,8 +2,6 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
-using UglyToad.PdfPig;
-using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
 namespace FileExport.Server;
 
@@ -12,7 +10,7 @@ internal sealed record Inspection(string Preview, IReadOnlyList<Finding> Finding
 
 internal static class ContentInspection
 {
-    internal const int RuleVersion = 2;
+    internal const int RuleVersion = 3;
     private static readonly string[] Markers = ["绝密★", "机密★", "秘密★", "工作秘密", "绝密", "机密", "秘密", "内部"];
     private static readonly HashSet<string> TextFormats = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -35,6 +33,14 @@ internal static class ContentInspection
         // 文件名取自申请记录，始终先于原件内容处理。
         var evidence = InspectFileName(name);
         var preview = new StringBuilder();
+        string? textLimit = null;
+        // 文本超过检测预算后仍生成可供人工查看的页面。
+        void CollectText(string content, string location)
+        {
+            if (textLimit is not null || string.IsNullOrWhiteSpace(content)) return;
+            try { Append(content, location, preview, evidence); }
+            catch (InvalidDataException error) { textLimit = error.Message; }
+        }
         try
         {
             string extension = Path.GetExtension(name).ToLowerInvariant();
@@ -70,40 +76,22 @@ internal static class ContentInspection
                     }
                     break;
                 case ".pdf":
-                    using (var document = PdfDocument.Open(source))
-                    {
-                        if (document.NumberOfPages is < 1 or > 128) throw new InvalidDataException("PDF 页数超限。");
-                        var keys = document.Structure.Catalog.CatalogDictionary.Data;
-                        if (document.IsEncrypted || new[] { "Names", "OpenAction", "AA", "AF", "AcroForm", "OCProperties" }
-                            .Any(keys.ContainsKey))
-                            throw new InvalidDataException("PDF 含加密、活动内容、附件或可选图层。");
-                        var info = document.Information;
-                        var metadata = string.Join("\n", info.Title, info.Author, info.Subject, info.Keywords, info.Creator, info.Producer);
-                        if (!string.IsNullOrWhiteSpace(metadata)) Append(metadata, "PDF 文档属性", preview, evidence);
-                        foreach (var page in document.GetPages())
-                        {
-                            if (page.Width is <= 0 or > 1500 || page.Height is <= 0 or > 1500 ||
-                                page.Dictionary.Data.ContainsKey("AF") || page.Dictionary.Data.ContainsKey("AA") ||
-                                page.GetAnnotations().Any())
-                                throw new InvalidDataException("PDF 含未覆盖的页面内容或尺寸超限。");
-                            var content = ContentOrderTextExtractor.GetText(page);
-                            if (!string.IsNullOrWhiteSpace(content))
-                                Append(content, $"第 {page.Number} 页（原文）", preview, evidence);
-                        }
-                    }
+                    incomplete = PdfInspection.Read(source, CollectText, ct);
                     goto default;
                 default:
                     if (DocumentTools.IsOffice(extension))
-                        DocumentTools.InspectOffice(source, extension, (content, location) => Append(content, location, preview, evidence));
+                        incomplete = DocumentTools.InspectOffice(source, extension, CollectText);
                     if (!tools.CanRender(extension))
                         return new(preview.ToString(), evidence, DocumentTools.Supports(extension)
                             ? "服务器缺少此格式所需的检测组件。" : "当前不支持检测此文件格式。");
-                    (pages, incomplete) = await tools.RenderAsync(source, extension, previewDirectory,
-                        (content, location) => Append(content, location, preview, evidence), ct);
+                    var rendered = await tools.RenderAsync(source, extension, previewDirectory,
+                        CollectText, ct);
+                    pages = rendered.Pages;
+                    if (rendered.IncompleteReason is { } reason) incomplete = incomplete is null ? reason : incomplete + " " + reason;
                     break;
             }
 
-            return new(preview.ToString(), evidence, incomplete, pages);
+            return new(preview.ToString(), evidence, textLimit ?? incomplete, pages);
         }
         catch (InvalidDataException error) { return new(preview.ToString(), evidence, error.Message); }
         catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)

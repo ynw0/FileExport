@@ -186,7 +186,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
         return text.ToString();
     }
 
-    internal static void InspectOffice(string source, string extension, Action<string,string> evidence)
+    internal static string? InspectOffice(string source, string extension, Action<string,string> evidence)
     {
         using var zip = ZipFile.OpenRead(source);
         if (zip.Entries.Count is 0 or > 1500 || zip.Entries.Sum(entry => entry.Length) > 80 * 1024 * 1024)
@@ -195,6 +195,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
         if (openDocument) ValidateOpenDocument(zip, mimeType!);
         else if (zip.GetEntry("[Content_Types].xml") is null)
             throw new InvalidDataException("缺少 Office 文档包类型信息。");
+        bool hasPictures = false;
         foreach (var entry in zip.Entries)
         {
             var name = entry.FullName;
@@ -209,6 +210,11 @@ internal sealed class DocumentTools(IConfiguration configuration)
                 !name.EndsWith(".rels", StringComparison.OrdinalIgnoreCase))
             {
                 if (openDocument && name is ("mimetype" or "Thumbnails/thumbnail.png")) continue;
+                if (IsEmbeddedPicture(name, openDocument))
+                {
+                    hasPictures = true;
+                    continue;
+                }
                 if (name.Contains("/media/", StringComparison.OrdinalIgnoreCase) ||
                     !name.StartsWith("docProps/", StringComparison.Ordinal))
                     throw new InvalidDataException("文档含不能逐项核实的内嵌资源。");
@@ -223,13 +229,24 @@ internal sealed class DocumentTools(IConfiguration configuration)
             if (xml.Descendants().Any(node => (string?)node.Attribute("TargetMode") == "External"))
                 throw new InvalidDataException("文档引用外部资源。");
             if (openDocument && xml.Descendants().Any(node => node.Name.LocalName == "encryption-data" ||
-                node.Attributes(XName.Get("href", "http://www.w3.org/1999/xlink")).Any(link => !link.Value.StartsWith('#'))))
+                node.Attributes(XName.Get("href", "http://www.w3.org/1999/xlink")).Any(link =>
+                    !link.Value.StartsWith('#') && !(IsEmbeddedPicture(link.Value, true) && zip.GetEntry(link.Value) is not null))))
                 throw new InvalidDataException("OpenDocument 文档含加密内容或链接资源。");
             if (name.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)) continue;
             // 保留每一个 XML 部件的文本与位置，包括可能未呈现在打印预览中的批注和隐藏表。
             var body = string.Concat(xml.DescendantNodes().OfType<XText>().Select(node => node.Value));
             if (!string.IsNullOrWhiteSpace(body)) evidence(body, name);
         }
+        return hasPictures ? "内嵌图片按页面可见区域检测，裁剪和隐藏部分未检查。" : null;
+    }
+
+    private static bool IsEmbeddedPicture(string path, bool openDocument)
+    {
+        bool media = openDocument ? path.StartsWith("Pictures/", StringComparison.Ordinal) :
+            path.StartsWith("word/media/", StringComparison.Ordinal) || path.StartsWith("xl/media/", StringComparison.Ordinal) ||
+            path.StartsWith("ppt/media/", StringComparison.Ordinal);
+        return media && !path.Contains("..", StringComparison.Ordinal) &&
+            Path.GetExtension(path).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".tif" or ".tiff";
     }
 
     private static void ValidateOpenDocument(ZipArchive zip, string mimeType)
