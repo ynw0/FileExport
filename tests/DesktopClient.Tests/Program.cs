@@ -64,7 +64,13 @@ internal static class Program
             foreach (var caption in required)
                 Assert(buttons.Contains(caption), name + " missing " + caption);
         }
-        Console.WriteLine("Desktop UI: PASS (eight actual screen layouts, button presence, hardware IDs and text contrast)");
+        var (count,spans) = MainWindow.FindPreviewMatches("机密 和 机密★ ABC abc", ["机密","机密★","abc"]);
+        Assert(count==4 && spans[1].Length==3 && spans[3].Length==3,"Keyword highlight, longest literal and case-insensitive search");
+        var limited = MainWindow.FindPreviewMatches("AAA",["a"],2);
+        Assert(limited.Count==3 && limited.Spans.Length==2,"Highlight rendering limit preserves total matches");
+        Assert(MainWindow.PreviewTypeIcon("nested.tar.xz")=="ZIP" && MainWindow.PreviewTypeIcon("report.xlsx")=="XLS" &&
+            MainWindow.PreviewTypeIcon("a",true)=="DIR","Archive type icons");
+        Console.WriteLine("Desktop UI: PASS (eight actual screen layouts, button presence, hardware IDs, text contrast and preview search)");
         app.Shutdown();
     }
 

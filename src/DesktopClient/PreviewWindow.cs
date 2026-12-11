@@ -3,16 +3,20 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Documents;
+using System.Text.RegularExpressions;
 
 namespace FileExport.DesktopClient;
 
 internal sealed partial class MainWindow
 {
     private sealed record PreviewMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
-        bool IsArchive, int Pages, string? IncompleteReason)
+        bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null)
     {
-        public string Size => IsDirectory ? "目录" : Length.ToString("N0") + " B";
-        public string Result => IsDirectory ? "" : IncompleteReason ?? "已检测";
+        public string Size => IsDirectory ? "目录" : Length < 1024 ? Length.ToString("N0") + " B" :
+            Length < 1048576 ? $"{Length / 1024d:N1} KiB" : $"{Length / 1048576d:N1} MiB";
+        public string Result => IsDirectory ? "" : (IncompleteReason is null ? "已检测" : "检测不完整") +
+            (FindingCount is > 0 ? $"，发现 {FindingCount} 处关键词" : "");
     }
 
     private sealed record PreviewSheet(string Name,bool Hidden,string[] Columns,string[][] Rows,bool Truncated)
@@ -23,7 +27,57 @@ internal sealed partial class MainWindow
     private static bool IsArchive(string name) => Path.GetExtension(name).ToLowerInvariant()
         is ".zip" or ".rar" or ".7z" or ".tar" or ".gz" or ".tgz" or ".bz2" or ".tbz" or ".tbz2" or ".xz" or ".txz";
 
-    private async Task<bool> ShowFilePreviewAsync(Window owner, string route, string name, int pages, string? warning, string? member = null)
+    // Icons describe the member type without opening the original file or loading shell extensions.
+    internal static string PreviewTypeIcon(string name, bool folder = false)
+    {
+        if (folder) return "DIR";
+        if (IsArchive(name)) return "ZIP";
+        return Path.GetExtension(name).ToLowerInvariant() switch
+        {
+            ".doc" or ".docx" or ".odt" or ".wps" or ".rtf" => "DOC",
+            ".xls" or ".xlsx" or ".ods" or ".et" or ".csv" or ".tsv" => "XLS",
+            ".ppt" or ".pptx" or ".odp" or ".dps" => "PPT",
+            ".pdf" => "PDF", ".ofd" => "OFD",
+            ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".tif" or ".tiff" or ".webp" or ".svg" or ".ico" => "IMG",
+            ".dwg" or ".dxf" => "CAD", ".step" or ".stp" or ".iges" or ".igs" or ".stl" => "3D",
+            ".mp4" or ".avi" or ".mkv" or ".mov" => "VID", ".mp3" or ".wav" => "AUD",
+            ".html" or ".htm" => "WEB", ".txt" or ".md" or ".log" => "TXT",
+            _ => "FILE"
+        };
+    }
+    private static UIElement PreviewTreeHeader(string name, string type, string? detail = null, bool warning = false)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Children.Add(new Border { Width = 34, Height = 21, CornerRadius = new CornerRadius(2),
+            Background = Brush("Line"), Margin = new Thickness(0, 0, 8, 0),
+            Child = new TextBlock { Text = type, FontSize = 10, FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } });
+        row.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
+        if (detail is not null)
+            row.Children.Add(new TextBlock { Text = detail, Margin = new Thickness(12,0,0,0),
+                Foreground = warning ? Brushes.Firebrick : Brush("Muted"), VerticalAlignment = VerticalAlignment.Center });
+        return row;
+    }
+
+    internal static (int Count, (int Start, int Length)[] Spans) FindPreviewMatches(string text, IEnumerable<string> keywords, int highlightLimit = 5000)
+    {
+        var terms = keywords.Where(word => !string.IsNullOrEmpty(word))
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(word => word.Length).ToArray();
+        if (terms.Length == 0) return (0, []);
+        var pattern = string.Join("|", terms.Select(Regex.Escape));
+        var regex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+        var spans = new List<(int Start,int Length)>();
+        int count = 0;
+        foreach (System.Text.RegularExpressions.Match match in regex.Matches(text))
+        {
+            if (spans.Count < highlightLimit) spans.Add((match.Index,match.Length));
+            count++;
+        }
+        return (count,spans.ToArray());
+    }
+
+    private async Task<bool> ShowFilePreviewAsync(Window owner, string route, string name, int pages, string? warning, string? member = null,
+        string[]? matchedKeywords = null)
     {
         string query = member is null ? "" : "?member=" + Uri.EscapeDataString(member);
         var dialog = new Window { Owner = owner, Title = name + " — 文件预览", Width = Math.Min(1080, SystemParameters.WorkArea.Width), Height = Math.Min(760, SystemParameters.WorkArea.Height),
@@ -79,13 +133,14 @@ internal sealed partial class MainWindow
                 {
                     if (i == parts.Length - 1 && !entry.IsDirectory)
                     {
-                        items.Add(new TreeViewItem { Header = parts[i] + "    " + entry.Size + (entry.IncompleteReason is null ? "" : "    检测未完成"), Tag = entry, ToolTip = entry.Name + "\n" + entry.Result });
+                        items.Add(new TreeViewItem { Header = PreviewTreeHeader(parts[i], PreviewTypeIcon(entry.Name), entry.Size + "    " + entry.Result, entry.IncompleteReason is not null || entry.FindingCount is > 0),
+                            Tag = entry, ToolTip = entry.Name + "\n" + entry.Result + (entry.IncompleteReason is null ? "" : "\n" + entry.IncompleteReason) });
                         break;
                     }
                     prefix += "/" + parts[i];
                     if (!folders.TryGetValue(prefix, out var folder))
                     {
-                        folder = new TreeViewItem { Header = parts[i], IsExpanded = i == 0 };
+                        folder = new TreeViewItem { Header = PreviewTreeHeader(parts[i], PreviewTypeIcon(parts[i], true)), IsExpanded = i == 0 };
                         folders.Add(prefix, folder);
                         items.Add(folder);
                     }
@@ -98,7 +153,7 @@ internal sealed partial class MainWindow
                 if (node.Tag is not PreviewMember row) { node.IsExpanded = !node.IsExpanded; return; }
                 if (!row.HasPreview) { footer.Text = row.IncompleteReason ?? "当前格式无法预览。"; return; }
                 var child = (member is null ? "" : member + ".") + row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.IncompleteReason, child);
+                await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.IncompleteReason, child, matchedKeywords);
             }
             var open = ActionButton("打开", OpenSelected);
             open.IsEnabled = false;
@@ -107,7 +162,8 @@ internal sealed partial class MainWindow
                 var node = tree.SelectedItem as TreeViewItem;
                 var row = node?.Tag as PreviewMember;
                 open.IsEnabled = node is not null && (row is null || row.HasPreview);
-                footer.Text = row is null ? warning ?? "" : row.Name + "    " + row.Size + "    " + row.Result;
+                footer.Text = row is null ? warning ?? "" : row.Name + "    " + row.Size + "    " + row.Result +
+                    (row.IncompleteReason is null ? "" : "\n" + row.IncompleteReason);
             };
             tree.MouseDoubleClick += (_,e) =>
             {
@@ -176,8 +232,35 @@ internal sealed partial class MainWindow
                 else { Show(text); text.Focus(); text.Select(index,find.Text.Length); text.ScrollToLine(text.GetLineIndexFromCharacterIndex(index)); }
                 return Task.CompletedTask;
             }
-            ActionButton("查找", Find);
+            ActionButton("查找下一个", Find);
             find.KeyDown += (_,e)=>{if(e.Key==System.Windows.Input.Key.Enter){_ = Find();e.Handled=true;}};
+            var highlight = new RichTextBox { IsReadOnly = true, IsDocumentEnabled = false,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brushes.White, Visibility = Visibility.Collapsed };
+            content.Children.Add(highlight);
+            Task Highlight(IEnumerable<string> words)
+            {
+                var (count,spans) = FindPreviewMatches(text.Text, words);
+                if (count == 0) { footer.Text = "未找到可高亮的文字。"; return Task.CompletedTask; }
+                var paragraph = new Paragraph { Margin = new Thickness(0) };
+                int offset = 0;
+                foreach (var span in spans)
+                {
+                    if (span.Start > offset) paragraph.Inlines.Add(new Run(text.Text[offset..span.Start]));
+                    paragraph.Inlines.Add(new Run(text.Text.Substring(span.Start,span.Length)) { Background = Brushes.Gold, Foreground = Brushes.Black });
+                    offset = span.Start + span.Length;
+                }
+                if (offset < text.Text.Length) paragraph.Inlines.Add(new Run(text.Text[offset..]));
+                highlight.Document = new FlowDocument(paragraph) { PagePadding = new Thickness(12) };
+                Show(highlight); highlight.ScrollToHome();
+                footer.Text = $"预览文字中共找到 {count} 处。" +
+                    (count > spans.Length ? $"为保持界面响应，仅高亮前 {spans.Length} 处。" : "已高亮全部匹配项。") +
+                    (warning is null ? "" : "\n" + warning);
+                return Task.CompletedTask;
+            }
+            ActionButton("高亮全部", () => Highlight([find.Text]));
+            if (matchedKeywords is { Length: > 0 })
+                ActionButton("高亮检测关键词", () => Highlight(matchedKeywords));
+            ActionButton("原始文字", () => { Show(text); footer.Text = warning ?? ""; return Task.CompletedTask; });
             if (pages > 0)
             {
                 int page = 1;

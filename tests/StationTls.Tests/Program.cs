@@ -81,7 +81,7 @@ var textTest = Path.GetTempFileName();
 try
 {
     var tools = new DocumentTools(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
-    foreach (var extension in new[] { ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".tsv", ".json", ".xml", ".py", ".cs", ".cpp", ".sh", ".js" })
+    foreach (var extension in new[] { ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".tsv", ".json", ".xml", ".py", ".cs", ".cpp", ".sh", ".js", ".kt", ".swift", ".vhdl", ".cu", ".psm1", ".glsl" })
     {
         string content = extension switch
         {

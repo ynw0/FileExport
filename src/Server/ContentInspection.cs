@@ -19,7 +19,10 @@ internal static class ContentInspection
     {
         ".txt", ".csv", ".tsv", ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".json", ".xml",
         ".c", ".h", ".cpp", ".hpp", ".cs", ".java", ".py", ".js", ".ts", ".jsx", ".tsx", ".css",
-        ".go", ".rs", ".rb", ".php", ".sh", ".bat", ".cmd", ".ps1", ".vb", ".toml", ".properties", ".srt"
+        ".go", ".rs", ".rb", ".php", ".sh", ".bat", ".cmd", ".ps1", ".vb", ".toml", ".properties", ".srt",
+        ".kt", ".kts", ".swift", ".m", ".mm", ".lua", ".dart", ".scala", ".groovy", ".gradle",
+        ".pl", ".pm", ".tcl", ".asm", ".s", ".f", ".f90", ".f95", ".v", ".sv", ".vhd", ".vhdl",
+        ".cmake", ".mk", ".psm1", ".psd1", ".hlsl", ".glsl", ".cu", ".cuh", ".r", ".tex", ".rst"
     };
     private const int MaxText = 2_000_000;
     private const int MaxFindings = 20_000;

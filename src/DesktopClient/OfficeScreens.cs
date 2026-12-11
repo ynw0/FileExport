@@ -326,8 +326,9 @@ internal sealed partial class MainWindow
         {
             if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow selected ||
                 (!selected.HasPreview && selected.ScanStatus != "Complete" && selected.PreviewPages == 0)) return;
+            var matches = selected.Findings is { } json ? System.Text.Json.JsonSerializer.Deserialize<Match[]>(json, Gateway.Json) ?? [] : [];
             if (await ShowFilePreviewAsync(this, $"reviews/{row.Id:D}/files/{selected.Id:D}/preview",
-                selected.Name, selected.PreviewPages, selected.ScanMessage))
+                selected.Name, selected.PreviewPages, selected.ScanMessage, matchedKeywords: matches.Select(match => match.Marker).Distinct().ToArray()))
                 opened.Add((row.Id, selected.Id));
         }
         previewButton = Button("查看文件", PreviewFile);
