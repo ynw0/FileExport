@@ -52,6 +52,26 @@ jobs:
           $env:FILEEXPORT_TEST_DOCUMENT_FIXTURES=(Resolve-Path ./document-fixtures).Path
           dotnet run --project tests/StationTls.Tests/StationTls.Tests.csproj -c Release
           if ($LASTEXITCODE -ne 0) { throw 'Bundled document tests failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FileExport-0.2.10-test-documents
+          path: |
+            document-fixtures/*.docx
+            document-fixtures/*.xlsx
+            document-fixtures/*.pptx
+            document-fixtures/*.pdf
+            document-fixtures/*.png
+            document-fixtures/*.jpg
+            document-fixtures/*.jpeg
+            document-fixtures/*.html
+            document-fixtures/*.txt
+            document-fixtures/*.csv
+            document-fixtures/*.zip
+            document-fixtures/*.7z
+            document-fixtures/*.tar
+            document-fixtures/*.gz
+          if-no-files-found: warn
       - name: Obtain signed PostgreSQL installer
         shell: pwsh
         run: |

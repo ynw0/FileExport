@@ -101,7 +101,8 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
         if (name == "annotated.pdf" && (!inspection.Findings.Any(f => f.Marker == "工作秘密" && f.Location.Contains("批注")) ||
             !inspection.Findings.Any(f => f.Marker == "机密" && f.Location.Contains("表单")) ||
             !inspection.Preview.Contains("FORM VALUE 123")))
-            throw new Exception("PDF comment or form content missing.");
+            throw new Exception("PDF comment or form content missing. Synthetic test findings: " +
+                System.Text.Json.JsonSerializer.Serialize(inspection.Findings) + "\nExtracted text:\n" + inspection.Preview);
         if (extension is ".docx" or ".xlsx" or ".pptx" &&
             !inspection.Findings.Any(f => f.Marker == "内部"))
             throw new Exception("Missing keyword from Office document: " + extension);

@@ -68,9 +68,13 @@ internal static class ContentInspection
                             if (!string.IsNullOrWhiteSpace(content))
                                 Append(content, $"第 {page.Number} 页（原文）", preview, evidence);
                             int index = 0;
-                            foreach (var annotation in page.GetAnnotations())
+                            if (!page.Dictionary.Data.TryGetValue("Annots", out var annots)) continue;
+                            if (ResolvePdf(document, annots) is not ArrayToken annotations)
+                                throw new InvalidDataException("PDF 批注列表无法读取。");
+                            foreach (var annotation in annotations.Data)
                             {
-                                var dictionary = annotation.AnnotationDictionary;
+                                if (ResolvePdf(document, annotation) is not DictionaryToken dictionary)
+                                    throw new InvalidDataException("PDF 批注无法读取。");
                                 var subtype = dictionary.Data.TryGetValue("Subtype", out var type)
                                     ? ResolvePdf(document, type) as NameToken : null;
                                 if (subtype?.Data is not ("Text" or "FreeText" or "Highlight" or "Underline" or "Squiggly" or
@@ -139,6 +143,19 @@ internal static class ContentInspection
         return token;
     }
 
+    // PDF text strings may be literal or hexadecimal. Decode the Unicode BOM
+    // directly from the stored bytes instead of relying on a token's display string.
+    private static string DecodePdfText(ReadOnlySpan<byte> bytes, string fallback)
+    {
+        if (bytes.StartsWith(new byte[] { 0xFE, 0xFF }))
+            return Encoding.BigEndianUnicode.GetString(bytes[2..]);
+        if (bytes.StartsWith(new byte[] { 0xFF, 0xFE }))
+            return Encoding.Unicode.GetString(bytes[2..]);
+        if (bytes.StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }))
+            return StrictUtf8.GetString(bytes[3..]);
+        return fallback;
+    }
+
     private static void AppendPdfValues(PdfDocument document, DictionaryToken dictionary, string[] keys,
         string location, Action<string,string> evidence)
     {
@@ -147,8 +164,8 @@ internal static class ContentInspection
             if (depth > 32) throw new InvalidDataException("PDF 字段内容无法读取。");
             switch (ResolvePdf(document, token))
             {
-                case StringToken text: evidence(text.Data, label); break;
-                case HexToken hex: evidence(hex.Data, label); break;
+                case StringToken text: evidence(DecodePdfText(text.GetBytes(), text.Data), label); break;
+                case HexToken hex: evidence(DecodePdfText(hex.Bytes, hex.Data), label); break;
                 case NameToken name: evidence(name.Data, label); break;
                 case ArrayToken array:
                     foreach (var item in array.Data) Visit(item, label, depth + 1);

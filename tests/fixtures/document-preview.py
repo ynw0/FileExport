@@ -51,15 +51,26 @@ slides.save(out / "embedded.pptx")
 pdf = pymupdf.open()
 page = pdf.new_page()
 page.insert_text((55, 90), "ANNOTATED PDF TEST", fontsize=24)
-page.add_text_annot((70, 130), "工作秘密 - comment text")
-page.add_highlight_annot(pymupdf.Rect(55, 65, 300, 96)).set_info(content="秘密")
+note = page.add_text_annot((70, 130), "工作秘密 - comment text")
+highlight = page.add_highlight_annot(pymupdf.Rect(55, 65, 300, 96))
+highlight.set_info(content="秘密")
+# PDF text strings use a UTF-16BE BOM for non-ASCII content. Explicitly write
+# canonical strings so fixture generation does not depend on a library version's encoding.
+def pdf_unicode(text):
+    return "<FEFF" + text.encode("utf-16-be").hex().upper() + ">"
+pdf.xref_set_key(note.xref, "Contents", pdf_unicode("工作秘密 - comment text"))
+pdf.xref_set_key(highlight.xref, "Contents", pdf_unicode("秘密"))
 field = pymupdf.Widget()
 field.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
-field.field_name = "机密"
+field.field_name = "classification"
 field.field_value = "FORM VALUE 123"
 field.rect = pymupdf.Rect(60, 220, 340, 255)
 field.text_fontsize = 18
 page.add_widget(field)
+page = pdf.reload_page(page)
+widget = next(page.widgets())
+pdf.xref_set_key(widget.xref, "T", pdf_unicode("机密"))
+pdf.xref_set_key(widget.xref, "TU", pdf_unicode("内部资料分类"))
 pdf.save(out / "annotated.pdf")
 pdf.close()
 
@@ -73,3 +84,18 @@ for name, mode in (("documents.tar", "w"), ("documents.tar.gz", "w:gz")):
         archive.add(out / "preview.docx", arcname="folder/preview.docx")
 subprocess.run([r"C:\Program Files\7-Zip\7z.exe", "a", "-t7z",
                 str((out / "documents.7z").resolve()), "preview.docx"], cwd=out, check=True)
+
+(out / "report.html").write_text("<!doctype html><html lang='zh-CN'><meta charset='utf-8'><h1>设备检测报告</h1><p>内部测试样本，不含真实业务数据。</p><table><tr><th>项目</th><th>结果</th></tr><tr><td>温度</td><td>合格</td></tr></table></html>", encoding="utf-8")
+(out / "readme.txt").write_text("FileExport 测试文件\n内部测试样本，不含真实业务数据。\n", encoding="utf-8")
+(out / "list.csv").write_text("设备,数量,备注\n设备A,2,内部测试\n设备B,1,合格\n", encoding="utf-8")
+with zipfile.ZipFile(out / "nested.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    archive.write(out / "report.html", "reports/report.html")
+    archive.write(out / "documents.zip", "attachments/documents.zip")
+    archive.write(out / "annotated.pdf", "reports/annotated.pdf")
+with zipfile.ZipFile(out / "mixed.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    archive.write(out / "embedded.docx", "office/embedded.docx")
+    archive.write(out / "embedded.xlsx", "office/embedded.xlsx")
+    archive.write(out / "embedded.pptx", "office/embedded.pptx")
+    archive.write(out / "annotated.pdf", "pdf/annotated.pdf")
+    archive.write(out / "preview.png", "images/preview.png")
+    archive.write(out / "nested.zip", "nested.zip")
