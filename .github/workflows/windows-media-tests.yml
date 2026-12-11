@@ -34,7 +34,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           foreach ($component in @(@('Server','server'),@('DesktopClient','desktop'),@('StationService','station'))) {
-            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.12
+            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.13
             if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
           }
       - name: Bundle offline document tools
@@ -57,7 +57,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: FileExport-0.2.12-test-documents
+          name: FileExport-0.2.13-test-documents
           path: |
             document-fixtures/*.docx
             document-fixtures/*.xlsx
@@ -78,6 +78,12 @@ jobs:
             document-fixtures/*.odt
             document-fixtures/*.ods
             document-fixtures/*.odp
+            document-fixtures/*.gif
+            document-fixtures/*.tiff
+            document-fixtures/*.webp
+            document-fixtures/*.ico
+            document-fixtures/*.bz2
+            document-fixtures/*.xz
             !document-fixtures/rendered-*/**
           if-no-files-found: warn
       - name: Obtain signed PostgreSQL installer
@@ -98,13 +104,13 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' }
           }
-          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.12
-          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.12.exe
-          Rename-Item $exe.FullName 'FileExport-TEST-Setup-x64-0.2.12.exe'
-          Get-FileHash ./dist/FileExport-TEST-Setup-x64-0.2.12.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-TEST-Setup-x64-0.2.12.exe" } | Set-Content ./dist/SHA256.txt
+          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.13
+          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.13.exe
+          Rename-Item $exe.FullName 'FileExport-TEST-Setup-x64-0.2.13.exe'
+          Get-FileHash ./dist/FileExport-TEST-Setup-x64-0.2.13.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-TEST-Setup-x64-0.2.13.exe" } | Set-Content ./dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: FileExport-TEST-Setup-x64-0.2.12
+          name: FileExport-TEST-Setup-x64-0.2.13
           path: dist/*
           compression-level: 0
           if-no-files-found: error

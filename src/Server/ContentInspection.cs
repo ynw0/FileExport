@@ -17,7 +17,9 @@ internal static class ContentInspection
     private static readonly string[] Markers = ["绝密★", "机密★", "秘密★", "工作秘密", "绝密", "机密", "秘密", "内部"];
     private static readonly HashSet<string> TextFormats = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".txt", ".csv", ".tsv", ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".json", ".xml"
+        ".txt", ".csv", ".tsv", ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".json", ".xml",
+        ".c", ".h", ".cpp", ".hpp", ".cs", ".java", ".py", ".js", ".ts", ".jsx", ".tsx", ".css",
+        ".go", ".rs", ".rb", ".php", ".sh", ".bat", ".cmd", ".ps1", ".vb", ".toml", ".properties", ".srt"
     };
     private const int MaxText = 2_000_000;
     private const int MaxFindings = 20_000;
@@ -50,6 +52,11 @@ internal static class ContentInspection
                 case ".tar":
                 case ".gz":
                 case ".tgz":
+                case ".bz2":
+                case ".tbz":
+                case ".tbz2":
+                case ".xz":
+                case ".txz":
                     return await ArchivePreview.ScanAsync(source, name, previewDirectory, tools, evidence,
                         budget ?? new ArchiveBudget(), depth, ct);
                 case ".pdf":
@@ -196,8 +203,7 @@ internal static class ContentInspection
         const int maxHtml = 32 * 1024 * 1024;
         using var input = File.OpenRead(source);
         if (input.Length > maxHtml) throw new InvalidDataException("HTML 文件超过 32 MiB，无法完成文本检测。");
-        using var reader = new StreamReader(input, StrictUtf8, detectEncodingFromByteOrderMarks: true);
-        string raw = reader.ReadToEnd();
+        string raw = ReadText(input, maxHtml);
         AddMatches(raw, "HTML 源代码", evidence);
         var document = new HtmlAgilityPack.HtmlDocument();
         document.LoadHtml(raw);
@@ -214,13 +220,42 @@ internal static class ContentInspection
         if (visible.Length > previewLimit) preview.AppendLine("预览已截取；关键词检测覆盖全部正文。");
     }
 
+    internal static string ReadText(Stream input, int maxBytes)
+    {
+        using var output = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        int count;
+        while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            if (output.Length + count > maxBytes) throw new InvalidDataException("文本超过检测预算。");
+            output.Write(buffer, 0, count);
+        }
+        var bytes = output.ToArray().AsSpan();
+        if (bytes.StartsWith(new byte[] { 0xEF,0xBB,0xBF })) return StrictUtf8.GetString(bytes[3..]);
+        if (bytes.StartsWith(new byte[] { 0xFF,0xFE,0,0 })) return new UTF32Encoding(false,true,true).GetString(bytes[4..]);
+        if (bytes.StartsWith(new byte[] { 0,0,0xFE,0xFF })) return new UTF32Encoding(true,true,true).GetString(bytes[4..]);
+        if (bytes.StartsWith(new byte[] { 0xFF,0xFE })) return new UnicodeEncoding(false,true,true).GetString(bytes[2..]);
+        if (bytes.StartsWith(new byte[] { 0xFE,0xFF })) return new UnicodeEncoding(true,true,true).GetString(bytes[2..]);
+        // UTF-16 without a BOM is identifiable for ASCII-heavy source text.
+        if (bytes.Length >= 4 && bytes.Length % 2 == 0)
+        {
+            int even = 0, odd = 0, sample = Math.Min(bytes.Length, 4096);
+            for (int i = 0; i < sample; i += 2) { if (bytes[i] == 0) even++; if (bytes[i+1] == 0) odd++; }
+            if (odd > sample / 8 && even == 0) return new UnicodeEncoding(false,false,true).GetString(bytes);
+            if (even > sample / 8 && odd == 0) return new UnicodeEncoding(true,false,true).GetString(bytes);
+        }
+        try { return StrictUtf8.GetString(bytes); }
+        catch (DecoderFallbackException)
+        {
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            return Encoding.GetEncoding(54936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback).GetString(bytes);
+        }
+    }
+
     private static void InspectText(Stream input, string extension, string location, StringBuilder preview, List<Finding> evidence)
     {
-        using var reader = new StreamReader(input, StrictUtf8, detectEncodingFromByteOrderMarks: false);
-        var buffer = new char[MaxText + 1 - preview.Length];
-        int read = reader.ReadBlock(buffer);
-        // 按全文预算读取，多出一个字符即可识别超限。UTF-8 BOM 只在文件开头剔除。
-        var text = new string(buffer, 0, read).TrimStart('\uFEFF');
+        var text = ReadText(input, MaxText * 4);
+        if (text.Length > MaxText - preview.Length) throw new InvalidDataException("文件正文超过检测预算。");
         if (text.Any(c => char.IsControl(c) && c is not ('\t' or '\r' or '\n')))
             throw new InvalidDataException("文本包含无法预览的控制字符。");
         Append(text, location, preview, evidence);

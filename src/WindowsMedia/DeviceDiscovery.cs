@@ -195,8 +195,9 @@ internal static class DeviceDiscovery
         var result = CM_Request_Device_EjectW(devNode, out var veto, name, 256, 0);
         if (result != 0)
         {
-            string reason = veto switch { 2 => "应用程序拒绝", 3 => "服务正在使用", 4 => "设备仍有打开的句柄",
-                5 => "设备正在使用", 6 => "驱动程序拒绝", 8 => "设备不支持当前弹出请求", 10 => "权限不足", _ => $"拒绝类型 {veto}" };
+            string reason = veto switch { 2 => "设备句柄正在关闭", 3 => "应用程序正在使用", 4 => "服务正在使用",
+                5 => "设备仍有打开的句柄", 6 => "设备拒绝弹出", 7 => "驱动程序拒绝", 8 => "设备不支持当前弹出请求",
+                9 => "电源不足", 10 => "设备不能停用", 12 => "权限不足", 13 => "设备已移除", _ => $"拒绝类型 {veto}" };
             throw new IOException($"Windows 无法安全弹出 U 盘：{reason}（PnP 0x{result:X}，{name}）。");
         }
     }

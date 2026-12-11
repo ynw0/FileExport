@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
+using ImageMagick;
 
 namespace FileExport.Server;
 
@@ -18,13 +19,17 @@ internal sealed class DocumentTools(IConfiguration configuration)
 
     internal static bool IsOffice(string extension) =>
         extension is ".docx" or ".xlsx" or ".pptx" || OpenDocumentTypes.ContainsKey(extension);
-    internal static bool IsImage(string extension) => extension is ".png" or ".jpeg" or ".jpg" or ".bmp";
+    internal static bool IsImage(string extension) => extension is ".png" or ".jpeg" or ".jpg" or ".bmp" or
+        ".gif" or ".tif" or ".tiff" or ".webp" or ".ico";
+    private static bool IsExtraImage(string extension) => extension is ".gif" or ".tif" or ".tiff" or ".webp" or ".ico";
+    internal static bool IsLegacyOffice(string extension) => extension is ".doc" or ".xls" or ".ppt" or ".rtf" or ".wps" or ".et" or ".dps";
+    internal static bool IsDrawing(string extension) => extension is ".svg" or ".dxf";
 
     internal bool CanRender(string extension) => extension switch
     {
         ".pdf" => HasTool("PdfRaster"),
         _ when IsImage(extension) => true,
-        _ when IsOffice(extension) => HasTool("OfficeConvert") && HasTool("PdfRaster"),
+        _ when IsOffice(extension) || IsLegacyOffice(extension) || IsDrawing(extension) => HasTool("OfficeConvert") && HasTool("PdfRaster"),
         _ => false
     };
 
@@ -38,10 +43,19 @@ internal sealed class DocumentTools(IConfiguration configuration)
             string source = Path.Combine(work, "source" + extension);
             File.Copy(original, source);
             var embeddedImages = new List<(string Path, string Location)>();
-            if (IsOffice(extension))
+            if (IsOffice(extension) || IsLegacyOffice(extension) || IsDrawing(extension))
             {
-                InspectOffice(source, extension, work, evidence, incomplete, embeddedImages);
-                var profile = new Uri(Path.Combine(work, "profile") + Path.DirectorySeparatorChar).AbsoluteUri;
+                if (IsOffice(extension)) InspectOffice(source, extension, work, evidence, incomplete, embeddedImages);
+                else
+                {
+                    incomplete("此格式已提供页面预览，但原文件的隐藏内容及嵌入对象尚不能完整检测。");
+                    if (extension == ".svg") InspectSvg(source, evidence);
+                }
+                string profileDirectory = Path.Combine(work, "profile");
+                Directory.CreateDirectory(Path.Combine(profileDirectory, "user"));
+                File.WriteAllText(Path.Combine(profileDirectory, "user", "registrymodifications.xcu"),
+                    """<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item></oor:items>""");
+                var profile = new Uri(profileDirectory + Path.DirectorySeparatorChar).AbsoluteUri;
                 await RunAsync("OfficeConvert", [
                     "-env:UserInstallation=" + profile, "--headless", "--norestore",
                     "--convert-to", "pdf", "--outdir", work, source
@@ -55,6 +69,10 @@ internal sealed class DocumentTools(IConfiguration configuration)
                 await RunAsync("PdfRaster", ["-r", "160", "-scale-to", "2200", "-l", "129", "-png",
                     source, Path.Combine(work, "page")], ct);
                 images = Directory.GetFiles(work, "page-*.png").OrderBy(PageNumber).ToArray();
+            }
+            else if (IsExtraImage(extension))
+            {
+                images = RenderImageFrames(source, extension, work, "frame", incomplete, evidence);
             }
             else
             {
@@ -156,6 +174,61 @@ internal sealed class DocumentTools(IConfiguration configuration)
     private static int PageNumber(string path) =>
         int.Parse(Path.GetFileNameWithoutExtension(path).Split('-')[^1], CultureInfo.InvariantCulture);
 
+    private static void InspectSvg(string source, Action<string,string> evidence)
+    {
+        using var reader = XmlReader.Create(source, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+        var xml = XDocument.Load(reader);
+        if (xml.Root?.Name.LocalName != "svg") throw new InvalidDataException("SVG 文件结构无效。");
+        foreach (var element in xml.Descendants())
+        {
+            if (element.Name.LocalName is "script" or "foreignObject" ||
+                element.Attributes().Any(a => a.Name.LocalName.StartsWith("on", StringComparison.OrdinalIgnoreCase) ||
+                    (a.Name.LocalName == "href" && !a.Value.StartsWith('#')) ||
+                    a.Value.Contains("url(", StringComparison.OrdinalIgnoreCase) && !a.Value.Contains("url(#", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("SVG 含活动内容或外部资源。");
+            if (element.Name.LocalName == "style" && (element.Value.Contains("@import", StringComparison.OrdinalIgnoreCase) ||
+                element.Value.Contains("url(", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("SVG 含外部样式资源。");
+        }
+        evidence(xml.ToString(SaveOptions.DisableFormatting), "SVG 原文");
+    }
+
+    private static string[] RenderImageFrames(string source, string extension, string work, string prefix,
+        Action<string> incomplete, Action<string,string> evidence)
+    {
+        var format = extension switch
+        {
+            ".gif" => MagickFormat.Gif, ".tif" or ".tiff" => MagickFormat.Tiff,
+            ".webp" => MagickFormat.WebP, ".ico" => MagickFormat.Ico,
+            _ => throw new InvalidDataException("图像类型不受支持。")
+        };
+        ResourceLimits.Width = 20000;
+        ResourceLimits.Height = 20000;
+        ResourceLimits.ListLength = 129;
+        ResourceLimits.Memory = 512UL * 1024 * 1024;
+        ResourceLimits.Disk = 512UL * 1024 * 1024;
+        var settings = new MagickReadSettings { Format = format };
+        using var collection = new MagickImageCollection();
+        collection.Ping(source, settings);
+        if (collection.Count is < 1 or > 128 || collection.Sum(frame => (long)frame.Width * frame.Height) > 120_000_000)
+            throw new InvalidDataException("图像帧数或像素总量超过预览限制。");
+        collection.Clear();
+        collection.Read(source, settings);
+        if (extension is ".gif" or ".webp" && collection.Count > 1) collection.Coalesce();
+        var output = new List<string>();
+        foreach (var frame in collection)
+        {
+            if (frame.Comment is { Length: > 0 } comment) evidence(comment, "图像备注");
+            frame.AutoOrient();
+            frame.BackgroundColor = MagickColors.White;
+            frame.Alpha(AlphaOption.Remove);
+            string target = Path.Combine(work, $"{prefix}-{output.Count+1}.png");
+            frame.Write(target, MagickFormat.Png);
+            output.Add(target);
+        }
+        return output.ToArray();
+    }
+
     private static void ValidateImage(string path, string extension)
     {
         using var input = File.OpenRead(path);
@@ -245,8 +318,16 @@ internal sealed class DocumentTools(IConfiguration configuration)
                     {
                         var image = Path.Combine(work, $"embedded-{images.Count}{imageExtension}");
                         entry.ExtractToFile(image);
-                        ValidateImage(image, imageExtension);
-                        images.Add((image, name));
+                        if (IsExtraImage(imageExtension))
+                        {
+                            foreach (var frame in RenderImageFrames(image, imageExtension, work, $"embedded-frame-{images.Count}", incomplete, evidence))
+                                images.Add((frame, name));
+                        }
+                        else
+                        {
+                            ValidateImage(image, imageExtension);
+                            images.Add((image, name));
+                        }
                     }
                     else incomplete($"Office 内嵌图片 {name} 尚不能独立检测。");
                     continue;

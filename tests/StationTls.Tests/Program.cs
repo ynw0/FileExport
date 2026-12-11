@@ -70,7 +70,7 @@ var textTest = Path.GetTempFileName();
 try
 {
     var tools = new DocumentTools(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
-    foreach (var extension in new[] { ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".tsv", ".json", ".xml" })
+    foreach (var extension in new[] { ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".tsv", ".json", ".xml", ".py", ".cs", ".cpp", ".sh", ".js" })
     {
         string content = extension switch
         {
@@ -86,6 +86,13 @@ try
     Console.WriteLine("Extended text formats and escaped JSON/XML: PASS");
 }
 finally { File.Delete(textTest); }
+System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+foreach (var encoding in new[] { System.Text.Encoding.GetEncoding("GB18030"), System.Text.Encoding.Unicode, System.Text.Encoding.BigEndianUnicode })
+{
+    using var stream = new MemoryStream(encoding.GetPreamble().Concat(encoding.GetBytes("文件包含机密")).ToArray());
+    if (ContentInspection.ReadText(stream,4096)!="文件包含机密") throw new Exception("Text encoding failed: "+encoding.WebName);
+}
+Console.WriteLine("GB18030 and UTF-16 decoding: PASS");
 
 var archiveTest = Path.Combine(Path.GetTempPath(), "fileexport-archive-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(archiveTest);
@@ -131,7 +138,7 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
         });
     var tools = new DocumentTools(configuration.Build());
     foreach (var name in new[] { "preview.docx", "preview.xlsx", "preview.pptx", "preview.pdf", "preview.png", "preview.jpg", "preview.jpeg",
-        "embedded.docx", "embedded.xlsx", "embedded.pptx", "annotated.pdf", "preview.bmp", "preview.odt", "preview.ods", "preview.odp" })
+        "embedded.docx", "embedded.xlsx", "embedded.pptx", "annotated.pdf", "preview.bmp", "preview.odt", "preview.ods", "preview.odp", "preview.gif", "preview.tiff", "preview.webp", "preview.ico" })
     {
         var extension = Path.GetExtension(name);
         var source = Path.Combine(fixtureRoot, name);
@@ -166,7 +173,7 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
             throw new Exception("Preview should work without OCR: " + name);
     }
     Console.WriteLine("Rendering without OCR: PASS");
-    foreach (var name in new[] { "documents.zip", "documents.7z", "documents.tar", "documents.tar.gz", "documents.tgz" })
+    foreach (var name in new[] { "documents.zip", "documents.7z", "documents.tar", "documents.tar.gz", "documents.tgz", "documents.tar.bz2", "documents.tar.xz" })
     {
         var directory = Path.Combine(fixtureRoot,"rendered-"+name);
         var result = await ContentInspection.ScanAsync(Path.Combine(fixtureRoot,name), name, directory, tools, CancellationToken.None);
@@ -179,7 +186,7 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
             throw new Exception($"Archive document render failed: {name}: {result.IncompleteReason}");
         Console.WriteLine("Archive document preview: PASS (" + name + ")");
     }
-    foreach (var name in new[] { "readme.txt.gz", "header-name.gz" })
+    foreach (var name in new[] { "readme.txt.gz", "header-name.gz", "readme.txt.bz2", "readme.txt.xz" })
     {
         var directory = Path.Combine(fixtureRoot,"rendered-"+name);
         var result = await ContentInspection.ScanAsync(Path.Combine(fixtureRoot,name), name, directory, tools, CancellationToken.None);

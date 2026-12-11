@@ -34,18 +34,24 @@ internal static class ArchivePreview
         try
         {
             using var original = File.OpenRead(source);
-            bool gzip = original.ReadByte() == 0x1f && original.ReadByte() == 0x8b;
+            var signature = new byte[6];
+            int signatureSize = original.ReadAtLeast(signature, signature.Length, throwOnEndOfStream: false);
+            bool gzip = signatureSize >= 2 && signature[0] == 0x1f && signature[1] == 0x8b;
+            bool bzip = signatureSize >= 3 && signature.AsSpan(0,3).SequenceEqual("BZh"u8);
+            bool xz = signatureSize == 6 && signature.AsSpan().SequenceEqual(new byte[]{0xFD,0x37,0x7A,0x58,0x5A,0});
             original.Position = 0;
             string archiveSource = source;
-            if (gzip)
+            if (gzip || bzip || xz)
             {
-                string? storedName = ReadGzipName(original);
+                string? storedName = gzip ? ReadGzipName(original) : null;
                 original.Position = 0;
                 // A gzip stream may wrap a TAR archive or one ordinary file.
                 // Unwrap it once, then use the same member preview pipeline.
                 long remaining = ArchiveBudget.MaxExpanded - budget.Expanded;
                 await using (var output = File.Create(unwrapped))
-                using (var decoded = new GZipStream(original, CompressionMode.Decompress, leaveOpen: true))
+                using (Stream decoded = gzip ? new GZipStream(original, CompressionMode.Decompress, leaveOpen: true) :
+                    bzip ? SharpCompress.Compressors.BZip2.BZip2Stream.Create(original, SharpCompress.Compressors.CompressionMode.Decompress, leaveOpen: true) :
+                    new SharpCompress.Compressors.Xz.XZStream(original))
                 {
                     var buffer = new byte[64 * 1024];
                     int read;

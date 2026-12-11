@@ -143,3 +143,17 @@ frame.addElement(box)
 slide.addElement(frame)
 odp.presentation.addElement(slide)
 odp.save(str(out / "preview.odp"))
+
+# Raster formats, including multipage TIFF and animated GIF.
+im.save(out / "preview.gif", save_all=True, append_images=[im.copy()], duration=150)
+im.save(out / "preview.tiff", save_all=True, append_images=[im.copy()])
+im.save(out / "preview.webp", lossless=True)
+icon = Image.new("RGB", (256,256), "white")
+icon_draw = ImageDraw.Draw(icon)
+icon_draw.text((12,90),"TEST",font=ImageFont.truetype(r"C:\Windows\Fonts\arial.ttf",56),fill="black")
+icon.save(out / "preview.ico", sizes=[(256,256)])
+import bz2
+import lzma
+for ext, compress in (("bz2",bz2.compress),("xz",lzma.compress)):
+    (out / ("documents.tar."+ext)).write_bytes(compress((out / "documents.tar").read_bytes()))
+    (out / ("readme.txt."+ext)).write_bytes(compress((out / "readme.txt").read_bytes()))

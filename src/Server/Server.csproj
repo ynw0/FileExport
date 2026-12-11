@@ -14,6 +14,7 @@
     <PackageReference Include="HtmlAgilityPack" Version="1.13.1" />
     <PackageReference Include="SharpCompress" Version="0.50.8" />
     <PackageReference Include="ClosedXML" Version="0.105.0" />
+    <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="15.1.2" />
     <ProjectReference Include="../MediaPolicy/MediaPolicy.csproj" />
   </ItemGroup>
 </Project>

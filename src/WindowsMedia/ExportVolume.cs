@@ -193,7 +193,7 @@ internal sealed class ExportVolume
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
-            using var input = fs.OpenFile(@"" + file.Name, FileMode.Open, FileAccess.Read);
+            using var input = fs.OpenFile(@"\" + file.Name, FileMode.Open, FileAccess.Read);
             if (input.Length != file.Length || Convert.ToHexString(SHA256.HashData(input)) != file.Sha256)
                 return false;
         }

@@ -16,7 +16,7 @@ internal sealed partial class MainWindow
     }
 
     private static bool IsArchive(string name) => Path.GetExtension(name).ToLowerInvariant()
-        is ".zip" or ".rar" or ".7z" or ".tar" or ".gz" or ".tgz";
+        is ".zip" or ".rar" or ".7z" or ".tar" or ".gz" or ".tgz" or ".bz2" or ".tbz" or ".tbz2" or ".xz" or ".txz";
 
     private async Task<bool> ShowFilePreviewAsync(Window owner, string route, string name, int pages, string? warning, string? member = null)
     {
@@ -74,7 +74,7 @@ internal sealed partial class MainWindow
                 {
                     if (i == parts.Length - 1 && !entry.IsDirectory)
                     {
-                        items.Add(new TreeViewItem { Header = parts[i] + "    " + entry.Size, Tag = entry, ToolTip = entry.Name });
+                        items.Add(new TreeViewItem { Header = parts[i] + "    " + entry.Size + (entry.IncompleteReason is null ? "" : "    检测未完成"), Tag = entry, ToolTip = entry.Name + "\n" + entry.Result });
                         break;
                     }
                     prefix += "/" + parts[i];
@@ -121,11 +121,25 @@ internal sealed partial class MainWindow
             var text = new TextBox { Text = await api.GetTextAsync(route + query), IsReadOnly = true, AcceptsReturn = true,
                 TextWrapping = TextWrapping.Wrap, VerticalContentAlignment = VerticalAlignment.Top,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var find = new TextBox { Width = 130, ToolTip = "查找文字" };
+            tools.Children.Add(find);
+            ActionButton("查找", () =>
+            {
+                if (find.Text.Length == 0) return Task.CompletedTask;
+                int start = text.SelectionStart + text.SelectionLength;
+                int index = text.Text.IndexOf(find.Text, Math.Min(start,text.Text.Length), StringComparison.OrdinalIgnoreCase);
+                if (index < 0) index = text.Text.IndexOf(find.Text, StringComparison.OrdinalIgnoreCase);
+                if (index < 0) footer.Text = "未找到文字。";
+                else { text.Visibility = Visibility.Visible; text.Focus(); text.Select(index,find.Text.Length); text.ScrollToLine(text.GetLineIndexFromCharacterIndex(index)); }
+                return Task.CompletedTask;
+            });
             var image = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
+
             var scroll = new ScrollViewer { Content = image, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brushes.Gainsboro, Visibility = Visibility.Collapsed };
             var content = new Grid(); content.Children.Add(text); content.Children.Add(scroll);
             panel.Children.Add(content);
+            text.IsVisibleChanged += (_,_) => { if (text.IsVisible) { foreach (var child in content.Children.OfType<ScrollViewer>()) child.Visibility = Visibility.Collapsed; } };
             if (pages > 0)
             {
                 int page = 1;
@@ -151,9 +165,65 @@ internal sealed partial class MainWindow
                 ActionButton("文字与批注", () => { scroll.Visibility = Visibility.Collapsed; text.Visibility = Visibility.Visible; return Task.CompletedTask; });
                 ActionButton("放大", () => { image.Width = Math.Max(100, double.IsNaN(image.Width) ? image.ActualWidth : image.Width) * 1.25; return Task.CompletedTask; });
                 ActionButton("缩小", () => { image.Width = Math.Max(100, (double.IsNaN(image.Width) ? image.ActualWidth : image.Width) / 1.25); return Task.CompletedTask; });
+                var rotation = new RotateTransform(0);
+                image.LayoutTransform = rotation;
+                ActionButton("旋转", () => { rotation.Angle = (rotation.Angle+90)%360; return Task.CompletedTask; });
+                scroll.PreviewMouseWheel += (_,e) =>
+                {
+                    if ((System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == 0) return;
+                    image.Width = Math.Clamp((double.IsNaN(image.Width) ? image.ActualWidth : image.Width) * (e.Delta>0?1.15:1/1.15),100,12000);
+                    e.Handled = true;
+                };
                 ActionButton("原始大小", () => { if (image.Source is BitmapSource bitmap) image.Width = bitmap.PixelWidth; return Task.CompletedTask; });
                 ActionButton("适合窗口", () => { image.Width = Math.Max(100, scroll.ViewportWidth - 16); return Task.CompletedTask; });
                 dialog.Loaded += (_,_) => image.Width = Math.Max(100, scroll.ViewportWidth - 16);
+                if (pages > 1)
+                {
+                    var pageSelect = new ComboBox { Width = 72, ItemsSource = Enumerable.Range(1,pages), SelectedIndex = 0,
+                        ToolTip = "跳转页面" };
+                    tools.Children.Add(pageSelect);
+                    pageSelect.SelectionChanged += async (_,_) =>
+                    {
+                        if (busy || pageSelect.SelectedItem is not int number || number == page) return;
+                        busy = true;
+                        try { await LoadPage(number); } catch(Exception error) { footer.Text = error.Message; }
+                        finally { busy = false; }
+                    };
+                    var thumbnails = new ListBox { Width = 125, Background = Brushes.WhiteSmoke };
+                    var layout = new DockPanel();
+                    content.Children.Remove(scroll);
+                    DockPanel.SetDock(thumbnails,Dock.Left);
+                    layout.Children.Add(thumbnails); layout.Children.Add(scroll);
+                    content.Children.Add(layout);
+                    layout.Visibility = Visibility.Collapsed;
+                    // Load thumbnails only when requested; reuse the actual page images.
+                    ActionButton("页面缩略图", async () =>
+                    {
+                        thumbnails.Visibility = thumbnails.Visibility == Visibility.Visible && thumbnails.Items.Count>0
+                            ? Visibility.Collapsed : Visibility.Visible;
+                        if (thumbnails.Visibility != Visibility.Visible || thumbnails.Items.Count>0) return;
+                        for(int i=1;i<=pages;i++)
+                        {
+                            var bytes=await api.GetImageAsync(route+"/"+i+query);
+                            using var buffer=new MemoryStream(bytes,false);
+                            var bmp=new BitmapImage();
+                            bmp.BeginInit(); bmp.CacheOption=BitmapCacheOption.OnLoad; bmp.DecodePixelWidth=95; bmp.StreamSource=buffer; bmp.EndInit(); bmp.Freeze();
+                            var stack=new StackPanel(); stack.Children.Add(new Image {Source=bmp,Width=95,Stretch=Stretch.Uniform});
+                            stack.Children.Add(new TextBlock{Text=$"第 {i} 页",HorizontalAlignment=HorizontalAlignment.Center});
+                            thumbnails.Items.Add(new ListBoxItem {Content=stack,Tag=i});
+                        }
+                    });
+                    thumbnails.Visibility=Visibility.Collapsed;
+                    thumbnails.SelectionChanged += async (_,_) =>
+                    {
+                        if (busy || thumbnails.SelectedItem is not ListBoxItem { Tag: int number }) return;
+                        busy=true;try{await LoadPage(number);}catch(Exception error){footer.Text=error.Message;}finally{busy=false;}
+                    };
+                    // The container follows page/text mode.
+                    scroll.IsVisibleChanged += (_,_) => { if (scroll.Visibility == Visibility.Visible) layout.Visibility=Visibility.Visible; };
+                    text.IsVisibleChanged += (_,_) => { if (text.IsVisible) layout.Visibility=Visibility.Collapsed; };
+                    layout.Visibility=Visibility.Visible;
+                }
                 await LoadPage(1);
             }
         }
