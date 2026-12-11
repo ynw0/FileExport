@@ -41,6 +41,35 @@ try
 }
 finally { File.Delete(htmlFile); }
 
+if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Length: > 0 } toolsRoot)
+{
+    var fixtureRoot = Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_FIXTURES")
+        ?? throw new InvalidOperationException("Missing document fixtures.");
+    var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder();
+    Microsoft.Extensions.Configuration.MemoryConfigurationBuilderExtensions.AddInMemoryCollection(configuration,
+        new Dictionary<string, string?>
+        {
+            ["ScanTools:OfficeConvert"] = Path.Combine(toolsRoot,"LibreOffice","program","soffice.exe"),
+            ["ScanTools:PdfRaster"] = Path.Combine(toolsRoot,"Poppler","Library","bin","pdftoppm.exe"),
+            ["ScanTools:Ocr"] = Path.Combine(toolsRoot,"Tesseract","tesseract.exe")
+        });
+    var tools = new DocumentTools(configuration.Build());
+    foreach (var extension in new[] { ".docx", ".xlsx", ".pptx", ".pdf", ".png", ".jpg", ".jpeg" })
+    {
+        var source = Path.Combine(fixtureRoot, "preview" + extension);
+        var preview = Path.Combine(fixtureRoot, "rendered-" + extension[1..]);
+        Directory.CreateDirectory(preview);
+        var inspection = await ContentInspection.ScanAsync(source, Path.GetFileName(source), preview, tools, CancellationToken.None);
+        if (inspection.IncompleteReason is not null || inspection.Pages < 1 ||
+            !File.Exists(Path.Combine(preview,"1.image")))
+            throw new Exception($"Bundled preview {extension}: {inspection.IncompleteReason ?? "no page"}");
+        if (extension is ".docx" or ".xlsx" or ".pptx" &&
+            !inspection.Findings.Any(f => f.Marker == "内部"))
+            throw new Exception("Missing keyword from Office document: " + extension);
+        Console.WriteLine($"Bundled preview {extension}: PASS ({inspection.Pages} pages)");
+    }
+}
+
 
 using var server = MakeCertificate("localhost", false);
 using var station = MakeCertificate("FileExport test station", true);

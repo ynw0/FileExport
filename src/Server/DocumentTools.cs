@@ -65,16 +65,38 @@ internal sealed class DocumentTools(IConfiguration configuration)
         finally { Directory.Delete(work, recursive: true); }
     }
 
-    private bool HasTool(string key) => configuration["ScanTools:" + key] is { } path &&
+    private string? ToolPath(string key)
+    {
+        if (configuration["ScanTools:" + key] is { Length: > 0 } configured)
+            return configured;
+        // A Windows server published with the bundled tools needs no machine-wide installation.
+        if (!OperatingSystem.IsWindows()) return null;
+        var relative = key switch
+        {
+            "OfficeConvert" => "LibreOffice/program/soffice.exe",
+            "PdfRaster" => "Poppler/Library/bin/pdftoppm.exe",
+            "Ocr" => "Tesseract/tesseract.exe",
+            _ => null
+        };
+        return relative is null ? null : Path.Combine(AppContext.BaseDirectory, "Tools", relative);
+    }
+
+    private bool HasTool(string key) => ToolPath(key) is { } path &&
         Path.IsPathFullyQualified(path) && File.Exists(path);
 
     private async Task RunAsync(string key, string[] args, CancellationToken ct)
     {
         if (!HasTool(key)) throw new InvalidDataException("服务器缺少离线文档检测组件。");
-        var start = new ProcessStartInfo(configuration["ScanTools:" + key]!)
+        var start = new ProcessStartInfo(ToolPath(key)!)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
+        if (key == "Ocr" && Path.GetDirectoryName(start.FileName) is { } directory &&
+            Directory.Exists(Path.Combine(directory, "tessdata")))
+        {
+            // Keep language lookup local to this deployment, independent of TESSDATA_PREFIX.
+            start.Environment["TESSDATA_PREFIX"] = Path.Combine(directory, "tessdata");
+        }
         foreach (var item in args) start.ArgumentList.Add(item);
         using var process = Process.Start(start) ?? throw new IOException("无法启动离线检测组件。");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);

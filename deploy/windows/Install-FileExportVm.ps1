@@ -259,14 +259,10 @@ Write-Json $apiConfig @{
     Kestrel=@{Endpoints=@{Https=@{Url=$uri}}}
 } @($apiAccount)
 
-$tools = @{}
-$systemTools = @{
-    OfficeConvert = Join-Path $env:ProgramFiles 'LibreOffice\program\soffice.exe'
-    PdfRaster = Join-Path $env:ProgramFiles 'poppler\Library\bin\pdftoppm.exe'
-    Ocr = Join-Path $env:ProgramFiles 'Tesseract-OCR\tesseract.exe'
-}
-foreach ($tool in $systemTools.GetEnumerator()) {
-    if (Test-Path -LiteralPath $tool.Value -PathType Leaf) { $tools[$tool.Key] = $tool.Value }
+$tools = @{
+    OfficeConvert = Join-Path $AppDir 'server\Tools\LibreOffice\program\soffice.exe'
+    PdfRaster = Join-Path $AppDir 'server\Tools\Poppler\Library\bin\pdftoppm.exe'
+    Ocr = Join-Path $AppDir 'server\Tools\Tesseract\tesseract.exe'
 }
 Write-Json $scanConfig @{
     ConnectionStrings=@{FileExport="Host=127.0.0.1;Port=$port;Database=fileexport;Username=fileexport_scan;Password=$scanSecret"}
