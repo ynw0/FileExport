@@ -15,6 +15,11 @@ internal sealed partial class MainWindow
         public string Result => IsDirectory ? "" : IncompleteReason ?? "已检测";
     }
 
+    private sealed record PreviewSheet(string Name,bool Hidden,string[] Columns,string[][] Rows,bool Truncated)
+    {
+        public string DisplayName=>Hidden?Name+"（隐藏）":Name;
+    }
+    private sealed record PreviewWorkbook(PreviewSheet[] Sheets);
     private static bool IsArchive(string name) => Path.GetExtension(name).ToLowerInvariant()
         is ".zip" or ".rar" or ".7z" or ".tar" or ".gz" or ".tgz" or ".bz2" or ".tbz" or ".tbz2" or ".xz" or ".txz";
 
@@ -128,6 +133,36 @@ internal sealed partial class MainWindow
             {
                 foreach (UIElement child in content.Children)
                     child.Visibility = ReferenceEquals(child,control)?Visibility.Visible:Visibility.Collapsed;
+            }
+            if(Path.GetExtension(name).ToLowerInvariant() is ".xlsx" or ".xls" or ".et" or ".ods" or ".csv" or ".tsv")
+            {
+                var sheetPanel=new DockPanel();
+                var chooser=new ComboBox { DisplayMemberPath="DisplayName",Margin=new Thickness(0,0,0,6),MinWidth=160,
+                    HorizontalAlignment=HorizontalAlignment.Left };
+                DockPanel.SetDock(chooser,Dock.Top);sheetPanel.Children.Add(chooser);
+                var grid=new DataGrid { IsReadOnly=true,AutoGenerateColumns=true,CanUserAddRows=false,EnableRowVirtualization=true,
+                    EnableColumnVirtualization=true,HeadersVisibility=DataGridHeadersVisibility.Column };
+                sheetPanel.Children.Add(grid);content.Children.Add(sheetPanel);sheetPanel.Visibility=Visibility.Collapsed;
+                PreviewWorkbook? workbook=null;
+                void LoadSheet()
+                {
+                    if(chooser.SelectedItem is not PreviewSheet sheet)return;
+                    var table=new System.Data.DataTable();
+                    foreach(var col in sheet.Columns)table.Columns.Add(col);
+                    foreach(var row in sheet.Rows)table.Rows.Add(row.Cast<object>().ToArray());
+                    grid.ItemsSource=table.DefaultView;
+                    footer.Text=sheet.Truncated?"工作表较大，仅显示部分单元格。"+(warning??""):warning??"";
+                }
+                chooser.SelectionChanged+=(_,_)=>LoadSheet();
+                ActionButton("工作表",async()=>
+                {
+                    if(workbook is null)
+                    {
+                        workbook=await api.GetAsync<PreviewWorkbook>(route+(query.Length==0?"?sheets=true":query+"&sheets=true"));
+                        chooser.ItemsSource=workbook.Sheets;chooser.SelectedIndex=0;
+                    }
+                    Show(sheetPanel);
+                });
             }
             var find = new TextBox { Width = 130, ToolTip = "查找文字" };
             tools.Children.Add(find);

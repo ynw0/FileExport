@@ -157,3 +157,6 @@ import lzma
 for ext, compress in (("bz2",bz2.compress),("xz",lzma.compress)):
     (out / ("documents.tar."+ext)).write_bytes(compress((out / "documents.tar").read_bytes()))
     (out / ("readme.txt."+ext)).write_bytes(compress((out / "readme.txt").read_bytes()))
+
+(out / "preview.svg").write_text("""<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="500" viewBox="0 0 1000 500"><rect width="1000" height="500" fill="white"/><rect x="50" y="50" width="900" height="400" fill="#d6e7df"/><text x="100" y="240" font-family="Arial" font-size="48">SVG PREVIEW TEST</text></svg>""",encoding="utf-8")
+(out / "report.html").write_text("""<!doctype html><html><head><meta charset="utf-8"><style>body{font:24px Arial;margin:50px} h1{color:#256348} table{border-collapse:collapse;width:80%}td,th{border:1px solid #666;padding:16px;background:#e5efea}</style></head><body><h1>HTML PREVIEW TEST</h1><table><tr><th>项目</th><th>结果</th></tr><tr><td>内部测试</td><td>合格</td></tr></table></body></html>""",encoding="utf-8")

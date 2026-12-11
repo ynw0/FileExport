@@ -40,6 +40,13 @@ jobs:
       - name: Bundle offline document tools
         shell: pwsh
         run: ./deploy/windows/Stage-DocumentTools.ps1 -Destination ./payload/server/Tools
+      - name: Bundle offline HTML browser
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:PLAYWRIGHT_BROWSERS_PATH=[IO.Path]::GetFullPath("./payload/server/Tools/Browser")
+          pwsh -NoProfile -File ./payload/server/playwright.ps1 install chromium --only-shell
+          if ($LASTEXITCODE -ne 0) { throw 'Offline Chromium install failed' }
       - name: Test bundled document preview and scanning
         shell: pwsh
         run: |
@@ -49,6 +56,12 @@ jobs:
           python tests/fixtures/document-preview.py ./document-fixtures
           if ($LASTEXITCODE -ne 0) { throw 'Fixture generation failed' }
           $env:FILEEXPORT_TEST_DOCUMENT_TOOLS=(Resolve-Path ./payload/server/Tools).Path
+          $office=Join-Path $env:FILEEXPORT_TEST_DOCUMENT_TOOLS 'LibreOffice/program/soffice.com'
+          $profile=[Uri]::new([IO.Path]::GetFullPath("./document-fixtures/legacy-profile")).AbsoluteUri
+          foreach($pair in @(@('preview.docx','doc'),@('preview.xlsx','xls'),@('preview.pptx','ppt'),@('preview.docx','rtf'))) {
+            & $office "-env:UserInstallation=$profile" --headless --convert-to $pair[1] --outdir ./document-fixtures "./document-fixtures/$($pair[0])"
+            if($LASTEXITCODE -ne 0 -or !(Test-Path "./document-fixtures/preview.$($pair[1])")){throw "Legacy format fixture generation failed: $($pair[1])"}
+          }
           $env:FILEEXPORT_TEST_DOCUMENT_FIXTURES=(Resolve-Path ./document-fixtures).Path
           dotnet run --project tests/StationTls.Tests/StationTls.Tests.csproj -c Release
           if ($LASTEXITCODE -ne 0) { throw 'Bundled document tests failed' }
@@ -84,6 +97,11 @@ jobs:
             document-fixtures/*.ico
             document-fixtures/*.bz2
             document-fixtures/*.xz
+            document-fixtures/*.doc
+            document-fixtures/*.xls
+            document-fixtures/*.ppt
+            document-fixtures/*.rtf
+            document-fixtures/*.svg
             !document-fixtures/rendered-*/**
           if-no-files-found: warn
       - name: Obtain signed PostgreSQL installer

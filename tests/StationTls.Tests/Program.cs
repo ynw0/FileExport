@@ -144,6 +144,7 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
         new Dictionary<string, string?>
         {
             ["ScanTools:OfficeConvert"] = Path.Combine(toolsRoot,"LibreOffice","program","soffice.exe"),
+            ["ScanTools:BrowserPath"] = Path.Combine(toolsRoot,"Browser"),
             ["ScanTools:PdfRaster"] = Path.Combine(toolsRoot,"Poppler","Library","bin","pdftoppm.exe"),
             ["ScanTools:Ocr"] = Path.Combine(toolsRoot,"Tesseract","tesseract.exe")
         });
@@ -172,6 +173,25 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
             throw new Exception("Missing keyword from Office document: " + extension);
         Console.WriteLine($"Bundled preview {name}: PASS ({inspection.Pages} pages; detection: {inspection.IncompleteReason ?? "complete"})");
     }
+    foreach(var name in new[]{"preview.doc","preview.xls","preview.ppt","preview.rtf","preview.svg"})
+    {
+        var directory=Path.Combine(fixtureRoot,"rendered-"+name);
+        var result=await ContentInspection.ScanAsync(Path.Combine(fixtureRoot,name),name,directory,tools,CancellationToken.None);
+        if(result.Pages<1||result.IncompleteReason is null||!File.Exists(Path.Combine(directory,"1.image")))
+            throw new Exception("Legacy/drawing preview failed: "+name+": "+result.IncompleteReason);
+        Console.WriteLine("Legacy/drawing page preview: PASS ("+name+")");
+    }
+    var htmlDirectory=Path.Combine(fixtureRoot,"rendered-report.html");
+    var web=await ContentInspection.ScanAsync(Path.Combine(fixtureRoot,"report.html"),"report.html",htmlDirectory,tools,CancellationToken.None);
+    if(web.Pages<1||!File.Exists(Path.Combine(htmlDirectory,"1.image")))
+        throw new Exception("HTML layout render failed: "+web.IncompleteReason);
+    Console.WriteLine("HTML layout render: PASS");
+    foreach(var name in new[]{"preview.xlsx","preview.ods","preview.xls"})
+    {
+        if(!File.Exists(WorkbookPreview.PathFor(Path.Combine(fixtureRoot,"rendered-"+name))))
+            throw new Exception("Workbook grid missing: "+name);
+    }
+    Console.WriteLine("Workbook grid previews: PASS");
     var noOcr = new Microsoft.Extensions.Configuration.ConfigurationBuilder();
     Microsoft.Extensions.Configuration.MemoryConfigurationBuilderExtensions.AddInMemoryCollection(noOcr,
         new Dictionary<string,string?> { ["ScanTools:PdfRaster"] = Path.Combine(toolsRoot,"Poppler","Library","bin","pdftoppm.exe"),

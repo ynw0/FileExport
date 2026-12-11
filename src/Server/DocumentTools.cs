@@ -12,7 +12,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
 {
     internal ScanOptions Options { get; } = options ?? ScanOptions.Default;
     internal DocumentTools WithOptions(ScanOptions value) => new(configuration,value);
-    internal object ComponentStatus() => new { office=HasTool("OfficeConvert"), pdf=HasTool("PdfRaster"), ocr=HasTool("Ocr") };
+    internal object ComponentStatus() => new { office=HasTool("OfficeConvert"), pdf=HasTool("PdfRaster"), ocr=HasTool("Ocr"), browser=BrowserExecutable() is not null };
     private static readonly Dictionary<string, string> OpenDocumentTypes = new(StringComparer.Ordinal)
     {
         [".odt"] = "application/vnd.oasis.opendocument.text",
@@ -31,6 +31,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
     internal bool CanRender(string extension) => extension switch
     {
         ".pdf" => HasTool("PdfRaster"),
+        ".html" or ".htm" => HasTool("PdfRaster") && BrowserExecutable() is not null,
         _ when IsImage(extension) => true,
         _ when IsOffice(extension) || IsLegacyOffice(extension) || IsDrawing(extension) => HasTool("OfficeConvert") && HasTool("PdfRaster"),
         _ => false
@@ -46,7 +47,13 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             string source = Path.Combine(work, "source" + extension);
             File.Copy(original, source);
             var embeddedImages = new List<(string Path, string Location)>();
-            if (IsOffice(extension) || IsLegacyOffice(extension) || IsDrawing(extension))
+            if (extension is ".html" or ".htm")
+            {
+                string pdf=Path.Combine(work,"source.pdf");
+                await RenderHtmlAsync(source,pdf,ct);
+                source=pdf;
+            }
+            else if (IsOffice(extension) || IsLegacyOffice(extension) || IsDrawing(extension))
             {
                 if (IsOffice(extension)) InspectOffice(source, extension, work, evidence, incomplete, embeddedImages);
                 else
@@ -63,7 +70,32 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
                     "-env:UserInstallation=" + profile, "--headless", "--norestore",
                     "--convert-to", "pdf", "--outdir", work, source
                 ], ct);
+                if (extension is ".xlsx" or ".ods" or ".xls" or ".et")
+                {
+                    try
+                    {
+                        string workbook=source;
+                        if (extension!=".xlsx")
+                        {
+                            await RunAsync("OfficeConvert",["-env:UserInstallation="+profile,"--headless","--norestore",
+                                "--convert-to","xlsx","--outdir",work,source],ct);
+                            workbook=Path.Combine(work,"source.xlsx");
+                        }
+                        WorkbookPreview.WriteExcel(workbook,previewDirectory);
+                    }
+                    catch(Exception error) when(error is not OutOfMemoryException && !ct.IsCancellationRequested)
+                    {
+                        // Grid preview is optional; rendered pages remain available.
+                    }
+                }
                 source = Path.Combine(work, "source.pdf");
+                if (IsLegacyOffice(extension) || IsDrawing(extension))
+                {
+                    using var converted=UglyToad.PdfPig.PdfDocument.Open(source);
+                    foreach(var page in converted.GetPages().Take(Options.MaxPages))
+                        evidence(UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor.ContentOrderTextExtractor.GetText(page),
+                            $"转换后第 {page.Number} 页原文");
+                }
             }
 
             string[] images;
@@ -126,6 +158,45 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             return images.Length;
         }
         finally { Directory.Delete(work, recursive: true); }
+    }
+
+    private string? BrowserExecutable()
+    {
+        string root=configuration["ScanTools:BrowserPath"] ?? Path.Combine(AppContext.BaseDirectory,"Tools","Browser");
+        if (!Path.IsPathFullyQualified(root) || !Directory.Exists(root)) return null;
+        return Directory.EnumerateFiles(root,"*",SearchOption.AllDirectories).FirstOrDefault(file=>
+            Path.GetFileName(file) is "chrome-headless-shell.exe" or "headless_shell.exe" or "chrome-headless-shell" or "headless_shell");
+    }
+
+    private async Task RenderHtmlAsync(string source,string target,CancellationToken ct)
+    {
+        using var input=File.OpenRead(source);
+        var document=new HtmlAgilityPack.HtmlDocument();
+        document.LoadHtml(ContentInspection.ReadText(input,32*1024*1024));
+        foreach(var node in document.DocumentNode.SelectNodes("//script|//iframe|//frame|//object|//embed|//base|//meta[@http-equiv]")?.ToArray()??[])
+            node.Remove();
+        var csp=HtmlAgilityPack.HtmlNode.CreateNode("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:\">");
+        (document.DocumentNode.SelectSingleNode("//head")??document.DocumentNode).PrependChild(csp);
+        using var playwright=await Microsoft.Playwright.Playwright.CreateAsync();
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(Options.TimeoutSeconds));
+        await using var browser=await playwright.Chromium.LaunchAsync(new Microsoft.Playwright.BrowserTypeLaunchOptions
+        {
+            ExecutablePath=BrowserExecutable(),Headless=true,ChromiumSandbox=true,Timeout=Options.TimeoutSeconds*1000f
+        }).WaitAsync(deadline.Token);
+        await using var context=await browser.NewContextAsync(new Microsoft.Playwright.BrowserNewContextOptions
+        {
+            JavaScriptEnabled=false,AcceptDownloads=false,Offline=true,
+            ServiceWorkers=Microsoft.Playwright.ServiceWorkerPolicy.Block,
+            ViewportSize=new Microsoft.Playwright.ViewportSize { Width=1280,Height=900 }
+        }).WaitAsync(deadline.Token);
+        await using var routing=await context.RouteAsync("**/*",(Microsoft.Playwright.IRoute route)=>route.AbortAsync()).WaitAsync(deadline.Token);
+        var page=await context.NewPageAsync().WaitAsync(deadline.Token);
+        page.SetDefaultTimeout(Options.TimeoutSeconds*1000);
+        await page.SetContentAsync(document.DocumentNode.OuterHtml,new Microsoft.Playwright.PageSetContentOptions
+            { WaitUntil=Microsoft.Playwright.WaitUntilState.Load }).WaitAsync(deadline.Token);
+        await page.EmulateMediaAsync(new Microsoft.Playwright.PageEmulateMediaOptions { Media=Microsoft.Playwright.Media.Screen }).WaitAsync(deadline.Token);
+        await page.PdfAsync(new Microsoft.Playwright.PagePdfOptions { Path=target,PrintBackground=true,Width="1280px",Height="900px" }).WaitAsync(deadline.Token);
     }
 
     private string? ToolPath(string key)

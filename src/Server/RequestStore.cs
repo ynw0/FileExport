@@ -263,7 +263,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         return Results.Ok(result);
     }
 
-    internal async Task<IResult> PreviewAsync(Actor actor, Guid id, Guid fileId, int? page, CancellationToken ct, string? member = null, bool catalog = false)
+    internal async Task<IResult> PreviewAsync(Actor actor, Guid id, Guid fileId, int? page, CancellationToken ct, string? member = null, bool catalog = false, bool sheets = false)
     {
         if (!actor.Has("Approver")) return Results.StatusCode(403);
         await using var connection = await database.OpenConnectionAsync(ct);
@@ -291,6 +291,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             text = Path.Combine(directory, "text.txt");
         }
         if (catalog) return OpenPreview(ArchivePreview.CatalogPath(directory), "application/json");
+        if (sheets) return OpenPreview(WorkbookPreview.PathFor(directory),"application/json");
         if (page is null) return OpenPreview(text, "text/plain; charset=utf-8");
         if (page.Value < 1 || page.Value > pages) return Results.NotFound();
         var extension = Path.GetExtension(name).ToLowerInvariant();

@@ -41,10 +41,22 @@ internal static class ContentInspection
             {
                 case ".html":
                 case ".htm":
-                    InspectHtml(source, preview, evidence);
+                    InspectHtml(source, preview, evidence, MarkIncomplete);
+                    if (tools.CanRender(extension))
+                    {
+                        try { pages=await tools.RenderAsync(source,extension,previewDirectory,
+                            (content,location)=>Append(content,location,preview,evidence),MarkIncomplete,ct); }
+                        catch(Exception error) when(error is not OutOfMemoryException && !ct.IsCancellationRequested)
+                        { MarkIncomplete("网页排版渲染未完成，仍可查看提取的文字。"); }
+                    }
                     break;
                 case var textFormat when TextFormats.Contains(textFormat):
                     using (var input = File.OpenRead(source)) InspectText(input, extension, "正文", preview, evidence);
+                    if(extension is ".csv" or ".tsv")
+                    {
+                        try { WorkbookPreview.WriteDelimited(source,extension,previewDirectory); }
+                        catch(Exception error) when(error is not OutOfMemoryException && !ct.IsCancellationRequested) { }
+                    }
                     break;
                 case ".zip":
                 case ".rar":
@@ -198,7 +210,7 @@ internal static class ContentInspection
                 _ => "标识" }}）", 0);
     }
 
-    private static void InspectHtml(string source, StringBuilder preview, FindingCollector evidence)
+    private static void InspectHtml(string source, StringBuilder preview, FindingCollector evidence, Action<string> incomplete)
     {
         // Scan static text and source without executing scripts or loading network resources.
         // The preview limit must not truncate the actual keyword scan.
@@ -209,6 +221,8 @@ internal static class ContentInspection
         AddMatches(raw, "HTML 源代码", evidence);
         var document = new HtmlAgilityPack.HtmlDocument();
         document.LoadHtml(raw);
+        if (document.DocumentNode.SelectSingleNode("//img|//svg|//canvas|//video|//audio|//iframe|//object|//embed") is not null)
+            incomplete("网页包含图片或其他嵌入内容，静态预览不能独立核验全部原始资源。");
         foreach (var node in document.DocumentNode.SelectNodes("//script|//style")?.ToArray() ?? [])
             node.Remove();
         string visible = System.Net.WebUtility.HtmlDecode(document.DocumentNode.InnerText);
@@ -216,7 +230,7 @@ internal static class ContentInspection
         // Entity-encoded attributes and source text are also searchable.
         string decoded = System.Net.WebUtility.HtmlDecode(raw);
         if (decoded != raw) AddMatches(decoded, "HTML 解码后的源代码", evidence);
-        preview.AppendLine("HTML 文本预览（不运行脚本，不加载外部资源，不识别嵌入图片中的文字）");
+        preview.AppendLine("HTML 正文");
         const int previewLimit = 200_000;
         preview.AppendLine(visible[..Math.Min(visible.Length, previewLimit)]);
         if (visible.Length > previewLimit) preview.AppendLine("预览已截取；关键词检测覆盖全部正文。");

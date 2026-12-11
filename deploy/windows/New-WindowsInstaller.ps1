@@ -12,7 +12,7 @@ $compiler = (Get-Item -LiteralPath $InnoCompiler).FullName
 $postgres = (Get-Item -LiteralPath $PostgreSqlInstaller).FullName
 $payload = (Get-Item -LiteralPath $PublishedPayload).FullName
 $output = [IO.Path]::GetFullPath($OutputDirectory)
-foreach ($entry in @('server/Server.exe','server/Migrations/008_management.sql','server/wwwroot/index.html','server/wwwroot/admin.js',
+foreach ($entry in @('server/Server.exe','server/Migrations/008_management.sql','server/Migrations/009_scan_settings.sql','server/playwright.ps1','server/wwwroot/index.html','server/wwwroot/admin.js',
     'desktop/DesktopClient.exe','station/StationService.exe','server/coreclr.dll','desktop/coreclr.dll','station/coreclr.dll',
     'server/Tools/LibreOffice/program/soffice.exe','server/Tools/Poppler/Library/bin/pdftoppm.exe',
     'server/Tools/Tesseract/tesseract.exe','server/Tools/Tesseract/tessdata/chi_sim.traineddata',
@@ -20,6 +20,9 @@ foreach ($entry in @('server/Server.exe','server/Migrations/008_management.sql',
     if (!(Test-Path -LiteralPath (Join-Path $payload $entry) -PathType Leaf)) {
         throw "发布目录未包含自带 .NET 运行时的 Windows 文件：$entry"
     }
+}
+if (!(Get-ChildItem -LiteralPath (Join-Path $payload 'server/Tools/Browser') -File -Recurse | Where-Object {$_.Name -in @('chrome-headless-shell.exe','headless_shell.exe')} | Select-Object -First 1)) {
+    throw '发布目录缺少内置网页渲染程序。'
 }
 $signature = Get-AuthenticodeSignature -LiteralPath $postgres
 if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'EnterpriseDB') {

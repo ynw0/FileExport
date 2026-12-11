@@ -111,7 +111,7 @@ async function settings(root){
  panel("检测与预览设置",field("单次渲染或 OCR 超时（秒）",timeout),field("最大预览页数",pages),
  field("压缩包累计成员数量",members),field("压缩包累计解压量（MiB）",mib),field("敏感关键词（每行一个）",keywords),
  el("p","hint","规则版本 "+s.ruleVersion+"。设置用于后续检测，不修改既有审批结果。")),
- panel("预览组件",table(["组件","当前状态"],[["Office 转换",s.components.office?"已安装":"未配置"],["PDF 渲染",s.components.pdf?"已安装":"未配置"],["OCR 文字识别",s.components.ocr?"已安装":"未配置"]])),
+ panel("预览组件",table(["组件","当前状态"],[["Office 转换",s.components.office?"已安装":"未配置"],["PDF 渲染",s.components.pdf?"已安装":"未配置"],["OCR 文字识别",s.components.ocr?"已安装":"未配置"],["HTML 排版渲染",s.components.browser?"已安装":"未配置"]])),
  add(el("div","actions"),btn("保存设置",async()=>{
   const value=days.value===""?null:Number(days.value);
   if(!name.value.trim()||value!==null&&(!Number.isInteger(value)||value<0||value>36500))throw Error("请填写有效的系统名称和留存天数。");
