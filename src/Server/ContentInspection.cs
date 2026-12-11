@@ -75,6 +75,23 @@ internal static class ContentInspection
                 case ".txz":
                     return await ArchivePreview.ScanAsync(source, name, previewDirectory, tools, evidence,
                         budget ?? new ArchiveBudget(tools.Options), depth, ct);
+                case ".ofd":
+                    EngineeringPreview.InspectOfd(source, (content,location) => Append(content,location,preview,evidence),
+                        (content,location) => AddMatches(content,location,evidence), ct);
+                    MarkIncomplete("已提取 OFD 文档包中的 XML 文字，尚不能完整核验页面排版、图片、签章及其他嵌入资源。");
+                    break;
+                case ".step":
+                case ".stp":
+                case ".iges":
+                case ".igs":
+                    EngineeringPreview.InspectCadText(source,extension,(content,location) => Append(content,location,preview,evidence),ct);
+                    MarkIncomplete("已提取工程模型文本，尚不能完整核验几何结构及模型所包含的技术信息。");
+                    break;
+                case ".stl":
+                    pages = EngineeringPreview.RenderStl(source,previewDirectory,tools.Options.MaxPages,
+                        (content,location) => Append(content,location,preview,evidence),ct);
+                    MarkIncomplete("已提供 STL 模型的正交投影和坐标范围，尚不能完整核验模型所包含的技术信息。");
+                    break;
                 case ".pdf":
                     using (var document = PdfDocument.Open(source))
                     {
