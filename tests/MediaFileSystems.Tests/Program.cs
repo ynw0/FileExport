@@ -22,8 +22,15 @@ try
             steps.SequenceEqual(steps.OrderBy(step => step)), format + " 真实初始化阶段进度");
         var volume = new ExportVolume(disk);
         Assert(volume.InspectLayout() == expected && volume.IsEmpty(), format + " 初始化");
-        var result = volume.Write([payload], CancellationToken.None);
+        var writeProgress = new List<int>();
+        var result = volume.Write([payload], CancellationToken.None, (percent, _) => writeProgress.Add(percent));
         Assert(result.Complete && result.VerifiedFiles.SequenceEqual(new[] { payload.Id }), format + " 写入及读回");
+        Assert(writeProgress.Count >= 2 && writeProgress.Last() == 100 &&
+            writeProgress.All(p => p >= 0 && p <= 100) &&
+            writeProgress.SequenceEqual(writeProgress.OrderBy(p => p)), format + " 写入进度");
+        var reopened = new ExportVolume(disk);
+        Assert(reopened.Verify([payload], CancellationToken.None), format + " 重启后重新验证文件");
+        Assert(!reopened.Verify([payload with { Sha256 = new string('0', 64) }], CancellationToken.None), format + " 拒绝校验值不匹配的文件");
         Assert(!volume.IsEmpty(), format + " 文件存在");
         volume.Clean(expected, CancellationToken.None);
         Assert(volume.IsEmpty() && volume.InspectLayout() == expected, format + " 归还清理");
