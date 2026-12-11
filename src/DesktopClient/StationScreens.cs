@@ -12,8 +12,15 @@ internal sealed partial class MainWindow
         var table = Table(("接收方", "Recipient"), ("用途", "Purpose"), ("申请时间", "CreatedAt"));
         var readiness = Hint("正在检查本机专用 U 盘…");
         var empty = Hint("");
-        Button? exportButton = null;
-        void UpdateExport() { if (exportButton is not null) exportButton.IsEnabled = table.SelectedItem is ExportRow && readiness.Text == "绑定盘已就绪。"; }
+        Button? exportButton = null, ejectButton = null;
+        var transferProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 9, Visibility = Visibility.Collapsed };
+        var transferMessage = Hint("");
+        void UpdateExport()
+        {
+            if (exportButton is not null) exportButton.IsEnabled = table.SelectedItem is ExportRow && readiness.Text == "绑定盘已就绪。";
+            if (ejectButton is not null) ejectButton.IsEnabled = readiness.Text == "绑定盘已就绪。" ||
+                readiness.Text.Contains("等待安全弹出") || readiness.Text.Contains("安全弹出未完成");
+        }
         async Task CheckMedia()
         {
             readiness.Text = "正在检查专用 U 盘…";
@@ -37,16 +44,26 @@ internal sealed partial class MainWindow
                 if (readiness.Text != "绑定盘已就绪。") throw new InvalidOperationException(readiness.Text);
                 if (MessageBox.Show(this, $"确认将发送给“{row.Recipient}”的文件写入专用盘？", "确认领取",
                     MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-                status.Text = await Gateway.StationAsync(new { action = "Export", token = api.Token, requestId = row.Id });
+                transferProgress.Value = 0; transferProgress.Visibility = Visibility.Visible;
+                try
+                {
+                    status.Text = await Gateway.StationAsync(new { action = "Export", token = api.Token, requestId = row.Id, reportProgress = true },
+                        (percent, message) => { transferProgress.Value = percent; transferMessage.Text = message; });
+                    transferMessage.Text = status.Text;
+                }
+                finally { transferProgress.Visibility = Visibility.Collapsed; }
                 await Refresh();
             });
         table.SelectionChanged += (_, _) => UpdateExport();
+        ejectButton = Button("安全弹出 U 盘", async () =>
+        {
+            status.Text = await Gateway.StationAsync(new { action = "Eject" });
+            transferMessage.Text = status.Text;
+            await Refresh();
+        });
         UpdateExport();
-        return (ListPage(Form(Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", CheckMedia), Button("安全弹出 U 盘", async () =>
-            {
-                status.Text = await Gateway.StationAsync(new { action = "Eject" });
-                await Refresh();
-            })), Label("可领取申请")), table, Row(exportButton,empty)), Refresh);
+        return (ListPage(Form(Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", CheckMedia), ejectButton),
+            transferProgress, transferMessage, Label("可领取申请")), table, Row(exportButton,empty)), Refresh);
     }
 
     private (FrameworkElement, Func<Task>) BindingScreen()

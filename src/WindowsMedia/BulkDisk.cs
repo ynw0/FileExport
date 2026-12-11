@@ -148,6 +148,9 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
         Command(command, data, read);
     }
 
+    internal CancellationTokenRegistration RegisterCancellation(CancellationToken ct) =>
+        ct.Register(() => { if (!disposed) { _ = WinUsb_AbortPipe(usb, bulkIn); _ = WinUsb_AbortPipe(usb, bulkOut); } });
+
     internal void Flush() => Command([0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], [], false);
 
     private void VerifyReady()
@@ -280,6 +283,7 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
     [DllImport("winusb.dll", SetLastError = true)]
     private static extern bool WinUsb_ControlTransfer(nint handle, SetupPacket setup, [Out] byte[] buffer, uint length,
         out uint read, nint overlapped);
+    [DllImport("winusb.dll", SetLastError = true)] private static extern bool WinUsb_AbortPipe(nint handle, byte pipe);
     [DllImport("winusb.dll", SetLastError = true)] private static extern bool WinUsb_ReadPipe(nint handle, byte pipe, [Out] byte[] buffer,
         uint length, out uint read, nint overlapped);
     [DllImport("winusb.dll", SetLastError = true)] private static extern bool WinUsb_WritePipe(nint handle, byte pipe, byte[] buffer,

@@ -101,7 +101,7 @@ internal sealed class ExportVolume
         return !fs.Root.GetFiles().Any() && !fs.Root.GetDirectories().Any();
     }
 
-    internal MediaWriteResult Write(IReadOnlyList<ApprovedPayload> files, CancellationToken cancellationToken)
+    internal MediaWriteResult Write(IReadOnlyList<ApprovedPayload> files, CancellationToken cancellationToken, Action<int,string>? progress = null)
     {
         if (!IsEmpty()) throw new InvalidDataException("仅可向已清理的数据区写入。");
         var format = InspectLayout().FileSystem;
@@ -120,6 +120,17 @@ internal sealed class ExportVolume
         }
 
         var verified = new List<Guid>();
+        long total = files.Sum(file => file.Length), writtenBytes = 0, checkedBytes = 0;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var last = System.Diagnostics.Stopwatch.StartNew();
+        void Report(string phase, bool force = false)
+        {
+            if (progress is null || (!force && last.ElapsedMilliseconds < 500)) return;
+            int percent = total == 0 ? 0 : (int)Math.Min(99, (writtenBytes + checkedBytes) * 100d / (total * 2d));
+            progress(percent, $"{phase}，写入 {writtenBytes / 1048576d:0.0}/{total / 1048576d:0.0} MiB，校验 {checkedBytes / 1048576d:0.0} MiB，平均写入 {writtenBytes / 1048576d / Math.Max(0.1, clock.Elapsed.TotalSeconds):0.0} MiB/s");
+            last.Restart();
+        }
+        Report("开始写入", true);
         foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -134,14 +145,33 @@ internal sealed class ExportVolume
                         throw new IOException("本地暂存文件与获批清单不一致。");
                     source.Position = 0;
                     using var output = fs.OpenFile(name, FileMode.CreateNew, FileAccess.Write);
-                    source.CopyTo(output);
+                    var buffer = new byte[128 * 1024];
+                    int count;
+                    while ((count = source.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        output.Write(buffer, 0, count);
+                        writtenBytes += count;
+                        Report("正在写入 " + file.Name);
+                    }
                 }
                 disk.Flush();
                 // 重新打开文件系统，从设备读回，避免用原写入对象的缓存作为校验结果。
                 using var reread = new VolumeStream(disk, start, length, false, cancellationToken);
                 using var checkedFs = Open(reread, format);
                 using var written = checkedFs.OpenFile(name, FileMode.Open, FileAccess.Read);
-                if (written.Length != file.Length || Convert.ToHexString(SHA256.HashData(written)) != file.Sha256)
+                if (written.Length != file.Length) throw new IOException("盘内文件长度核对失败。");
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                var readBuffer = new byte[128 * 1024];
+                int read;
+                while ((read = written.Read(readBuffer, 0, readBuffer.Length)) > 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    hash.AppendData(readBuffer, 0, read);
+                    checkedBytes += read;
+                    Report("正在校验 " + file.Name);
+                }
+                if (Convert.ToHexString(hash.GetHashAndReset()) != file.Sha256)
                     throw new IOException("盘内文件读回核对失败。");
                 verified.Add(file.Id);
             }
@@ -150,7 +180,24 @@ internal sealed class ExportVolume
                 return new(false, verified.ToArray());
             }
         }
+        progress?.Invoke(100, "全部文件已写入并通过读回校验，正在安全弹出");
         return new(true, verified.ToArray());
+    }
+
+    internal bool Verify(IReadOnlyList<ApprovedPayload> files, CancellationToken ct)
+    {
+        if (files.Count == 0 || files.Any(file => !Valid(file))) return false;
+        using var volume = new VolumeStream(disk, start, length, false, ct);
+        using var fs = Open(volume, InspectLayout().FileSystem);
+        if (fs.Root.GetDirectories().Any() || fs.Root.GetFiles().Count() != files.Count) return false;
+        foreach (var file in files)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var input = fs.OpenFile(@"" + file.Name, FileMode.Open, FileAccess.Read);
+            if (input.Length != file.Length || Convert.ToHexString(SHA256.HashData(input)) != file.Sha256)
+                return false;
+        }
+        return true;
     }
 
     internal void Clean(VolumeLayout expected, CancellationToken cancellationToken, Action<int, string>? progress = null)

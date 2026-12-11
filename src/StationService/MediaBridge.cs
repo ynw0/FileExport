@@ -41,7 +41,7 @@ internal sealed class MediaBridge(string stationData) : IDisposable
     internal void EjectIdle(string instance, string serial) => media.EjectIdle(instance, serial);
     internal void ReleaseIdleHandle() => media.ReleaseIdleHandle();
 
-    internal Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct)
+    internal Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct, Action<int,string>? progress = null)
     {
         // 底层 USB 命令有独立的传输超时；不因整个大文件操作持续超过固定时长而中断。
         if (operation.Action == "Observe")
@@ -62,10 +62,10 @@ internal sealed class MediaBridge(string stationData) : IDisposable
                 var files = operation.Files?.Select(file => new ApprovedPayload(file.Id, file.Name, file.Path,
                     file.Length, file.Sha256)).ToArray()
                     ?? throw new InvalidDataException("缺少服务器批准的写入清单。");
-                var written = media.Write(job, instance, serial, attachment, files, ct);
+                var written = media.Write(job, instance, serial, attachment, files, ct, progress);
                 return Task.FromResult(new BridgeReply(written.Complete, null, null, false, written.VerifiedFiles));
             case "Eject":
-                media.Eject(job, instance, serial, attachment);
+                media.Eject(job, instance, serial, attachment, ct);
                 break;
             case "Clean":
                 media.Clean(job, instance, serial, attachment, ct);

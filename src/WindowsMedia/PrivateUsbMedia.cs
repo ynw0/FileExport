@@ -85,6 +85,7 @@ public sealed class PrivateUsbMedia : IDisposable
             candidate.CapacityBytes != capacityBytes || !disk.CheckHandle() ||
             DeviceDiscovery.FindPrivate(instanceId, serviceSid) != device)
             throw new IOException("目标设备身份或容量已变化，停止格式化。");
+        using var cancellation = disk.RegisterCancellation(ct);
         ExportVolume.Initialize(disk, format, ct, progress);
         return candidate;
     }
@@ -169,13 +170,23 @@ public sealed class PrivateUsbMedia : IDisposable
     }
 
     public MediaWriteResult Write(Guid job, string instance, string serial, string attachment,
-        IReadOnlyList<ApprovedPayload> files, CancellationToken ct)
+        IReadOnlyList<ApprovedPayload> files, CancellationToken ct, Action<int,string>? progress = null)
     {
         if (job == Guid.Empty) throw new InvalidDataException("缺少写入作业号。");
         var current = RequireAttachment(instance, serial, attachment);
-        if (ReadLedger() is { Cleaned: false } previous && Matches(current, previous))
+        if (ReadLedger() is { Ejected: true, Cleaned: false } previous && Matches(current, previous))
             throw new InvalidOperationException("上一借出周期尚未归还清理。");
-        return new ExportVolume(current.Disk).Write(files, ct);
+        using var cancellation = current.Disk.RegisterCancellation(ct);
+        var volume = new ExportVolume(current.Disk);
+        var result = volume.Write(files, ct, progress);
+        if (result.Complete)
+        {
+            // Persist the verified delivery before releasing the exclusive handle.
+            SaveLedger(new PhysicalLedger(job, instance, serial, current.Hub, current.Interface.Port,
+                attachment, false, false, false, false, volume.InspectLayout(),
+                files.ToArray()));
+        }
+        return result;
     }
 
     // Status probes do not need to retain an exclusive handle on an available disk.
@@ -185,17 +196,10 @@ public sealed class PrivateUsbMedia : IDisposable
     {
         var device = DeviceDiscovery.FindPrivate(instance, serviceSid)
             ?? throw new IOException("未检测到已绑定的 U 盘，或设备已经弹出。");
-        if (attached is { } active && active.Interface == device && active.Disk.CheckHandle())
+        // No open file/device handle may survive the idle flush, even if it fails.
+        CloseAttachment();
+        using (var disk = new BulkDisk(device))
         {
-            if (!string.Equals(active.Disk.Serial, serial, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("U 盘身份与绑定记录不一致。");
-            active.Disk.Flush();
-            CloseAttachment();
-        }
-        else
-        {
-            CloseAttachment();
-            using var disk = new BulkDisk(device);
             if (!string.Equals(disk.Serial, serial, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("U 盘身份与绑定记录不一致。");
             disk.Flush();
@@ -203,32 +207,61 @@ public sealed class PrivateUsbMedia : IDisposable
         DeviceDiscovery.Eject(device.DevNode);
     }
 
-    public void Eject(Guid job, string instance, string serial, string attachment)
+    public void Eject(Guid job, string instance, string serial, string attachment, CancellationToken ct)
     {
         var existing = ReadLedger();
         if (existing is { Ejected: true } && existing.Job == job &&
             existing.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) && existing.Serial == serial &&
             existing.EjectAttachment == attachment) return;
 
-        var current = RequireAttachment(instance, serial, attachment);
-        current.Disk.Flush();
-        var pending = new PhysicalLedger(job, instance, serial, current.Hub, current.Interface.Port,
-            current.Id, false, false, false, false, new ExportVolume(current.Disk).InspectLayout());
-        SaveLedger(pending);
-        var node = current.Interface.DevNode;
-        CloseAttachment();
+        PhysicalLedger pending;
+        uint node;
         try
         {
-            DeviceDiscovery.Eject(node);
+            if (attached is not null && attached.Id == attachment)
+            {
+                var current = RequireAttachment(instance, serial, attachment);
+                using var cancellation = current.Disk.RegisterCancellation(ct);
+                current.Disk.Flush();
+                pending = existing is { Ejected: false } && existing.Job == job && existing.EjectAttachment == attachment
+                    ? existing : new PhysicalLedger(job, instance, serial, current.Hub, current.Interface.Port,
+                        attachment, false, false, false, false, new ExportVolume(current.Disk).InspectLayout());
+                node = current.Interface.DevNode;
+            }
+            else
+            {
+                // Restart/retry: only resume a locally persisted, fully verified write.
+                if (existing is not { Ejected: false, Layout: not null, ReadyFiles: { Length: > 0 } } ||
+                    existing.Job != job || existing.EjectAttachment != attachment ||
+                    !existing.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) || existing.Serial != serial)
+                    throw new IOException("缺少可恢复的已写入文件记录，请管理员核对。");
+                CloseAttachment();
+                var device = DeviceDiscovery.FindPrivate(instance, serviceSid)
+                    ?? throw new IOException("请连接原外发 U 盘，或联系管理员核对弹出状态。");
+                using var disk = new BulkDisk(device);
+                using var cancellation = disk.RegisterCancellation(ct);
+                var hub = DeviceDiscovery.HubInstance(device.Parent);
+                if (disk.Serial != serial || hub != existing.Hub || device.Port != existing.Port)
+                    throw new IOException("设备身份或连接端口与原作业不一致。");
+                var volume = new ExportVolume(disk);
+                if (volume.InspectLayout() != existing.Layout ||
+                    !volume.Verify(existing.ReadyFiles, ct))
+                    throw new IOException("U 盘内容与原已核验文件清单不一致。");
+                disk.Flush();
+                pending = existing;
+                node = device.DevNode;
+            }
+            // Sample physical presence before safe removal. A later empty hub port
+            // is physical-removal evidence even if the user unplugs immediately.
+            pending = pending with { ConnectedAfterEject =
+                DeviceDiscovery.PortStatus(pending.Hub, pending.Port) == PortPresence.Connected };
+            SaveLedger(pending);
         }
-        catch
-        {
-            // 被拒绝时保持同一插入证据。当前实例发生变化或无法打开时只能转人工。
-            var stillPresent = DeviceDiscovery.FindPrivate(instance, serviceSid);
-            if (stillPresent == current.Interface)
-                attached = current with { Disk = new BulkDisk(stillPresent) };
-            throw;
-        }
+        finally { CloseAttachment(); }
+
+        // Do not reopen the device after a Windows veto. Retry revalidates the
+        // durable write record, and leaves the device free for Windows eject.
+        DeviceDiscovery.Eject(node);
         SaveLedger(pending with { Ejected = true });
     }
 
@@ -242,6 +275,7 @@ public sealed class PrivateUsbMedia : IDisposable
         if (previous.Cleaned) return;
         if (previous.Layout is null)
             throw new InvalidOperationException("旧版借出记录缺少分区信息，请由管理员核对介质。");
+        using var cancellation = current.Disk.RegisterCancellation(ct);
         new ExportVolume(current.Disk).Clean(previous.Layout, ct);
         SaveLedger(previous with { Cleaned = true });
     }
@@ -287,5 +321,5 @@ public sealed class PrivateUsbMedia : IDisposable
 
     private sealed record Attachment(string Id, PrivateInterface Interface, string Hub, BulkDisk Disk);
     private sealed record PhysicalLedger(Guid Job, string Instance, string Serial, string Hub, uint Port,
-        string EjectAttachment, bool Ejected, bool ConnectedAfterEject, bool Removed, bool Cleaned, VolumeLayout? Layout = null);
+        string EjectAttachment, bool Ejected, bool ConnectedAfterEject, bool Removed, bool Cleaned, VolumeLayout? Layout = null, ApprovedPayload[]? ReadyFiles = null);
 }

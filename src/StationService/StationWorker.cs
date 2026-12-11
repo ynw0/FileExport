@@ -68,7 +68,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                 var request = JsonSerializer.Deserialize<StationCommand>(bytes.AsSpan(0, count), Json);
                 if (request is null) continue;
                 Action<int, string>? progress = null;
-                if (request.Action == "Bind" && request.ReportProgress)
+                if (request.Action is ("Bind" or "Export") && request.ReportProgress)
                 {
                     bool connected = true;
                     progress = (completed, description) =>
@@ -101,9 +101,10 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
 
     private async Task PollAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
-        while (await timer.WaitForNextTickAsync(ct))
+        using var wake = new FileExport.WindowsMedia.UsbChangeSignal();
+        while (!ct.IsCancellationRequested)
         {
+            await wake.WaitAsync(ct);
             try { await station.PollAsync(ct); }
             catch (Exception error) when (!ct.IsCancellationRequested)
             {

@@ -54,7 +54,8 @@ internal sealed class StationCoordinator
                     bridge.EjectIdle(current.Binding.DeviceInstanceId, current.Binding.HardwareSerial);
                     return "已安全弹出 U 盘，可以拔出。";
                 }
-                catch (IOException error) { return error.Message; }
+                catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                { return error.Message; }
             }
             if (input.Action == "Status")
             {
@@ -90,11 +91,11 @@ internal sealed class StationCoordinator
                 "Bind" or "Release" => await ChangeBindingAsync(input, ct, progress),
                 "CancelPreparation" => await CancelPreparationAsync(input.Token, ct),
                 "Export" when input.RequestId is Guid request && !string.IsNullOrEmpty(input.Token) =>
-                    await ExportAsync(request, input.Token, ct),
+                    await ExportAsync(request, input.Token, ct, progress),
                 _ => "无法识别操作或缺少授权。"
             };
         }
-        finally { gate.Release(); }
+        finally { try { bridge.ReleaseIdleHandle(); } finally { gate.Release(); } }
     }
 
     internal async Task HeartbeatAsync(CancellationToken ct)
@@ -133,10 +134,10 @@ internal sealed class StationCoordinator
             Save(pending with { Phase = "Cleaned" });
             await RecoverAsync(ct);
         }
-        finally { gate.Release(); }
+        finally { try { bridge.ReleaseIdleHandle(); } finally { gate.Release(); } }
     }
 
-    private async Task<string> ExportAsync(Guid requestId, string token, CancellationToken ct)
+    private async Task<string> ExportAsync(Guid requestId, string token, CancellationToken ct, Action<int,string>? progress)
     {
         var current = await CurrentAsync(ct);
         if (current is null) return "输出机未绑定专用 U 盘。";
@@ -161,15 +162,20 @@ internal sealed class StationCoordinator
             ?? throw new IOException("领取响应没有文件清单。");
         if (files.Length == 0) throw new IOException("领取清单为空。");
         var staged = new List<StagedFile>();
+        long downloaded = 0, total = files.Sum(file => file.Length);
         foreach (var file in files)
+        {
+            progress?.Invoke(0, $"正在下载 {file.Name}，已下载 {downloaded / 1048576d:0.0}/{total / 1048576d:0.0} MiB");
             staged.Add(await DownloadAsync(pending.Id, file, ct));
+            downloaded += file.Length;
+        }
         if (!await SendDeliveryAsync(pending.Id, "BeginWrite", null, ct))
         {
             await SendDeliveryAsync(pending.Id, "Uncertain", null, ct);
             Finish(pending);
             return "写入授权已失效，本次作业未开始写盘。";
         }
-        var result = await bridge.ExecuteAsync(Operation(pending, "Write") with { Files = staged }, ct);
+        var result = await bridge.ExecuteAsync(Operation(pending, "Write") with { Files = staged }, ct, progress);
         var verified = result.VerifiedFiles?.ToHashSet() ?? [];
         if (!verified.IsSubsetOf(staged.Select(file => file.Id)))
             throw new InvalidDataException("介质组件回执不属于获批文件清单。");
@@ -241,7 +247,7 @@ internal sealed class StationCoordinator
                     goto case "PartialReported";
                 }
                 try { await bridge.ExecuteAsync(Operation(pending, "Eject"), ct); }
-                catch (Exception error) when (error is IOException or InvalidOperationException)
+                catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
                     logger.LogWarning("安全弹出失败：{Reason}", error.Message);
                     return $"文件已写入，但安全弹出未完成：{error.Message} 请点击“安全弹出 U 盘”重试。";

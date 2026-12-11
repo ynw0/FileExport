@@ -193,7 +193,12 @@ internal static class DeviceDiscovery
         using var privilege = new EjectPrivilege();
         var name = new StringBuilder(256);
         var result = CM_Request_Device_EjectW(devNode, out var veto, name, 256, 0);
-        if (result != 0) throw new IOException($"Windows 无法安全弹出 U 盘（PnP 0x{result:X}，拒绝原因 {veto}：{name}）。");
+        if (result != 0)
+        {
+            string reason = veto switch { 2 => "应用程序拒绝", 3 => "服务正在使用", 4 => "设备仍有打开的句柄",
+                5 => "设备正在使用", 6 => "驱动程序拒绝", 8 => "设备不支持当前弹出请求", 10 => "权限不足", _ => $"拒绝类型 {veto}" };
+            throw new IOException($"Windows 无法安全弹出 U 盘：{reason}（PnP 0x{result:X}，{name}）。");
+        }
     }
 
     internal static SafeFileHandle OpenDevice(string path, uint access, uint share, uint flags)
