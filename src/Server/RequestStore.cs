@@ -238,7 +238,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             )
             SELECT r.id,owner.login,reviewer.login,r.recipient,r.purpose,r.status,r.decision_message,r.created_at,
                    f.id,f.file_name,f.length,f.scan_status,f.scan_message,f.findings::text,f.preview_pages,
-                   r.supersedes_id,r.cancel_requested_at
+                   r.supersedes_id,r.cancel_requested_at,f.preview_key
             FROM selected r JOIN app_user owner ON owner.id=r.requester_id
               JOIN app_user reviewer ON reviewer.id=r.reviewer_id LEFT JOIN request_file f ON f.request_id=r.id
             ORDER BY r.created_at DESC,r.id,f.file_name
@@ -258,12 +258,12 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
                     reader.IsDBNull(16) ? null : reader.GetDateTime(16)));
             }
             if (!reader.IsDBNull(8)) items!.Add(new(reader.GetGuid(8), reader.GetString(9), reader.GetInt64(10),
-                reader.GetString(11), OptionalText(reader, 12), OptionalText(reader, 13), reader.GetInt32(14)));
+                reader.GetString(11), OptionalText(reader, 12), OptionalText(reader, 13), reader.GetInt32(14), !reader.IsDBNull(17)));
         }
         return Results.Ok(result);
     }
 
-    internal async Task<IResult> PreviewAsync(Actor actor, Guid id, Guid fileId, int? page, CancellationToken ct)
+    internal async Task<IResult> PreviewAsync(Actor actor, Guid id, Guid fileId, int? page, CancellationToken ct, string? member = null, bool catalog = false)
     {
         if (!actor.Has("Approver")) return Results.StatusCode(403);
         await using var connection = await database.OpenConnectionAsync(ct);
@@ -277,10 +277,24 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         if (!await reader.ReadAsync(ct) || reader.IsDBNull(0)) return Results.NotFound();
         if (!reader.IsDBNull(3)) return Results.StatusCode(410);
         var key = reader.GetGuid(0);
-        if (page is null) return OpenPreview(files.Preview(fileId, key), "text/plain; charset=utf-8");
-        if (page.Value < 1 || page.Value > reader.GetInt32(1)) return Results.NotFound();
-        var extension = Path.GetExtension(reader.GetString(2)).ToLowerInvariant();
-        return OpenPreview(Path.Combine(files.PreviewPages(fileId, key), $"{page.Value}.image"),
+        string directory = files.PreviewPages(fileId, key);
+        string name = reader.GetString(2);
+        int pages = reader.GetInt32(1);
+        string text = files.Preview(fileId, key);
+        if (!string.IsNullOrEmpty(member))
+        {
+            var resolved = ArchivePreview.Resolve(directory, member);
+            if (resolved is null) return Results.NotFound();
+            directory = resolved.Value.Directory;
+            name = resolved.Value.Member.Name;
+            pages = resolved.Value.Member.Pages;
+            text = Path.Combine(directory, "text.txt");
+        }
+        if (catalog) return OpenPreview(ArchivePreview.CatalogPath(directory), "application/json");
+        if (page is null) return OpenPreview(text, "text/plain; charset=utf-8");
+        if (page.Value < 1 || page.Value > pages) return Results.NotFound();
+        var extension = Path.GetExtension(name).ToLowerInvariant();
+        return OpenPreview(Path.Combine(directory, $"{page.Value}.image"),
             extension is ".jpg" or ".jpeg" ? "image/jpeg" : "image/png");
     }
 

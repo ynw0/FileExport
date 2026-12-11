@@ -41,6 +41,36 @@ try
 }
 finally { File.Delete(htmlFile); }
 
+var archiveTest = Path.Combine(Path.GetTempPath(), "fileexport-archive-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(archiveTest);
+try
+{
+    var path = Path.Combine(archiveTest, "test.zip");
+    using (var zip = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create))
+    {
+        using (var text = new StreamWriter(zip.CreateEntry("folder/readme.txt").Open())) text.Write("工作秘密");
+        using (var text = new StreamWriter(zip.CreateEntry("folder/report.html").Open())) text.Write("<p>内部</p>");
+        using (var text = new StreamWriter(zip.CreateEntry("unsupported.bin").Open())) text.Write("not previewable");
+        using var nested = new MemoryStream();
+        using (var inner = new System.IO.Compression.ZipArchive(nested, System.IO.Compression.ZipArchiveMode.Create, true))
+        using (var text = new StreamWriter(inner.CreateEntry("nested.txt").Open())) text.Write("机密");
+        nested.Position = 0;
+        using var entry = zip.CreateEntry("nested.zip").Open();
+        nested.CopyTo(entry);
+    }
+    var directory = Path.Combine(archiveTest, "preview");
+    var tools = new DocumentTools(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+    var scan = await ContentInspection.ScanAsync(path, "test.zip", directory, tools, CancellationToken.None);
+    if (!scan.HasArchive || scan.IncompleteReason is null || !scan.Findings.Any(x => x.Marker == "机密"))
+        throw new Exception("Archive preview or incomplete member detection failed.");
+    var member = ArchivePreview.Resolve(directory, "3.0");
+    if (member is null || !File.ReadAllText(Path.Combine(member.Value.Directory,"text.txt")).Contains("机密") ||
+        ArchivePreview.Resolve(directory, "../0") is not null)
+        throw new Exception("Archive member preview resolution failed.");
+    Console.WriteLine("Archive preview: PASS (folders, HTML, nested ZIP, unsupported member)");
+}
+finally { Directory.Delete(archiveTest, true); }
+
 if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Length: > 0 } toolsRoot)
 {
     var fixtureRoot = Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_FIXTURES")

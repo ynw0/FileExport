@@ -7,7 +7,7 @@ using UglyToad.PdfPig.Tokens;
 namespace FileExport.Server;
 
 internal sealed record Finding(string Marker, string Location, int Offset);
-internal sealed record Inspection(string Preview, IReadOnlyList<Finding> Findings, string? IncompleteReason, int Pages = 0);
+internal sealed record Inspection(string Preview, IReadOnlyList<Finding> Findings, string? IncompleteReason, int Pages = 0, bool HasArchive = false);
 
 internal static class ContentInspection
 {
@@ -18,7 +18,7 @@ internal static class ContentInspection
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static async Task<Inspection> ScanAsync(string source, string name, string previewDirectory,
-        DocumentTools tools, CancellationToken ct)
+        DocumentTools tools, CancellationToken ct, ArchiveBudget? budget = null, int depth = 0)
     {
         var evidence = new List<Finding>();
         var preview = new StringBuilder();
@@ -40,22 +40,13 @@ internal static class ContentInspection
                     using (var input = File.OpenRead(source)) AppendText(input, "正文", preview, evidence);
                     break;
                 case ".zip":
-                    using (var input = File.OpenRead(source))
-                    using (var archive = new ZipArchive(input, ZipArchiveMode.Read))
-                    {
-                        if (archive.Entries.Count is 0 or > 200) throw new InvalidDataException("ZIP 条目数超限。");
-                        foreach (var entry in archive.Entries)
-                        {
-                            if (entry.Name.Length == 0) continue;
-                            var memberExtension = Path.GetExtension(entry.Name).ToLowerInvariant();
-                            if (memberExtension is not (".txt" or ".csv"))
-                                throw new InvalidDataException("ZIP 包含当前无法完整检测的成员。");
-                            AddMatches(entry.FullName, "压缩包成员名", evidence);
-                            using var member = entry.Open();
-                            AppendText(member, entry.FullName, preview, evidence);
-                        }
-                    }
-                    break;
+                case ".rar":
+                case ".7z":
+                case ".tar":
+                case ".gz":
+                case ".tgz":
+                    return await ArchivePreview.ScanAsync(source, name, previewDirectory, tools, evidence,
+                        budget ?? new ArchiveBudget(), depth, ct);
                 case ".pdf":
                     using (var document = PdfDocument.Open(source))
                     {
@@ -221,7 +212,7 @@ internal static class ContentInspection
         AddMatches(content, location, evidence);
     }
 
-    private static void AddMatches(string raw, string location, List<Finding> evidence)
+    internal static void AddMatches(string raw, string location, List<Finding> evidence)
     {
         var content = raw.Normalize(NormalizationForm.FormKC);
         for (int offset = 0; offset < content.Length;)

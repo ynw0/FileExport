@@ -34,7 +34,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           foreach ($component in @(@('Server','server'),@('DesktopClient','desktop'),@('StationService','station'))) {
-            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.9
+            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.10
             if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
           }
       - name: Bundle offline document tools
@@ -70,13 +70,13 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' }
           }
-          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.9
-          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.9.exe
-          Rename-Item $exe.FullName 'FileExport-TEST-Setup-x64-0.2.9.exe'
-          Get-FileHash ./dist/FileExport-TEST-Setup-x64-0.2.9.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-TEST-Setup-x64-0.2.9.exe" } | Set-Content ./dist/SHA256.txt
+          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.10
+          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.10.exe
+          Rename-Item $exe.FullName 'FileExport-TEST-Setup-x64-0.2.10.exe'
+          Get-FileHash ./dist/FileExport-TEST-Setup-x64-0.2.10.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-TEST-Setup-x64-0.2.10.exe" } | Set-Content ./dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: FileExport-TEST-Setup-x64-0.2.9
+          name: FileExport-TEST-Setup-x64-0.2.10
           path: dist/*
           compression-level: 0
           if-no-files-found: error

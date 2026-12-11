@@ -42,10 +42,11 @@ internal static class RequestApi
         reviews.MapGet("/", (HttpContext http, RequestStore store, CancellationToken ct) =>
             store.ListAsync(User(http), true, ct));
         reviews.MapGet("/{id:guid}/files/{fileId:guid}/preview", (HttpContext http, Guid id, Guid fileId,
-            RequestStore store, CancellationToken ct) => store.PreviewAsync(User(http), id, fileId, null, ct));
+            RequestStore store, CancellationToken ct, string? member, bool? catalog) =>
+                store.PreviewAsync(User(http), id, fileId, null, ct, member, catalog == true));
         reviews.MapGet("/{id:guid}/files/{fileId:guid}/preview/{page:int}", (HttpContext http, Guid id,
-            Guid fileId, int page, RequestStore store, CancellationToken ct) =>
-                store.PreviewAsync(User(http), id, fileId, page, ct));
+            Guid fileId, int page, RequestStore store, CancellationToken ct, string? member) =>
+                store.PreviewAsync(User(http), id, fileId, page, ct, member));
         reviews.MapPost("/{id:guid}/decision", (HttpContext http, Guid id, ReviewDecision input,
             RequestStore store, CancellationToken ct) => store.ChangeAsync(User(http), id,
                 input.Approve ? "Approve" : "Reject", input.Message, ct));
@@ -69,4 +70,4 @@ internal sealed record Reviewer(Guid Id, string Login);
 internal sealed record RequestView(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
     string Status, string? Decision, DateTime CreatedAt, IReadOnlyList<RequestFileView> Files,
     Guid? SupersedesId, DateTime? CancelRequestedAt);
-internal sealed record RequestFileView(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages);
+internal sealed record RequestFileView(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages, bool HasPreview = false);

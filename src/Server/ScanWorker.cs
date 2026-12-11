@@ -48,17 +48,17 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
                 scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, tools, ct)
                     : new("", [], "原件完整性核验失败。");
             }
-            if (scan.IncompleteReason is null || scan.Pages > 0)
+            if (scan.IncompleteReason is null || scan.Pages > 0 || scan.HasArchive)
                 await File.WriteAllTextAsync(files.Preview(file, key), scan.Preview, ct);
             else if (Directory.Exists(directory))
                 Directory.Delete(directory, recursive: true);
             await using var update = connection.Command(transaction, """
                 UPDATE request_file SET scan_status=$2, findings=$3::jsonb,
-                scan_message=NULLIF($4,''),preview_key=CASE WHEN $2='Complete' OR $6>0 THEN $5 ELSE NULL END,
+                scan_message=NULLIF($4,''),preview_key=CASE WHEN $2='Complete' OR $6>0 OR $8 THEN $5 ELSE NULL END,
                 preview_pages=$6,rule_version=$7 WHERE id=$1
                 """, file, scan.IncompleteReason is null ? "Complete" : "Incomplete",
                 JsonSerializer.Serialize(scan.Findings), scan.IncompleteReason ?? "", key, scan.Pages,
-                ContentInspection.RuleVersion);
+                ContentInspection.RuleVersion, scan.HasArchive);
             await update.ExecuteNonQueryAsync(ct);
         }
 

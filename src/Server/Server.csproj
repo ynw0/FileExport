@@ -12,6 +12,7 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
     <PackageReference Include="PdfPig" Version="0.1.16" />
     <PackageReference Include="HtmlAgilityPack" Version="1.13.1" />
+    <PackageReference Include="SharpCompress" Version="0.50.8" />
     <ProjectReference Include="../MediaPolicy/MediaPolicy.csproj" />
   </ItemGroup>
 </Project>
