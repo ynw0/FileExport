@@ -1,0 +1,33 @@
+name: Actual UI screenshots (fixture data)
+on:
+  push:
+    branches: [ui-preview-028]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run --project tests/DesktopClient.Tests/DesktopClient.Tests.csproj -c Release
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FileExport-0.2.8-desktop-real-WPF
+          path: ui-previews/*.png
+          if-no-files-found: error
+  browser:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install --no-save --no-package-lock playwright
+      - run: node tests/ui-preview.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FileExport-0.2.8-web-real-browser
+          path: ui-previews/*.png
+          if-no-files-found: error

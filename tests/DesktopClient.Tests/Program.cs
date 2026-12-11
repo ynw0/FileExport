@@ -14,6 +14,12 @@ internal static class Program
         {
             Source = new Uri("/DesktopClient;component/Theme.xaml", UriKind.Relative)
         });
+        System.IO.Directory.CreateDirectory("ui-previews");
+        using (var loginGateway = new Gateway(new Uri("https://localhost:7443/")))
+        {
+            var login = new MainWindow(loginGateway, false);
+            SaveImage((FrameworkElement)login.Content, "desktop-login");
+        }
         var actual = new MainWindow.BindingCandidateRow(new BindingCandidate(
             @"USB\VID_3535&PID_6300\819F32A7C030E663", "819F32A7C030E663", "test", "USB Mass Storage Device", 0, true));
         Assert(actual.Vid == "3535" && actual.Pid == "6300", "Hardware ID parsing");
@@ -63,9 +69,60 @@ internal static class Program
             var buttons = Descendants(screen.Item1).OfType<Button>().Select(b => b.Content?.ToString()).ToArray();
             foreach (var caption in required)
                 Assert(buttons.Contains(caption), name + " missing " + caption);
+            var grids = Descendants(screen.Item1).OfType<DataGrid>().ToArray();
+            var id = Guid.Parse("00000000-0000-0000-0000-000000000001");
+            var time = new DateTime(2026,12,11,9,30,0,DateTimeKind.Local);
+            var files = new FileRow[] {
+                new(id,"设备检测报告.html",3376412,"Complete",null,"[]",0),
+                new(Guid.NewGuid(),"项目说明.txt",840,"Complete",null,"[{\"marker\":\"内部\",\"location\":\"文件名\"}]",0)
+            };
+            var request = new RequestRow(id,"applicant","reviewer","合作单位","设备联调资料","Review",null,time,files,null,null);
+            if (name is "RequestScreen" or "ReviewScreen")
+            {
+                grids[0].ItemsSource = new[] { request, request with { Id = Guid.NewGuid(), Recipient = "检测中心", Purpose = "送检资料", Status = "ScanBlocked" } };
+                grids[0].SelectedIndex = 0;
+            }
+            else if (name == "OutputScreen")
+            {
+                grids[0].ItemsSource = new[] { new ExportRow(id,"合作单位","设备联调资料",time) };
+                grids[0].SelectedIndex = 0;
+            }
+            else if (name == "AuditScreen")
+                grids[0].ItemsSource = new[] { new AuditRow(time,"Bind",id,"admin",id,"USB-001",null,[]),new AuditRow(time,"Delivered",id,"applicant",id,"USB-001",null,["设备检测报告.html"]) };
+            else if (name is "AccountScreen" or "NotificationsScreen" or "MediaAdministrationScreen")
+            {
+                string record = name == "AccountScreen" ? "AccountRow" : name == "NotificationsScreen" ? "NotificationRow" : "MediaRow";
+                var type = typeof(MainWindow).GetNestedType(record,System.Reflection.BindingFlags.NonPublic)!;
+                string json = name == "AccountScreen" ? "[{\"login\":\"admin\",\"enabled\":true,\"roles\":[\"Admin\",\"Auditor\"]},{\"login\":\"applicant\",\"enabled\":true,\"roles\":[\"Applicant\"]},{\"login\":\"reviewer\",\"enabled\":true,\"roles\":[\"Approver\"]}]" :
+                    name == "NotificationsScreen" ? "[{\"requestId\":\"00000000-0000-0000-0000-000000000001\",\"kind\":\"Approved\",\"requestState\":\"Approved\",\"createdAt\":\"2026-12-11T09:30:00Z\"}]" :
+                    "[{\"stationId\":\"00000000-0000-0000-0000-000000000001\",\"bindingId\":\"00000000-0000-0000-0000-000000000002\",\"assetTag\":\"USB-001\",\"state\":\"Available\"}]";
+                grids[0].ItemsSource = (System.Collections.IEnumerable)System.Text.Json.JsonSerializer.Deserialize(json,type.MakeArrayType(),Gateway.Json)!;
+            }
+            // The actual production screen is rendered by WPF, not re-created in a drawing.
+            // This preview uses fixture data and does not run a live server or USB operations.
+            var host = new TabControl { Items = { new TabItem { Header = name switch {
+                "RequestScreen"=>"我的申请","ReviewScreen"=>"待我审批","AccountScreen"=>"用户管理",
+                "MediaAdministrationScreen"=>"介质处置","AuditScreen"=>"审计","NotificationsScreen"=>"通知",
+                "OutputScreen"=>"输出领取",_=>"设置"}, Content = screen.Item1 } }, SelectedIndex = 0 };
+            screen.Item1.SetValue(System.Windows.Documents.TextElement.FontWeightProperty, FontWeights.Normal);
+            SaveImage(host, "desktop-"+name);
         }
         Console.WriteLine("Desktop UI: PASS (eight actual screen layouts, button presence, hardware IDs and text contrast)");
         app.Shutdown();
+    }
+
+    private static void SaveImage(FrameworkElement root, string filename)
+    {
+        var surface = root.Parent is null ? new Border { Background = Brushes.White, Child = root } : root;
+        surface.Measure(new Size(1280, 800));
+        surface.Arrange(new Rect(0, 0, 1280, 800));
+        surface.UpdateLayout();
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(1280,800,96,96,PixelFormats.Pbgra32);
+        bitmap.Render(surface);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        using var file = System.IO.File.Create("ui-previews/"+filename+".png");
+        encoder.Save(file);
     }
 
     private static IEnumerable<DependencyObject> Descendants(DependencyObject node)
