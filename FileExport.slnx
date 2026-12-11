@@ -7,4 +7,5 @@
   <Project Path="tests/MediaFileSystems.Tests/MediaFileSystems.Tests.csproj" />
   <Project Path="tests/StationTls.Tests/StationTls.Tests.csproj" />
   <Project Path="tests/DesktopClient.Tests/DesktopClient.Tests.csproj" />
+  <Project Path="tests/ScanDatabase.Tests/ScanDatabase.Tests.csproj" />
 </Solution>

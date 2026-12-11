@@ -43,7 +43,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
         }
     }
 
-    private async Task<bool> ProcessAsync(CancellationToken ct)
+    internal async Task<bool> ProcessAsync(CancellationToken ct)
     {
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);

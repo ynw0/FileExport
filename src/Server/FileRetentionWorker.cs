@@ -26,7 +26,7 @@ internal sealed class FileRetentionWorker(NpgsqlDataSource database, RequestFile
         } while (await timer.WaitForNextTickAsync(ct));
     }
 
-    private async Task MarkExpiredAsync(CancellationToken ct)
+    internal async Task MarkExpiredAsync(CancellationToken ct)
     {
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var settings = connection.Command(null, "SELECT retention_days FROM system_settings WHERE id=1");
