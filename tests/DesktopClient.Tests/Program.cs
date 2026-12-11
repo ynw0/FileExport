@@ -40,8 +40,39 @@ internal static class Program
         Assert(presenter is not null, "Selected content host");
         Assert(Contrast(((SolidColorBrush)text.Foreground).Color, Colors.White) >= 4.5, "Selected tab content text contrast");
         Assert(Contrast(((SolidColorBrush)tab.Foreground).Color, Colors.White) >= 4.5, "Selected tab header text contrast");
-        Console.WriteLine("Desktop UI: PASS (hardware IDs, unknown capacity, selected tab and text contrast)");
+        using var gateway = new Gateway(new Uri("https://localhost:7443/"));
+        var main = new MainWindow(gateway, false);
+        var output = new MainWindow(gateway, true);
+        foreach (var (owner, name, required) in new (MainWindow, string, string[])[]
+        {
+            (main, "RequestScreen", ["新建申请","提交审批","添加文件"]),
+            (main, "ReviewScreen", ["批准","驳回","查看文件"]),
+            (main, "AccountScreen", ["新增用户","编辑用户"]),
+            (main, "MediaAdministrationScreen", ["挂失并解除绑定","隔离退役并解除绑定"]),
+            (main, "AuditScreen", ["查询","清除筛选"]),
+            (main, "NotificationsScreen", ["标为已读"]),
+            (output, "OutputScreen", ["安全弹出 U 盘","导出所选申请"]),
+            (output, "BindingScreen", ["绑定介质","解除绑定","安全弹出 U 盘"])
+        })
+        {
+            var method = typeof(MainWindow).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var args = name == "NotificationsScreen" ? new object[] { new TabItem() } : Array.Empty<object>();
+            var screen = ((FrameworkElement, Func<Task>))method.Invoke(owner,args)!;
+            screen.Item1.Measure(new Size(1180, 700));
+            screen.Item1.Arrange(new Rect(0, 0, 1180, 700));
+            var buttons = Descendants(screen.Item1).OfType<Button>().Select(b => b.Content?.ToString()).ToArray();
+            foreach (var caption in required)
+                Assert(buttons.Contains(caption), name + " missing " + caption);
+        }
+        Console.WriteLine("Desktop UI: PASS (eight actual screen layouts, button presence, hardware IDs and text contrast)");
         app.Shutdown();
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject node)
+    {
+        yield return node;
+        foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
+            foreach (var element in Descendants(child)) yield return element;
     }
 
     private static double Contrast(Color a, Color b)

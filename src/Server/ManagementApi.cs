@@ -72,12 +72,14 @@ internal static class ManagementApi
                    (SELECT count(*) FROM station WHERE enabled),
                    (SELECT count(*) FROM export_request WHERE status='Review'),
                    (SELECT count(*) FROM export_request WHERE status='Delivered'),
-                   (SELECT count(*) FROM media_binding WHERE released_at IS NULL)
+                   (SELECT count(*) FROM media_binding WHERE released_at IS NULL),
+                   (SELECT count(*) FROM export_request WHERE status='Scanning'),
+                   (SELECT count(*) FROM export_request WHERE status='ScanBlocked')
             """);
         await using var rows = await command.ExecuteReaderAsync(ct);
         await rows.ReadAsync(ct);
         return Results.Ok(new { users=rows.GetInt64(0), stations=rows.GetInt64(1), pending=rows.GetInt64(2),
-            delivered=rows.GetInt64(3), media=rows.GetInt64(4) });
+            delivered=rows.GetInt64(3), media=rows.GetInt64(4), scanning=rows.GetInt64(5), scanBlocked=rows.GetInt64(6) });
     }
 
     private static async Task<IResult> ServicesAsync(NpgsqlDataSource db, CancellationToken ct)
