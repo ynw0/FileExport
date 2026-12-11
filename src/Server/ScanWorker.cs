@@ -15,9 +15,16 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
                 if (!await ProcessAsync(ct)) await Task.Delay(TimeSpan.FromSeconds(2), ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (PostgresException error) when (!ct.IsCancellationRequested)
+            {
+                // SQLSTATE is safe diagnostic metadata. Do not log database error detail,
+                // which can contain filenames, extracted text or query parameters.
+                logger.LogError("文件检测数据库事务失败，将重试。SQLSTATE：{SqlState}", error.SqlState);
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
             catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
             {
-                logger.LogError("文件检测事务已回滚，稍后重试。异常类型：{ErrorType}", error.GetType().Name);
+                logger.LogError("文件检测事务失败，将重试。异常类型：{ErrorType}", error.GetType().Name);
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
             }
         }
@@ -64,6 +71,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             var activeTools = tools.WithOptions(options);
             var key = Guid.NewGuid();
             var directory = files.PreviewPages(file, key);
+            logger.LogInformation("开始检测。申请 {RequestId}，文件 {FileId}", request, file);
             Inspection scan;
             int fileTimeout = Math.Clamp(options.TimeoutSeconds * 20, 300, 3600);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -105,9 +113,15 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
                 JsonSerializer.Serialize(scan.Findings), scan.IncompleteReason ?? "", key, scan.Pages,
                 options.RuleVersion, scan.HasArchive || scan.Preview.Length > 0);
             await update.ExecuteNonQueryAsync(ct);
+            logger.LogInformation("检测结果已写入事务。申请 {RequestId}，文件 {FileId}，状态 {Status}，预览页数 {Pages}",
+                request, file, scan.IncompleteReason is null ? "Complete" : "Incomplete", scan.Pages);
         }
 
         await reader.DisposeAsync();
+        // Submit removes the previous ScanBlocked notification in the same
+        // transaction that changes the request to Scanning. This transaction
+        // exclusively locks the request and creates a new notice only once.
+        // A plain INSERT needs no additional scanner privileges on notifications.
         await using var finish = connection.Command(transaction, """
             WITH changed AS (
                 UPDATE export_request r SET status=CASE WHEN EXISTS (
@@ -119,12 +133,13 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             ), notices AS (
                 INSERT INTO approval_notification(request_id,user_id,kind)
                 SELECT id,requester_id,status FROM changed WHERE status='ScanBlocked'
-                ON CONFLICT(request_id) DO UPDATE SET kind=EXCLUDED.kind,created_at=clock_timestamp(),read_at=NULL
+ 
             )
             INSERT INTO workflow_audit(request_id,action) SELECT id,status FROM changed
             """, request);
         await finish.ExecuteNonQueryAsync(ct);
         await transaction.CommitAsync(ct);
+        logger.LogInformation("检测事务已提交。申请 {RequestId}", request);
         if (obsolete is { } old)
         {
             try

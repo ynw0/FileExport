@@ -302,6 +302,13 @@ try {
 finally { $installerIdentity.Dispose() }
 
 Set-SetupPhase 'service-readiness'
+# Retry unexpected scanner exits even when the Windows service reports a
+# non-crash failure. Normal administrator-requested stops are not restarted.
+$sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
+& $sc failure $scanService 'reset=' '86400' 'actions=' 'restart/5000/restart/15000/restart/60000' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw '无法设置文件检测服务故障恢复。' }
+& $sc failureflag $scanService '1' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw '无法设置文件检测服务异常退出恢复。' }
 foreach ($service in @($apiService,$scanService,$stationService)) {
     Start-Service -Name $service
     Set-Service -Name $service -StartupType Automatic
