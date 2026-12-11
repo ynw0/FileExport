@@ -44,7 +44,7 @@ internal sealed partial class MainWindow
         files.Columns[1].Width = new DataGridLength(100);
         files.Columns[2].Width = new DataGridLength(2, DataGridLengthUnitType.Star);
         var search = new TextBox { Width = 200, ToolTip = "搜索接收方、用途或文件名" };
-        var states = new ComboBox { Width = 145, ItemsSource = new[] { "全部状态", "草稿", "检测中", "待审批", "审批已通过", "已导出", "已驳回", "已撤销", "检测不完整", "待核对", "正在导出" }, SelectedIndex = 0 };
+        var states = new ComboBox { Width = 145, ItemsSource = new[] { "全部状态", "草稿", "检测中", "待审批", "审批已通过", "已导出", "已驳回", "已撤销", "待核对", "正在导出" }, SelectedIndex = 0 };
         var count = Hint("");
         var detail = Hint("请选择申请。");
         RequestRow[] all = [];
@@ -54,12 +54,8 @@ internal sealed partial class MainWindow
             var row = requests.SelectedItem as RequestRow;
             files.ItemsSource = row?.Files;
             if (add is not null) add.IsEnabled = row?.Status == "Draft";
-            if (submit is not null)
-            {
-                submit.Content = row?.Status == "ScanBlocked" ? "重新检测" : "提交审批";
-                submit.IsEnabled = row is { Files.Length: > 0 } && row.Status is ("Draft" or "ScanBlocked");
-            }
-            if (cancel is not null) cancel.IsEnabled = row?.Status is "Draft" or "Scanning" or "ScanBlocked" or "Review" or "Approved" or "Exporting";
+            if (submit is not null) submit.IsEnabled = row is { Status: "Draft", Files.Length: > 0 };
+            if (cancel is not null) cancel.IsEnabled = row?.Status is "Draft" or "Scanning" or "Review" or "Approved" or "Exporting";
             if (revision is not null) revision.IsEnabled = row is not null && row.Status is not ("Exporting" or "Delivered" or "NeedsReview");
             detail.Text = row is null ? "请选择申请。" : $"{row.State}    审批人：{row.Reviewer}    {row.FileCount}" +
                 (string.IsNullOrWhiteSpace(row.Decision) ? "" : $"    审批意见：{row.Decision}");
@@ -162,7 +158,7 @@ internal sealed partial class MainWindow
         });
         submit = Button("提交审批", async () =>
         {
-            if (requests.SelectedItem is not RequestRow row || row.Status is not ("Draft" or "ScanBlocked")) return;
+            if (requests.SelectedItem is not RequestRow { Status: "Draft" } row) return;
             await api.PostAsync($"requests/{row.Id:D}/submit");
             status.Text = "已提交，等待检测和审批。"; await Refresh();
         });
@@ -199,19 +195,16 @@ internal sealed partial class MainWindow
         var summary = Hint("请选择一项申请。");
         int page = 0;
         Button? approveButton = null, rejectButton = null, previewButton = null, previousButton = null, nextButton = null;
-        var opened = new HashSet<(Guid Request, Guid File)>();
-
         void Update()
         {
             var row = reviews.SelectedItem as RequestRow;
             var file = files.SelectedItem as FileRow;
             if (approveButton is not null) approveButton.IsEnabled = row?.Status == "Review";
-            if (rejectButton is not null) rejectButton.IsEnabled = row?.Status is "Review" or "ScanBlocked";
-            if (previewButton is not null) previewButton.IsEnabled = file?.ScanStatus == "Complete";
+            if (rejectButton is not null) rejectButton.IsEnabled = row?.Status == "Review";
+            if (previewButton is not null) previewButton.IsEnabled = file?.HasPreview == true;
             if (previousButton is not null) previousButton.IsEnabled = page > 1;
             if (nextButton is not null) nextButton.IsEnabled = page > 0 && page < (file?.PreviewPages ?? 0);
-            summary.Text = row is null ? "请选择一项申请。" : row.Status == "ScanBlocked" ?
-                "检测未完成，暂不能批准。可查看原因、驳回，或请申请人重新检测。" : $"{row.Requester} → {row.Recipient}    {row.State}";
+            summary.Text = row is null ? "请选择一项申请。" : $"{row.Requester} → {row.Recipient}    {row.State}";
         }
         void Clear()
         {
@@ -220,7 +213,8 @@ internal sealed partial class MainWindow
             if (files.SelectedItem is FileRow file)
             {
                 var matches = file.Findings is { } json ? System.Text.Json.JsonSerializer.Deserialize<Match[]>(json, Gateway.Json) ?? [] : [];
-                evidence.Text = file.Result + (matches.Length == 0 ? "" : "\n" + string.Join("、", matches.Take(30).Select(item => $"{item.Marker}（{item.Location}）")));
+                evidence.Text = file.Result + (file.HasPreview ? "" : "\n没有可用预览。") +
+                    (matches.Length == 0 ? "" : "\n" + string.Join("、", matches.Take(30).Select(item => $"{item.Marker}（{item.Location}）")));
             }
             else evidence.Text = "请选择文件查看检测结果。";
             Update();
@@ -228,10 +222,10 @@ internal sealed partial class MainWindow
         async Task Refresh()
         {
             var selected = (reviews.SelectedItem as RequestRow)?.Id;
-            var rows = (await api.GetAsync<RequestRow[]>("reviews")).Where(r => r.Status is "Review" or "ScanBlocked").ToArray();
+            var rows = (await api.GetAsync<RequestRow[]>("reviews")).Where(r => r.Status == "Review").ToArray();
             reviews.ItemsSource = rows;
             reviews.SelectedItem = rows.FirstOrDefault(r => r.Id == selected) ?? rows.FirstOrDefault();
-            count.Text = $"待审批 {rows.Count(r => r.Status == "Review")} 项 / 检测未完成 {rows.Count(r => r.Status == "ScanBlocked")} 项";
+            count.Text = $"待审批 {rows.Length} 项";
             Update();
         }
         reviews.SelectionChanged += (_, _) =>
@@ -245,6 +239,7 @@ internal sealed partial class MainWindow
         {
             if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow selected || number < 1 || number > selected.PreviewPages) return;
             var bytes = await api.GetImageAsync($"reviews/{row.Id:D}/files/{selected.Id:D}/preview/{number}");
+            if (!ReferenceEquals(reviews.SelectedItem, row) || !ReferenceEquals(files.SelectedItem, selected)) return;
             using var buffer = new MemoryStream(bytes, writable: false);
             var bitmap = new System.Windows.Media.Imaging.BitmapImage();
             bitmap.BeginInit(); bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
@@ -254,18 +249,17 @@ internal sealed partial class MainWindow
         }
         previewButton = Button("查看文件", async () =>
         {
-            if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow { ScanStatus: "Complete" } selected) return;
-            preview.Text = await api.GetTextAsync($"reviews/{row.Id:D}/files/{selected.Id:D}/preview");
-            await OpenPage(1); opened.Add((row.Id, selected.Id));
+            if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow { HasPreview: true } selected) return;
+            var text = await api.GetTextAsync($"reviews/{row.Id:D}/files/{selected.Id:D}/preview");
+            if (!ReferenceEquals(reviews.SelectedItem, row) || !ReferenceEquals(files.SelectedItem, selected)) return;
+            preview.Text = text;
+            await OpenPage(1);
         });
         previousButton = Button("上一页", () => OpenPage(page - 1));
         nextButton = Button("下一页", () => OpenPage(page + 1));
         async Task Decide(bool approve)
         {
-            if (reviews.SelectedItem is not RequestRow row) return;
-            if (approve && row.Status != "Review") return;
-            if (approve && row.Files.Any(file => !opened.Contains((row.Id, file.Id))))
-                throw new InvalidOperationException("请先查看该申请的所有文件。");
+            if (reviews.SelectedItem is not RequestRow { Status: "Review" } row) return;
             if (!approve && string.IsNullOrWhiteSpace(comment.Text)) throw new InvalidOperationException("请输入驳回原因。");
             await api.PostAsync($"reviews/{row.Id:D}/decision", new { approve, message = comment.Text });
             status.Text = approve ? "已批准。" : "已驳回。"; await Refresh();

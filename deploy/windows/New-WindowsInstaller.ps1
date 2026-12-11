@@ -12,7 +12,7 @@ $compiler = (Get-Item -LiteralPath $InnoCompiler).FullName
 $postgres = (Get-Item -LiteralPath $PostgreSqlInstaller).FullName
 $payload = (Get-Item -LiteralPath $PublishedPayload).FullName
 $output = [IO.Path]::GetFullPath($OutputDirectory)
-foreach ($entry in @('server/Server.exe','server/Migrations/008_management.sql','server/wwwroot/index.html','server/wwwroot/admin.js',
+foreach ($entry in @('server/Server.exe','server/Migrations/009_advisory_scan.sql','server/wwwroot/index.html','server/wwwroot/admin.js',
     'desktop/DesktopClient.exe','station/StationService.exe','server/coreclr.dll','desktop/coreclr.dll','station/coreclr.dll')) {
     if (!(Test-Path -LiteralPath (Join-Path $payload $entry) -PathType Leaf)) {
         throw "发布目录未包含自带 .NET 运行时的 Windows 文件：$entry"

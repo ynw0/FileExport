@@ -143,15 +143,17 @@ internal sealed class Gateway(Uri address) : IDisposable
 
 internal sealed record Session(string Token, string Login, string[] Roles);
 internal sealed record Reviewer(Guid Id, string Login);
-internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages)
+internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage,
+    string? Findings, int PreviewPages, bool HasPreview)
 {
     public string SizeText => Length < 1024 ? $"{Length} B" : Length < 1048576 ? $"{Length / 1024d:0.##} KiB" : Length < 1073741824 ? $"{Length / 1048576d:0.##} MiB" : $"{Length / 1073741824d:0.##} GiB";
+    internal bool HasMatches => !string.IsNullOrWhiteSpace(Findings) && Findings.Trim() != "[]";
     public string Result => ScanStatus switch
     {
-        "Incomplete" => "检测未完成：" + (ScanMessage ?? "无法检测"),
+        "Incomplete" => (HasMatches ? "检测不完整，发现敏感关键词：" : "检测不完整：") + (ScanMessage ?? "无法检测"),
         "Complete" when Path.GetExtension(Name).ToLowerInvariant() is ".html" or ".htm" =>
-            string.IsNullOrEmpty(Findings) || Findings.Trim() == "[]" ? "HTML 文本未发现关键词" : "HTML 文本发现敏感关键词",
-        "Complete" => string.IsNullOrEmpty(Findings) || Findings.Trim() == "[]" ? "未发现关键词" : "发现敏感关键词",
+            HasMatches ? "HTML 文本发现敏感关键词" : "HTML 文本未发现关键词",
+        "Complete" => HasMatches ? "发现敏感关键词" : "未发现关键词",
         _ => "待检测"
     };
 }
@@ -161,7 +163,7 @@ internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, st
     public string FileCount => $"{Files.Length} 个";
     public string State => Status switch
     {
-        "Draft" => "草稿", "Scanning" => "检测中", "ScanBlocked" => "检测不完整", "Review" => "待审批",
+        "Draft" => "草稿", "Scanning" => "检测中", "Review" => "待审批",
         "Approved" => "审批已通过，请前往输出机", "Rejected" => "已驳回", "Canceled" => "已撤销",
         "Exporting" when CancelRequestedAt.HasValue => "已请求撤销，等待输出结果",
         "Exporting" => "正在导出", "Delivered" => "已导出", "NeedsReview" => "待核对", _ => Status
