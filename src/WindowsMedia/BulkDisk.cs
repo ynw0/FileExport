@@ -205,15 +205,25 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
         request[12] = dataIn ? (byte)0x80 : (byte)0;
         request[14] = (byte)cdb.Length;
         cdb.CopyTo(request, 15);
-        Send(request, false);
-        if (data.Length > 0) Send(data, dataIn);
         var status = new byte[13];
-        Send(status, true);
+        string operation = $"SCSI 0x{cdb[0]:X2}";
+        if (cdb[0] is 0x28 or 0x2a)
+            operation += $"，起始扇区 {BinaryPrimitives.ReadUInt32BigEndian(cdb.AsSpan(2))}";
+        try
+        {
+            Send(request, false);
+            if (data.Length > 0) Send(data, dataIn);
+            Send(status, true);
+        }
+        catch (IOException error)
+        {
+            throw new IOException($"{operation}：{error.Message}", error);
+        }
         if (BinaryPrimitives.ReadUInt32LittleEndian(status) != 0x53425355 ||
             BinaryPrimitives.ReadUInt32LittleEndian(status.AsSpan(4)) != sequence ||
             BinaryPrimitives.ReadUInt32LittleEndian(status.AsSpan(8)) != 0 || status[12] > 1)
-            throw new IOException("专用盘未确认执行完整的存储命令。");
-        if (status[12] == 1) throw new CommandRejected();
+            throw new IOException($"{operation}：设备未确认完整的存储命令（状态 {status[12]}，剩余字节 {BinaryPrimitives.ReadUInt32LittleEndian(status.AsSpan(8))}）。");
+        if (status[12] == 1) throw new CommandRejected(operation);
     }
 
     private void Send(byte[] bytes, bool read)
@@ -238,7 +248,7 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
         device.Dispose();
     }
 
-    private sealed class CommandRejected() : IOException("专用盘拒绝存储命令。")
+    private sealed class CommandRejected(string operation) : IOException($"{operation}：专用盘拒绝存储命令。")
     {
     }
 

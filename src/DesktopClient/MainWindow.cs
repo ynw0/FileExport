@@ -11,7 +11,6 @@ internal sealed partial class MainWindow : Window
     private readonly bool station;
     private readonly DockPanel root = new() { Margin = new Thickness(14) };
     private readonly DockPanel header = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, 16) };
-    private readonly ProgressBar activity = new() { Height = 3, IsIndeterminate = true, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 8) };
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
     private FrameworkElement? page;
     private bool busy;
@@ -36,7 +35,6 @@ internal sealed partial class MainWindow : Window
         Content = root;
         DockPanel.SetDock(header, Dock.Top);
         var footer = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-        footer.Children.Add(activity);
         footer.Children.Add(new Border { BorderBrush = Brush("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(8, 4, 8, 4), Child = status });
         DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(header);
@@ -158,7 +156,6 @@ internal sealed partial class MainWindow : Window
         busy = true;
         status.Text = "正在处理，请勿重复操作…";
         status.Foreground = Brush("Muted");
-        activity.Visibility = Visibility.Visible;
         header.IsEnabled = false;
         if (page is not null) page.IsEnabled = false;
         try
@@ -167,7 +164,7 @@ internal sealed partial class MainWindow : Window
             if (status.Text == "正在处理，请勿重复操作…") status.Text = "操作完成。";
         }
         catch (Exception error) { ClientDiagnostics.Write("界面操作失败", error.GetType().Name); status.Foreground = Brushes.Firebrick; status.Text = error.Message; }
-        finally { busy = false; activity.Visibility = Visibility.Collapsed; header.IsEnabled = true; if (page is not null) page.IsEnabled = true; }
+        finally { busy = false; header.IsEnabled = true; if (page is not null) page.IsEnabled = true; }
     }
 
     private Button Button(string caption, Func<Task> action)

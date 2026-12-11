@@ -87,8 +87,9 @@ internal sealed partial class MainWindow
         }
         async Task Bind()
         {
+            status.Text = "请选择要绑定的 U 盘。";
             var selection = SelectBindingCandidate();
-            if (selection is null) return;
+            if (selection is null) { status.Text = "已取消介质绑定。"; return; }
             status.Text = "正在配置 WinUSB 驱动、格式化并验证介质，请勿拔出 U 盘。";
             var result = await Gateway.StationAsync(new {
                 action = "Bind", token = api.Token, bindingId = binding,
@@ -144,7 +145,6 @@ internal sealed partial class MainWindow
         var details = new GroupBox { Header = "所选设备硬件信息（可复制）", Foreground = Brush("Ink"), BorderBrush = Brush("Line"), Padding = new Thickness(6), Content = identity };
         var message = Hint("正在识别移动存储设备…");
         message.MinHeight = 42;
-        var scanning = new ProgressBar { Height = 3, IsIndeterminate = true, Visibility = Visibility.Collapsed };
         var warning = new TextBlock { Text = "格式化将删除所选 U 盘上的全部现有数据。", Foreground = System.Windows.Media.Brushes.Firebrick, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 8) };
         var consent = new CheckBox { Content = "我已核对设备，并同意删除盘内数据", Margin = new Thickness(0, 8, 0, 8) };
         var refresh = new Button { Content = "刷新列表", Margin = new Thickness(0, 0, 12, 0), Padding = new Thickness(10, 5, 10, 5) };
@@ -158,22 +158,20 @@ internal sealed partial class MainWindow
             Foreground = Brush("Ink"), Background = System.Windows.Media.Brushes.White,
             ResizeMode = ResizeMode.CanResizeWithGrip, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = Scroll(Form(PageHeading("绑定外发专用 U 盘", "核对设备名称、VID、PID 和硬件序列号后再选择。"),
-                Row(refresh), scanning, table, message, details, Row(Field("格式化后的文件系统", fileSystem)),
+                Row(refresh), table, message, details, Row(Field("格式化后的文件系统", fileSystem)),
                 warning, consent, Row(confirm, cancel)))
         };
         BindingSelection? selected = null;
         confirm.Style = (Style)FindResource("PrimaryButton");
         bool loading = false, closed = false;
-        void UpdateConfirm() => confirm.IsEnabled = !loading && !closed && consent.IsChecked == true && table.SelectedItem is BindingCandidateRow;
+        void UpdateConfirm() => confirm.IsEnabled = !closed && consent.IsChecked == true && table.SelectedItem is BindingCandidateRow;
         var poll = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
 
-        async Task Load()
+        async Task Load(bool manual = false)
         {
             if (loading || closed) return;
             loading = true;
-            refresh.IsEnabled = false;
-            scanning.Visibility = Visibility.Visible;
-            UpdateConfirm();
+            if (manual) refresh.IsEnabled = false;
             var previous = (table.SelectedItem as BindingCandidateRow)?.Device.DeviceInstanceId;
             try
             {
@@ -190,10 +188,11 @@ internal sealed partial class MainWindow
                     table.ItemsSource = rows;
                     table.SelectedItem = rows.FirstOrDefault(row => row.Device.DeviceInstanceId == previous);
                 }
-                message.Text = candidates.Message ?? $"已找到 {rows.Length} 个可绑定设备，请选择。";
+                var summary = candidates.Message ?? $"已找到 {rows.Length} 个可绑定设备，请选择。";
+                if (message.Text != summary) message.Text = summary;
             }
             catch (Exception error) { if (!closed) { table.ItemsSource = null; message.Text = error.Message; consent.IsChecked = false; } }
-            finally { loading = false; if (!closed) { refresh.IsEnabled = true; scanning.Visibility = Visibility.Collapsed; UpdateConfirm(); } }
+            finally { loading = false; if (!closed && manual) refresh.IsEnabled = true; }
         }
 
         table.SelectionChanged += (_, _) => {
@@ -206,7 +205,7 @@ internal sealed partial class MainWindow
         consent.Unchecked += (_, _) => UpdateConfirm();
         confirm.Click += (_, _) =>
         {
-            if (loading || consent.IsChecked != true || table.SelectedItem is not BindingCandidateRow item) return;
+            if (closed || consent.IsChecked != true || table.SelectedItem is not BindingCandidateRow item) return;
             if (fileSystem.SelectedItem is not string format) return;
             var device = item.Device;
             poll.Stop();
@@ -216,9 +215,9 @@ internal sealed partial class MainWindow
             selected = new BindingSelection(device, format);
             dialog.DialogResult = true;
         };
-        refresh.Click += async (_, _) => await Load();
+        refresh.Click += async (_, _) => await Load(manual: true);
         poll.Tick += async (_, _) => await Load();
-        dialog.Loaded += async (_, _) => { await Load(); if (dialog.IsLoaded) poll.Start(); };
+        dialog.Loaded += async (_, _) => { await Load(manual: true); if (!closed) poll.Start(); };
         dialog.Closed += (_, _) => { closed = true; poll.Stop(); };
         return dialog.ShowDialog() == true ? selected : null;
     }

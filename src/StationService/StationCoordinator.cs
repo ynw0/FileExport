@@ -359,11 +359,16 @@ internal sealed class StationCoordinator
         {
             var detail = FileExport.Diagnostics.DiagnosticLogProvider.DescribeException(error);
             logger.LogWarning("介质绑定失败：{Stage}；{Diagnostic}", stage, detail);
-            // Only the controlled USB provisioning error is intended for the operator.
-            string reason = error is UsbProvisioningException ? error.Message :
+            // Local media I/O errors describe the device operation, not credentials or HTTP payloads.
+            string reason = stage == "初始化并验证文件系统" && error is IOException or InvalidDataException or System.ComponentModel.Win32Exception
+                ? error.GetBaseException() is System.ComponentModel.Win32Exception usbError
+                    ? $"{error.Message}（Windows 错误 {usbError.NativeErrorCode}）"
+                    : error.Message
+                : error is UsbProvisioningException ? error.Message :
                 error is HttpRequestException { StatusCode: { } code } ? $"HTTP {(int)code}" :
                 error is System.ComponentModel.Win32Exception native ? $"Windows 错误 {native.NativeErrorCode}" :
                 $"{error.GetType().Name} (0x{error.HResult:X8})";
+            if (stage == "初始化并验证文件系统") logger.LogWarning("介质初始化失败原因：{Reason}", reason);
             return $"{stage}失败：{reason}。请查看输出服务诊断日志。";
         }
     }
