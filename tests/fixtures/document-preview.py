@@ -62,3 +62,14 @@ field.text_fontsize = 18
 page.add_widget(field)
 pdf.save(out / "annotated.pdf")
 pdf.close()
+
+import zipfile
+import tarfile
+import subprocess
+with zipfile.ZipFile(out / "documents.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    archive.write(out / "preview.docx", "folder/preview.docx")
+for name, mode in (("documents.tar", "w"), ("documents.tar.gz", "w:gz")):
+    with tarfile.open(out / name, mode) as archive:
+        archive.add(out / "preview.docx", arcname="folder/preview.docx")
+subprocess.run([r"C:\Program Files\7-Zip\7z.exe", "a", "-t7z",
+                str((out / "documents.7z").resolve()), "preview.docx"], cwd=out, check=True)

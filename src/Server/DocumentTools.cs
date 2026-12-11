@@ -174,8 +174,18 @@ internal sealed class DocumentTools(IConfiguration configuration)
         using var zip = ZipFile.OpenRead(source);
         if (zip.Entries.Count is 0 or > 1500 || zip.Entries.Sum(entry => entry.Length) > 80 * 1024 * 1024)
             throw new InvalidDataException("Office 文档包展开量超限。");
-        if (zip.GetEntry("[Content_Types].xml") is null)
-            throw new InvalidDataException("缺少 Office 文档包类型信息。");
+        var typesEntry = zip.GetEntry("[Content_Types].xml") ?? throw new InvalidDataException("缺少 Office 文档包类型信息。");
+        using var typesInput = typesEntry.Open();
+        using var typesReader = XmlReader.Create(typesInput, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 4_000_000
+        });
+        var types = XDocument.Load(typesReader);
+        string? ContentType(string name) =>
+            (string?)types.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "Override" &&
+                (string?)e.Attribute("PartName") == "/" + name)?.Attribute("ContentType") ??
+            (string?)types.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "Default" &&
+                string.Equals((string?)e.Attribute("Extension"), Path.GetExtension(name).TrimStart('.'), StringComparison.OrdinalIgnoreCase))?.Attribute("ContentType");
         foreach (var entry in zip.Entries)
         {
             var name = entry.FullName;
@@ -200,8 +210,13 @@ internal sealed class DocumentTools(IConfiguration configuration)
                     else incomplete($"Office 内嵌图片 {name} 尚不能独立检测。");
                     continue;
                 }
+                // Standard printer settings are layout metadata, not embedded documents.
+                if (ContentType(name) is "application/vnd.openxmlformats-officedocument.wordprocessingml.printerSettings"
+                    or "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"
+                    or "application/vnd.openxmlformats-officedocument.presentationml.printerSettings")
+                    continue;
                 if (!name.StartsWith("docProps/", StringComparison.Ordinal))
-                    throw new InvalidDataException("文档含不能逐项核实的内嵌资源。");
+                    incomplete($"Office 文档部件 {name} 尚不能独立检测。");
                 continue;
             }
             using var input = entry.Open();

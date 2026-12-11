@@ -107,6 +107,17 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
             throw new Exception("Missing keyword from Office document: " + extension);
         Console.WriteLine($"Bundled preview {name}: PASS ({inspection.Pages} pages; detection: {inspection.IncompleteReason ?? "complete"})");
     }
+    foreach (var name in new[] { "documents.zip", "documents.7z", "documents.tar", "documents.tar.gz" })
+    {
+        var directory = Path.Combine(fixtureRoot,"rendered-"+name);
+        var result = await ContentInspection.ScanAsync(Path.Combine(fixtureRoot,name), name, directory, tools, CancellationToken.None);
+        var members = System.Text.Json.JsonSerializer.Deserialize<ArchiveMember[]>(File.ReadAllText(ArchivePreview.CatalogPath(directory))) ?? [];
+        var document = members.FirstOrDefault(m => m.Name.EndsWith("preview.docx", StringComparison.Ordinal));
+        if (!result.HasArchive || document is not { HasPreview: true, Pages: > 0 } ||
+            !File.Exists(Path.Combine(ArchivePreview.MemberPath(directory,document.Id),"1.image")))
+            throw new Exception($"Archive document render failed: {name}: {result.IncompleteReason}");
+        Console.WriteLine("Archive document preview: PASS (" + name + ")");
+    }
 }
 
 

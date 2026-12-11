@@ -6,7 +6,7 @@ using System.Windows.Media.Imaging;
 
 namespace FileExport.DesktopClient;
 
-internal partial class MainWindow
+internal sealed partial class MainWindow
 {
     private sealed record PreviewMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
         bool IsArchive, int Pages, string? IncompleteReason)
@@ -44,9 +44,10 @@ internal partial class MainWindow
             tools.Children.Add(button);
             return button;
         }
-        var close = new Button { Content = "关闭", IsCancel = true, Margin = new Thickness(0,3,8,3) };
+        var close = new Button { Content = "关闭", Margin = new Thickness(0,3,8,3) };
         tools.Children.Add(close);
         close.Click += (_,_) => dialog.Close();
+        dialog.PreviewKeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) { e.Handled = true; dialog.Close(); } };
 
         if (IsArchive(name))
         {
