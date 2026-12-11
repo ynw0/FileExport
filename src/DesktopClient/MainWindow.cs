@@ -16,6 +16,7 @@ internal sealed partial class MainWindow : Window
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
     private FrameworkElement? page;
     private bool busy;
+    private string signedInLogin = "";
     private readonly System.Windows.Threading.DispatcherTimer alerts = new() { Interval = TimeSpan.FromSeconds(20) };
     private TabItem? notificationTab;
     private bool polling;
@@ -91,6 +92,7 @@ internal sealed partial class MainWindow : Window
 
     private async Task ShowWorkspaceAsync(Session session)
     {
+        signedInLogin = session.Login;
         header.Children.Clear();
         var account = Row(new TextBlock { Text = session.Login + "  ·  " + string.Join(" / ", session.Roles.Select(RoleName)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) },
             Button("诊断日志", OpenClientLogs), Button("退出登录", async () =>
@@ -177,7 +179,7 @@ internal sealed partial class MainWindow : Window
     {
         var button = new Button { Content = caption, Margin = new Thickness(0, 5, 8, 5),
             HorizontalAlignment = HorizontalAlignment.Left };
-        if (caption is "登录" or "新建申请" or "提交审批" or "批准" or "导出所选申请" or "绑定介质" or "保存账号设置")
+        if (caption is "登录" or "新建申请" or "新增用户" or "提交审批" or "批准" or "导出所选申请" or "绑定介质" or "保存账号设置")
             button.Style = (Style)FindResource("PrimaryButton");
         else if (caption is "撤销申请" or "驳回" or "解除绑定" or "挂失并解除绑定" or "隔离退役并解除绑定")
             button.Style = (Style)FindResource("DangerButton");
@@ -229,10 +231,24 @@ internal sealed partial class MainWindow : Window
             SelectionMode = DataGridSelectionMode.Single, SelectionUnit = DataGridSelectionUnit.FullRow,
             MinHeight = 150, MaxHeight = 420, Margin = new Thickness(0, 8, 0, 10) };
         foreach (var (title, property) in fields)
-            table.Columns.Add(new DataGridTextColumn { Header = title,
+        {
+            var cellText = new Style(typeof(TextBlock));
+            cellText.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
+            cellText.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new System.Windows.Data.Binding(property)));
+            table.Columns.Add(new DataGridTextColumn { Header = title, ElementStyle = cellText,
                 Binding = new System.Windows.Data.Binding(property) { StringFormat = property is "LocalTime" or "CreatedAt" ? "yyyy-MM-dd HH:mm" : null },
                 MinWidth = 85, Width = new DataGridLength(1, DataGridLengthUnitType.Star) });
+        }
         return table;
+    }
+
+    private static DockPanel ListPage(UIElement toolbar, FrameworkElement body, UIElement? footer = null)
+    {
+        var panel = new DockPanel { Margin = new Thickness(8) };
+        DockPanel.SetDock(toolbar, Dock.Top); panel.Children.Add(toolbar);
+        if (footer is not null) { DockPanel.SetDock(footer, Dock.Bottom); panel.Children.Add(footer); }
+        if (body is DataGrid table) { table.MinHeight = 0; table.MaxHeight = double.PositiveInfinity; }
+        panel.Children.Add(body); return panel;
     }
 
     private static ScrollViewer Scroll(UIElement content) => new()

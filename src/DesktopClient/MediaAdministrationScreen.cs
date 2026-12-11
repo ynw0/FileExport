@@ -12,10 +12,13 @@ internal sealed partial class MainWindow
         var details = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var reason = new TextBox { MaxLength = 500, Height = 70, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true };
         PendingRetirement? pending = null;
+        Button? lostButton = null, retireButton = null;
 
         async Task Refresh()
         {
-            table.ItemsSource = await api.GetAsync<MediaRow[]>("media-management");
+            var id = (table.SelectedItem as MediaRow)?.BindingId;
+            var rows = await api.GetAsync<MediaRow[]>("media-management");
+            table.ItemsSource = rows; table.SelectedItem = rows.FirstOrDefault(r => r.BindingId == id);
         }
 
         async Task Retire(bool lost)
@@ -44,11 +47,16 @@ internal sealed partial class MainWindow
         table.SelectionChanged += (_, _) =>
         {
             var row = table.SelectedItem as MediaRow;
+            if (lostButton is not null) lostButton.IsEnabled = row is { ReleasedAt: null } && row.State is ("Available" or "CheckedOut" or "NeedsReview");
+            if (retireButton is not null) retireButton.IsEnabled = row is { ReleasedAt: null, State: "NeedsReview" };
+            reason.Clear();
             details.Text = row?.LastJob is Guid job ? $"最近交付 {job:D} · {row.DeliveryStateText}" : "";
         };
-        return (Scroll(Form(PageHeading("介质处置", "查看登记的专用 U 盘。挂失和隔离退役属于不可逆操作，请先核对介质及原因。"),
-            Button("刷新介质记录", Refresh), table, details, Label("处置原因"), reason,
-            Row(Button("挂失并解除绑定", () => Retire(true)), Button("隔离退役并解除绑定", () => Retire(false))))), Refresh);
+        lostButton = Button("挂失并解除绑定", () => Retire(true));
+        retireButton = Button("隔离退役并解除绑定", () => Retire(false));
+        lostButton.IsEnabled = retireButton.IsEnabled = false;
+        var footer = Form(details, Label("处置原因"), reason, Row(lostButton, retireButton));
+        return (ListPage(Row(Button("刷新介质记录",Refresh)),table,footer),Refresh);
     }
 
     private sealed record PendingRetirement(Guid OperationId, Guid BindingId, string ExpectedState, string Action, string Reason);

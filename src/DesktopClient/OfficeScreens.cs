@@ -309,10 +309,7 @@ internal sealed partial class MainWindow
             if (after.Length > 0) path += "&since=" + Uri.EscapeDataString(after);
             table.ItemsSource = await api.GetAsync<AuditRow[]>(path);
         }
-        return (Scroll(Form(PageHeading("审计记录", "按时间、人员、介质及文件名称查询外发操作记录。"),
-            Row(Field("起始日期", since), Field("人员账号", person), Field("介质编号", asset), Field("文件名", file)),
-            Row(Button("查询", Load), Button("清除筛选", async () => { since.SelectedDate = null; person.Clear(); asset.Clear(); file.Clear(); await Load(); })),
-            table)), Load);
+        return (ListPage(Form(Row(Field("起始日期", since), Field("人员账号", person), Field("介质编号", asset), Field("文件名", file)), Row(Button("查询", Load), Button("清除筛选", async () => { since.SelectedDate = null; person.Clear(); asset.Clear(); file.Clear(); await Load(); }))),table),Load);
     }
 
     private sealed record Match(string Marker, string Location);

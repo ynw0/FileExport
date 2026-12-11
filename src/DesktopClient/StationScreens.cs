@@ -42,13 +42,11 @@ internal sealed partial class MainWindow
             });
         table.SelectionChanged += (_, _) => UpdateExport();
         UpdateExport();
-        return (Scroll(Form(PageHeading("文件领取", "选择已批准的申请，将文件写入本机绑定的外发专用 U 盘。"),
-            Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", CheckMedia), Button("安全弹出 U 盘", async () =>
+        return (ListPage(Form(Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", CheckMedia), Button("安全弹出 U 盘", async () =>
             {
                 status.Text = await Gateway.StationAsync(new { action = "Eject" });
                 await Refresh();
-            })),
-            Label("可领取申请"), table, empty, exportButton)), Refresh);
+            })), Label("可领取申请")), table, Row(exportButton,empty)), Refresh);
     }
 
     private (FrameworkElement, Func<Task>) BindingScreen()

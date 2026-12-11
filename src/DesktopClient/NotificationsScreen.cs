@@ -9,19 +9,27 @@ internal sealed partial class MainWindow
     {
         var table = Table(("时间", "LocalTime"), ("结果", "Message"), ("状态", "ReadState"), ("申请编号", "RequestId"));
 
+        Button? mark = null;
+        var count = Hint("");
         async Task Refresh()
         {
             var items = await api.GetAsync<NotificationRow[]>("notifications");
+            var id = (table.SelectedItem as NotificationRow)?.RequestId;
             table.ItemsSource = items;
+            table.SelectedItem = items.FirstOrDefault(r => r.RequestId == id);
+            count.Text = $"共 {items.Length} 条通知，未读 {items.Count(r=>r.ReadAt is null)} 条";
             await RefreshNotificationCountAsync(tab);
         }
 
-        return (Scroll(Form(PageHeading("通知中心", "查看文件检测、审批结果和外发领取提醒。"), Row(Button("刷新通知", Refresh), Button("标为已读", async () =>
+        mark = Button("标为已读", async () =>
         {
-            if (table.SelectedItem is not NotificationRow item) throw new InvalidOperationException("请选择通知。");
+            if (table.SelectedItem is not NotificationRow { ReadAt: null } item) return;
             await api.PutAsync($"notifications/{item.RequestId:D}/read", new { });
             await Refresh();
-        })), table)), Refresh);
+        });
+        mark.IsEnabled = false;
+        table.SelectionChanged += (_,_) => mark.IsEnabled = table.SelectedItem is NotificationRow { ReadAt: null };
+        return (ListPage(Row(Button("刷新",Refresh),mark,count),table),Refresh);
     }
 
     private async Task RefreshNotificationCountAsync(TabItem tab)

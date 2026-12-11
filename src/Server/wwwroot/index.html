@@ -8,11 +8,10 @@
 <script defer src="/admin.js"></script>
 </head>
 <body>
-<div class="ambient" aria-hidden="true"></div>
 <main id="loginView" class="login-layout">
-  <section class="intro"><div class="wordmark"><span class="brandmark">F</span> FILEEXPORT</div><div class="intro-copy"><p class="eyebrow">SECURE FILE TRANSFER</p><h1>让文件外发<br>清晰、可控。</h1><p>统一管理审批、文件检测、输出设备与介质权限。</p><div class="intro-line"></div><span>内网部署 · 全程审计</span></div></section>
+  <section class="intro"><div class="wordmark"><span class="brandmark">F</span> FileExport</div><div class="intro-copy"><h1>文件外发管理中心</h1><p>管理用户、输出机和外发介质，查看文件检测及审批运行情况。</p><div class="flowline"><span>01 申请</span><span>02 审批</span><span>03 领取</span></div></div></section>
   <section class="login-panel">
-    <div class="eyebrow">管理中心</div><h2 id="loginTitle">管理员登录</h2><p id="loginDescription" class="muted">正在检查系统初始化状态。</p>
+    <h2 id="loginTitle">管理员登录</h2><p id="loginDescription" class="muted">正在检查系统初始化状态。</p>
     <form id="loginForm" hidden>
       <label for="loginName">账号</label><input id="loginName" autocomplete="username" value="admin" maxlength="120" required>
       <label for="loginPassword">密码</label><input id="loginPassword" type="password" autocomplete="current-password" required maxlength="256">
@@ -31,16 +30,17 @@
 <div id="workspace" class="workspace" hidden>
 <aside class="sidebar">
 <div class="wordmark"><span class="brandmark">F</span><div>FileExport<small>系统管理中心</small></div></div>
-<div class="nav-label">管理</div><nav id="navigation">
-<button data-page="dashboard" class="active"><span class="nav-icon">◈</span>运行概览</button>
-<button data-page="services"><span class="nav-icon">▤</span>服务管理</button>
-<button data-page="accounts"><span class="nav-icon">♙</span>用户管理</button>
-<button data-page="roles"><span class="nav-icon">◇</span>角色权限</button>
-<button data-page="media"><span class="nav-icon">▣</span>介质管理</button>
-<button data-page="settings"><span class="nav-icon">⚙</span>系统设置</button>
-</nav><div class="sidebar-bottom"><span class="pulse"></span> 内网管理平台</div></aside>
+<nav id="navigation">
+<button data-page="dashboard" class="active">运行概览</button>
+<button data-page="services">服务管理</button>
+<button data-page="accounts">用户管理</button>
+<button data-page="roles">角色权限</button>
+<button data-page="media">介质管理</button>
+<button data-page="audit">审计记录</button>
+<button data-page="settings">系统设置</button>
+</nav></aside>
 <section class="main-area">
-<header class="topbar"><div class="breadcrumb">管理中心 <span>/</span> <span id="crumb">运行概览</span></div><div class="top-actions"><button class="secondary" id="refreshPage">刷新</button><div class="avatar">A</div><span id="actor"></span><button class="secondary" id="logout">退出</button></div></header>
-<main class="page"><div id="notice" role="status" hidden></div><div id="pageContent" aria-live="polite"></div></main>
+<header class="topbar"><div class="breadcrumb">管理中心 <span>/</span> <span id="crumb">运行概览</span></div><div class="top-actions"><button class="secondary" id="refreshPage">刷新</button><span id="actor"></span><button class="secondary" id="logout">退出</button></div></header>
+<main class="page"><div id="notice" role="status" hidden></div><div id="pageContent" aria-busy="false"></div></main>
 <footer>FileExport · 内网文件外发管控</footer></section></div>
 </body></html>
