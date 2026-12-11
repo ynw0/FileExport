@@ -38,7 +38,7 @@ internal sealed class MediaBridge(string stationData) : IDisposable
         string format, CancellationToken ct, Action<int, string>? progress = null) =>
         media.InitializeSelectedMedia(instance, serial, capacityBytes, format, ct, progress);
 
-    internal void EjectIdle(string instance, string serial) => media.EjectIdle(instance, serial);
+    internal void EjectIdle(string instance, string serial,CancellationToken ct) => media.EjectIdle(instance, serial,ct);
     internal void ReleaseIdleHandle() => media.ReleaseIdleHandle();
 
     internal Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct, Action<int,string>? progress = null)
@@ -48,7 +48,7 @@ internal sealed class MediaBridge(string stationData) : IDisposable
         {
             if (string.IsNullOrEmpty(operation.DeviceInstanceId))
                 throw new InvalidDataException("缺少已绑定盘的设备实例。");
-            var observation = media.Observe(operation.DeviceInstanceId, operation.Job);
+            var observation = media.Observe(operation.DeviceInstanceId, operation.Job,ct);
             return Task.FromResult(new BridgeReply(true, observation.Attachment, observation.Media,
                 observation.InitializedEmpty, null, observation.FileSystem));
         }

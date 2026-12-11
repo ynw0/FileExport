@@ -77,9 +77,9 @@ internal sealed class Gateway(Uri address) : IDisposable
         using var response = await SendAsync(message, streamingUpload: true);
     }
 
-    internal static async Task<string> StationAsync(object request, Action<int, string>? progress = null)
+    internal static async Task<string> StationAsync(object request, Action<int, string>? progress = null,bool cancelChannel=false)
     {
-        using var pipe = new NamedPipeClientStream(".", "FileExportStation",
+        using var pipe = new NamedPipeClientStream(".", cancelChannel?"FileExportStationCancel":"FileExportStation",
             PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
             PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
         await pipe.ConnectAsync(3000);

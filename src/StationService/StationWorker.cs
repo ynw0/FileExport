@@ -18,7 +18,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        Task.WhenAll(ListenAsync(stoppingToken), PollAsync(stoppingToken), HeartbeatAsync(stoppingToken));
+        Task.WhenAll(ListenAsync(stoppingToken), ListenAsync(stoppingToken,true), PollAsync(stoppingToken), HeartbeatAsync(stoppingToken));
 
     private async Task HeartbeatAsync(CancellationToken ct)
     {
@@ -38,7 +38,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
         } while (await timer.WaitForNextTickAsync(ct));
     }
 
-    private async Task ListenAsync(CancellationToken ct)
+    private async Task ListenAsync(CancellationToken ct,bool cancelOnly=false)
     {
         var acl = new PipeSecurity();
         using var identity = WindowsIdentity.GetCurrent();
@@ -55,7 +55,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
             PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize, AccessControlType.Allow));
         while (!ct.IsCancellationRequested)
         {
-            using var pipe = NamedPipeServerStreamAcl.Create(PipeName, PipeDirection.InOut, 1,
+            using var pipe = NamedPipeServerStreamAcl.Create(cancelOnly?PipeName+"Cancel":PipeName, PipeDirection.InOut, 1,
                 PipeTransmissionMode.Message, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 8192, 8192, acl);
             await pipe.WaitForConnectionAsync(ct);
             try
@@ -67,6 +67,12 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                 if (count == 0 || !pipe.IsMessageComplete) continue;
                 var request = JsonSerializer.Deserialize<StationCommand>(bytes.AsSpan(0, count), Json);
                 if (request is null) continue;
+                if(cancelOnly)
+                {
+                    string result=request.Action=="CancelExport"?station.CancelExport(request):"无效的取消操作。";
+                    await pipe.WriteAsync(Encoding.UTF8.GetBytes(result),ct);
+                    continue;
+                }
                 Action<int, string>? progress = null;
                 if (request.Action is ("Bind" or "Export") && request.ReportProgress)
                 {

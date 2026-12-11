@@ -19,7 +19,7 @@ internal sealed partial class MainWindow
         {
             if (exportButton is not null) exportButton.IsEnabled = table.SelectedItem is ExportRow && readiness.Text == "绑定盘已就绪。";
             if (ejectButton is not null) ejectButton.IsEnabled = readiness.Text == "绑定盘已就绪。" ||
-                readiness.Text.Contains("等待安全弹出") || readiness.Text.Contains("安全弹出未完成");
+                readiness.Text.Contains("等待安全弹出") || readiness.Text.Contains("安全弹出未完成") || readiness.Text.Contains("可以安全弹出");
         }
         async Task CheckMedia()
         {
@@ -45,13 +45,37 @@ internal sealed partial class MainWindow
                 if (MessageBox.Show(this, $"确认将发送给“{row.Recipient}”的文件写入专用盘？", "确认领取",
                     MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
                 transferProgress.Value = 0; transferProgress.Visibility = Visibility.Visible;
+                var progressBar=new ProgressBar {Minimum=0,Maximum=100,Height=12,Margin=new Thickness(0,10,0,10)};
+                var message=Hint("正在准备外发任务…");
+                var cancel=new Button {Content="取消外发",HorizontalAlignment=HorizontalAlignment.Right};
+                var progressWindow=new Window {Owner=this,Title="正在外发文件",Width=540,SizeToContent=SizeToContent.Height,
+                    WindowStartupLocation=WindowStartupLocation.CenterOwner,ResizeMode=ResizeMode.NoResize,Content=Form(message,progressBar,cancel)};
+                bool finished=false;
+                progressWindow.Closing+=(_,e)=>{if(!finished)e.Cancel=true;};
+                string? token=api.Token;
+                cancel.Click+=async(_,_) =>
+                {
+                    cancel.IsEnabled=false;
+                    try
+                    {
+                        message.Text=await Gateway.StationAsync(new {action="CancelExport",token,requestId=row.Id},cancelChannel:true);
+                        if(message.Text=="没有可取消的当前外发任务。")cancel.IsEnabled=true;
+                    }
+                    catch(Exception error){message.Text=error.Message;cancel.IsEnabled=true;}
+                };
+                progressWindow.Show();
                 try
                 {
-                    status.Text = await Gateway.StationAsync(new { action = "Export", token = api.Token, requestId = row.Id, reportProgress = true },
-                        (percent, message) => { transferProgress.Value = percent; transferMessage.Text = message; });
+                    status.Text = await Gateway.StationAsync(new { action = "Export", token, requestId = row.Id, reportProgress = true },
+                        (percent, detail) =>
+                        {
+                            progressBar.Value=transferProgress.Value=percent;
+                            message.Text=transferMessage.Text=detail;
+                            if(percent>=100)cancel.IsEnabled=false;
+                        });
                     transferMessage.Text = status.Text;
                 }
-                finally { transferProgress.Visibility = Visibility.Collapsed; }
+                finally { finished=true;progressWindow.Close();transferProgress.Visibility = Visibility.Collapsed; }
                 await Refresh();
             });
         table.SelectionChanged += (_, _) => UpdateExport();
@@ -71,13 +95,14 @@ internal sealed partial class MainWindow
         var current = new TextBlock { Text = "正在查询当前绑定…", Foreground = Brush("Ink"), FontSize = 17, TextWrapping = TextWrapping.Wrap };
         Guid? binding = null;
         Button? bindButton = null;
-        Button? releaseButton = null;
+        Button? releaseButton = null, safeEjectButton = null;
         var bindingState = Hint("尚未核实介质状态。");
         async Task Refresh()
         {
             binding = null;
             if (bindButton is not null) bindButton.IsEnabled = false;
             if (releaseButton is not null) releaseButton.IsEnabled = false;
+            if (safeEjectButton is not null) safeEjectButton.IsEnabled=false;
             current.Text = "正在查询…";
             bindingState.Text = "正在查询当前绑定…";
             var result = await Gateway.StationAsync(new { action = "Binding" });
@@ -102,6 +127,8 @@ internal sealed partial class MainWindow
                 if (bindButton is not null) { bindButton.Content = "修改绑定介质"; bindButton.IsEnabled = true; }
                 if (releaseButton is not null) releaseButton.IsEnabled = true;
                 bindingState.Text = await Gateway.StationAsync(new { action = "Status" });
+                if(safeEjectButton is not null)safeEjectButton.IsEnabled=bindingState.Text=="绑定盘已就绪。"||
+                    bindingState.Text.Contains("可以安全弹出")||bindingState.Text.Contains("等待安全弹出");
             }
         }
         async Task Bind()
@@ -157,12 +184,14 @@ internal sealed partial class MainWindow
             Content = Form(current, bindingState) };
         var recoveryGroup = new GroupBox { Header = "维护与诊断", Foreground = Brush("Ink"), BorderBrush = Brush("Line"), Padding = new Thickness(8),
             Content = Form(Row(Button("取消未完成的介质配置", CancelPreparation), Button("打开客户端日志", OpenClientLogs))) };
+        safeEjectButton=Button("安全弹出 U 盘",async()=>
+        {
+            status.Text=await Gateway.StationAsync(new {action="Eject"});
+            await Refresh();
+        });
+        safeEjectButton.IsEnabled=false;
         return (Scroll(Form(PageHeading("介质管理", "外发专用 U 盘的登记、更换和状态检查。"),
-            Row(bindButton, releaseButton, Button("刷新绑定", Refresh), Button("安全弹出 U 盘", async () =>
-            {
-                status.Text = await Gateway.StationAsync(new { action = "Eject" });
-                await Refresh();
-            })),
+            Row(bindButton, releaseButton, Button("刷新绑定", Refresh),safeEjectButton),
             currentGroup, recoveryGroup)), Refresh);
     }
 

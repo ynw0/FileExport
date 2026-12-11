@@ -15,6 +15,10 @@ internal sealed class StationCoordinator
     private readonly string root;
     private readonly ILogger<StationCoordinator> logger;
     private readonly SemaphoreSlim gate = new(1);
+    private readonly object exportLock = new();
+    private CancellationTokenSource? activeExport;
+    private Guid activeRequest;
+    private string? activeToken;
     private string JournalPath => Path.Combine(root, "operation.json");
     private string StationPath => $"stations/{station:D}";
 
@@ -51,7 +55,7 @@ internal sealed class StationCoordinator
                 if (current.Binding.State != MediaState.Available) return "当前 U 盘有未完成的任务，不能弹出。";
                 try
                 {
-                    bridge.EjectIdle(current.Binding.DeviceInstanceId, current.Binding.HardwareSerial);
+                    bridge.EjectIdle(current.Binding.DeviceInstanceId, current.Binding.HardwareSerial, ct);
                     return "已安全弹出 U 盘，可以拔出。";
                 }
                 catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -68,8 +72,11 @@ internal sealed class StationCoordinator
                     var detected = await bridge.ExecuteAsync(new("Observe", current.Binding.CheckoutId,
                         current.Binding.DeviceInstanceId), ct);
                     var decision = MediaInsertionPolicy.Evaluate(station, current.Binding, detected.Observation);
-                    return decision == InsertionDecision.AwaitApprovedClaim && detected.InitializedEmpty && detected.FileSystem == current.FileSystem
-                        ? "绑定盘已就绪。" : "请插入本机绑定的可用 U 盘。";
+                    if (decision == InsertionDecision.AwaitApprovedClaim)
+                        return detected.InitializedEmpty && detected.FileSystem == current.FileSystem
+                            ? "绑定盘已就绪。" : "绑定盘已插入，当前不能领取文件，可以安全弹出。";
+                    return current.Binding.State==MediaState.CheckedOut ? "U 盘已借出，等待归还清理。" :
+                        "请插入本机绑定的可用 U 盘。";
                 }
                 finally
                 {
@@ -91,11 +98,49 @@ internal sealed class StationCoordinator
                 "Bind" or "Release" => await ChangeBindingAsync(input, ct, progress),
                 "CancelPreparation" => await CancelPreparationAsync(input.Token, ct),
                 "Export" when input.RequestId is Guid request && !string.IsNullOrEmpty(input.Token) =>
-                    await ExportAsync(request, input.Token, ct, progress),
+                    await ExportWithCancellationAsync(request, input.Token, ct, progress),
                 _ => "无法识别操作或缺少授权。"
             };
         }
         finally { try { bridge.ReleaseIdleHandle(); } finally { gate.Release(); } }
+    }
+
+    internal string CancelExport(StationCommand input)
+    {
+        lock(exportLock)
+        {
+            if(activeExport is null||input.RequestId!=activeRequest||input.Token is null||
+                !string.Equals(input.Token,activeToken,StringComparison.Ordinal))
+                return "没有可取消的当前外发任务。";
+            activeExport.Cancel();
+            return "已请求取消，正在停止写入并登记实际结果。";
+        }
+    }
+
+    private async Task<string> ExportWithCancellationAsync(Guid request,string token,CancellationToken serviceToken,Action<int,string>? progress)
+    {
+        using var cancel=CancellationTokenSource.CreateLinkedTokenSource(serviceToken);
+        lock(exportLock){activeExport=cancel;activeRequest=request;activeToken=token;}
+        try{return await ExportAsync(request,token,cancel.Token,progress);}
+        catch(Exception error) when(cancel.IsCancellationRequested&&!serviceToken.IsCancellationRequested&&error is not OutOfMemoryException)
+        {
+            bridge.ReleaseIdleHandle();
+            try
+            {
+                if(File.Exists(JournalPath))
+                {
+                    var recovered=await RecoverAsync(serviceToken,allowEject:false);
+                    return "已停止外发。"+(recovered??"请刷新任务状态。");
+                }
+                return "已取消本次外发。";
+            }
+            catch(Exception recovery) when(!serviceToken.IsCancellationRequested)
+            {
+                logger.LogWarning("取消后的外发结果等待核对：{Reason}",recovery.GetType().Name);
+                return "已停止外发，结果尚待核对。请刷新任务状态。";
+            }
+        }
+        finally{lock(exportLock){activeExport=null;activeToken=null;activeRequest=Guid.Empty;}}
     }
 
     internal async Task HeartbeatAsync(CancellationToken ct)
@@ -175,6 +220,7 @@ internal sealed class StationCoordinator
             Finish(pending);
             return "写入授权已失效，本次作业未开始写盘。";
         }
+        ct.ThrowIfCancellationRequested();
         var result = await bridge.ExecuteAsync(Operation(pending, "Write") with { Files = staged }, ct, progress);
         var verified = result.VerifiedFiles?.ToHashSet() ?? [];
         if (!verified.IsSubsetOf(staged.Select(file => file.Id)))

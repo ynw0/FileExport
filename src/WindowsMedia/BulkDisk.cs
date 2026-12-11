@@ -23,7 +23,7 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
     internal string Serial { get; }
     internal string Model { get; }
 
-    internal BulkDisk(PrivateInterface info)
+    internal BulkDisk(PrivateInterface info,CancellationToken ct=default)
     {
         device = DeviceDiscovery.OpenDevice(info.Path, 0xc0000000, 0, 0x40000000);
         try
@@ -55,6 +55,8 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
                   (first.Id == endpoints.Out && second.Id == endpoints.In)))
                 throw new InvalidDataException("WinUSB 提供的批量端点与设备描述符不一致。");
             (bulkIn, bulkOut) = (endpoints.In, endpoints.Out);
+            using var cancellation=RegisterCancellation(ct);
+            ct.ThrowIfCancellationRequested();
             // Do not cancel a bulk transfer because of a software-imposed time limit.
             uint timeout = 0;
             Require(WinUsb_SetPipePolicy(usb, bulkIn, 3, 4, ref timeout));
@@ -80,6 +82,7 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
                 BinaryPrimitives.ReadUInt32BigEndian(capacity.AsSpan(4)) != SectorSize)
                 throw new InvalidDataException("专用盘容量或扇区大小超出当前支持范围。");
             Sectors = last + 1;
+            ct.ThrowIfCancellationRequested();
         }
         catch
         {

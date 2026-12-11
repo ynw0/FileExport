@@ -79,7 +79,7 @@ public sealed class PrivateUsbMedia : IDisposable
         var device = DeviceDiscovery.FindPrivate(instanceId, serviceSid)
             ?? throw new IOException("目标 U 盘已拔出或设备保护未生效。");
         CloseAttachment();
-        using var disk = new BulkDisk(device);
+        using var disk = new BulkDisk(device,ct);
         var candidate = CreateCandidate(device, disk);
         if (!string.Equals(candidate.HardwareSerial, serial, StringComparison.Ordinal) ||
             candidate.CapacityBytes != capacityBytes || !disk.CheckHandle() ||
@@ -90,7 +90,7 @@ public sealed class PrivateUsbMedia : IDisposable
         return candidate;
     }
 
-    public PrivateObservation Observe(string instanceId, Guid? checkout)
+    public PrivateObservation Observe(string instanceId, Guid? checkout,CancellationToken ct=default)
     {
         var ledger = ReadLedger();
         if (ledger is { Ejected: true, Removed: false } && checkout == ledger.Job)
@@ -118,14 +118,23 @@ public sealed class PrivateUsbMedia : IDisposable
         {
             CloseAttachment();
             var hub = DeviceDiscovery.HubInstance(current.Parent);
-            attached = new Attachment(Guid.NewGuid().ToString("N"), current, hub, new BulkDisk(current));
+            attached = new Attachment(Guid.NewGuid().ToString("N"), current, hub, new BulkDisk(current,ct));
         }
         var value = attached;
+        using var cancellation=value.Disk.RegisterCancellation(ct);
+        ct.ThrowIfCancellationRequested();
         var observedReturn = ledger is { Removed: true, Cleaned: false } && checkout == ledger.Job && Matches(value, ledger);
-        var volume = checkout is null ? new ExportVolume(value.Disk) : null;
-        var initialized = volume?.IsEmpty() == true;
-        return new(value.Id, new MediaObservation(current.InstanceId, value.Disk.Serial, true,
-            observedReturn ? checkout : null), initialized, initialized ? volume!.InspectLayout().FileSystem : null);
+        var observation=new MediaObservation(current.InstanceId,value.Disk.Serial,true,observedReturn?checkout:null);
+        try
+        {
+            var volume = checkout is null ? new ExportVolume(value.Disk) : null;
+            var initialized = volume?.IsEmpty() == true;
+            return new(value.Id,observation,initialized,initialized?volume!.InspectLayout().FileSystem:null);
+        }
+        catch(Exception error) when(!ct.IsCancellationRequested&&error is IOException or InvalidDataException)
+        {
+            return new(value.Id,observation,false);
+        }
     }
 
     private void EnsurePrivateDirectory(string path)
@@ -192,14 +201,15 @@ public sealed class PrivateUsbMedia : IDisposable
     // Status probes do not need to retain an exclusive handle on an available disk.
     public void ReleaseIdleHandle() => CloseAttachment();
 
-    public void EjectIdle(string instance, string serial)
+    public void EjectIdle(string instance, string serial,CancellationToken ct)
     {
         var device = DeviceDiscovery.FindPrivate(instance, serviceSid)
             ?? throw new IOException("未检测到已绑定的 U 盘，或设备已经弹出。");
         // No open file/device handle may survive the idle flush, even if it fails.
         CloseAttachment();
-        using (var disk = new BulkDisk(device))
+        using (var disk = new BulkDisk(device,ct))
         {
+            using var cancellation=disk.RegisterCancellation(ct);
             if (!string.Equals(disk.Serial, serial, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("U 盘身份与绑定记录不一致。");
             disk.Flush();
@@ -238,7 +248,7 @@ public sealed class PrivateUsbMedia : IDisposable
                 CloseAttachment();
                 var device = DeviceDiscovery.FindPrivate(instance, serviceSid)
                     ?? throw new IOException("请连接原外发 U 盘，或联系管理员核对弹出状态。");
-                using var disk = new BulkDisk(device);
+                using var disk = new BulkDisk(device,ct);
                 using var cancellation = disk.RegisterCancellation(ct);
                 var hub = DeviceDiscovery.HubInstance(device.Parent);
                 if (disk.Serial != serial || hub != existing.Hub || device.Port != existing.Port)
@@ -251,20 +261,23 @@ public sealed class PrivateUsbMedia : IDisposable
                 pending = existing;
                 node = device.DevNode;
             }
-            // Sample physical presence before safe removal. A later empty hub port
-            // is physical-removal evidence even if the user unplugs immediately.
-            bool connected = pending.ConnectedAfterEject;
-            try { connected |= DeviceDiscovery.PortStatus(pending.Hub, pending.Port) == PortPresence.Connected; }
-            catch (IOException) { /* A hub query must not prevent safe eject. */ }
-            pending = pending with { ConnectedAfterEject = connected };
-            SaveLedger(pending);
+            SaveLedger(pending with { ConnectedAfterEject=false });
         }
         finally { CloseAttachment(); }
 
         // Do not reopen the device after a Windows veto. Retry revalidates the
         // durable write record, and leaves the device free for Windows eject.
         DeviceDiscovery.Eject(node);
-        SaveLedger(pending with { Ejected = true });
+        pending=pending with {Ejected=true,ConnectedAfterEject=false};
+        SaveLedger(pending);
+        // A PnP removal notification is not physical-unplug evidence. Sample
+        // immediately after eject, then the notification-driven poll watches the port.
+        try
+        {
+            if(DeviceDiscovery.PortStatus(pending.Hub,pending.Port)==PortPresence.Connected)
+                SaveLedger(pending with {ConnectedAfterEject=true});
+        }
+        catch(IOException) { }
     }
 
     public void Clean(Guid job, string instance, string serial, string attachment, CancellationToken ct)
