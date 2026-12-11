@@ -22,14 +22,21 @@ internal static class ContentInspection
     private const int MaxFindings = 20_000;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
+    internal static List<Finding> InspectFileName(string name)
+    {
+        var evidence = new List<Finding>();
+        AddMatches(name, "文件名", evidence);
+        return evidence;
+    }
+
     internal static async Task<Inspection> ScanAsync(string source, string name, string previewDirectory,
         DocumentTools tools, CancellationToken ct)
     {
-        var evidence = new List<Finding>();
+        // 文件名取自申请记录，始终先于原件内容处理。
+        var evidence = InspectFileName(name);
         var preview = new StringBuilder();
         try
         {
-            AddMatches(name, "文件名", evidence);
             string extension = Path.GetExtension(name).ToLowerInvariant();
             int pages = 0;
             string? incomplete = null;

@@ -212,9 +212,9 @@ internal sealed partial class MainWindow
             page = 0; pageIndicator.Text = "";
             if (files.SelectedItem is FileRow file)
             {
-                var matches = file.Findings is { } json ? System.Text.Json.JsonSerializer.Deserialize<Match[]>(json, Gateway.Json) ?? [] : [];
+                var matches = file.FileNameFindings.Concat(file.ContentMatches).Take(30).ToArray();
                 evidence.Text = file.Result + (file.HasPreview ? "" : "\n没有可用预览。") +
-                    (matches.Length == 0 ? "" : "\n" + string.Join("、", matches.Take(30).Select(item => $"{item.Marker}（{item.Location}）")));
+                    (matches.Length == 0 ? "" : "\n" + string.Join("、", matches.Select(item => $"{item.Marker}（{item.Location}）")));
             }
             else evidence.Text = "请选择文件查看检测结果。";
             Update();
@@ -306,6 +306,5 @@ internal sealed partial class MainWindow
         return (ListPage(Form(Row(Field("起始日期", since), Field("人员账号", person), Field("介质编号", asset), Field("文件名", file)), Row(Button("查询", Load), Button("清除筛选", async () => { since.SelectedDate = null; person.Clear(); asset.Clear(); file.Clear(); await Load(); }))),table),Load);
     }
 
-    private sealed record Match(string Marker, string Location);
     private sealed record DraftCommand(Guid Id, Guid ReviewerId, string Recipient, string Purpose, Guid? SupersedesId);
 }

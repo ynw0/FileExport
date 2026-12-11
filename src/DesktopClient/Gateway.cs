@@ -143,19 +143,30 @@ internal sealed class Gateway(Uri address) : IDisposable
 
 internal sealed record Session(string Token, string Login, string[] Roles);
 internal sealed record Reviewer(Guid Id, string Login);
+internal sealed record Match(string Marker, string Location);
 internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage,
-    string? Findings, int PreviewPages, bool HasPreview)
+    string? Findings, int PreviewPages, bool HasPreview, Match[] FileNameFindings)
 {
     public string SizeText => Length < 1024 ? $"{Length} B" : Length < 1048576 ? $"{Length / 1024d:0.##} KiB" : Length < 1073741824 ? $"{Length / 1048576d:0.##} MiB" : $"{Length / 1073741824d:0.##} GiB";
-    internal bool HasMatches => !string.IsNullOrWhiteSpace(Findings) && Findings.Trim() != "[]";
-    public string Result => ScanStatus switch
+    private Match[]? contentMatches;
+    internal Match[] ContentMatches => contentMatches ??= Findings is { Length: > 0 } json
+        ? (JsonSerializer.Deserialize<Match[]>(json, Gateway.Json) ?? []).Where(match => match.Location != "文件名").ToArray()
+        : [];
+
+    public string Result
     {
-        "Incomplete" => (HasMatches ? "检测不完整，发现敏感关键词：" : "检测不完整：") + (ScanMessage ?? "无法检测"),
-        "Complete" when Path.GetExtension(Name).ToLowerInvariant() is ".html" or ".htm" =>
-            HasMatches ? "HTML 文本发现敏感关键词" : "HTML 文本未发现关键词",
-        "Complete" => HasMatches ? "发现敏感关键词" : "未发现关键词",
-        _ => "待检测"
-    };
+        get
+        {
+            var nameResult = FileNameFindings.Length > 0 ? "文件名命中" : "文件名未命中";
+            if (ScanStatus == "Pending") return $"{nameResult}；内容待检测";
+            var content = Path.GetExtension(Name).ToLowerInvariant() is ".html" or ".htm" ? "HTML 文本" : "内容";
+            var matched = ContentMatches.Length > 0;
+            var contentResult = ScanStatus == "Incomplete"
+                ? $"{content}检测不完整{(matched ? "（已发现敏感关键词）" : "")}：{ScanMessage ?? "无法检测"}"
+                : $"{content}{(matched ? "命中" : "未命中")}";
+            return $"{nameResult}；{contentResult}";
+        }
+    }
 }
 internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
     string Status, string? Decision, DateTime CreatedAt, FileRow[] Files, Guid? SupersedesId, DateTime? CancelRequestedAt)

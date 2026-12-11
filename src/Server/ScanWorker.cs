@@ -91,12 +91,12 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
         {
             await using var payload = File.OpenRead(original);
             var actual = Convert.ToHexString(await SHA256.HashDataAsync(payload, ct));
-            if (actual != digest) return new("", [], "原件完整性核验失败。");
+            if (actual != digest) return new("", ContentInspection.InspectFileName(name), "原件完整性核验失败。");
             return await ContentInspection.ScanAsync(original, name, directory, tools, ct);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            return new("", [], "检测服务无法读取原件。");
+            return new("", ContentInspection.InspectFileName(name), "检测服务无法读取原件。");
         }
     }
 }

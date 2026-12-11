@@ -70,4 +70,4 @@ internal sealed record RequestView(Guid Id, string Requester, string Reviewer, s
     string Status, string? Decision, DateTime CreatedAt, IReadOnlyList<RequestFileView> Files,
     Guid? SupersedesId, DateTime? CancelRequestedAt);
 internal sealed record RequestFileView(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage,
-    string? Findings, int PreviewPages, bool HasPreview);
+    string? Findings, int PreviewPages, bool HasPreview, IReadOnlyList<Finding> FileNameFindings);

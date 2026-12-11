@@ -245,8 +245,12 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
                     reader.IsDBNull(15) ? null : reader.GetGuid(15),
                     reader.IsDBNull(16) ? null : reader.GetDateTime(16)));
             }
-            if (!reader.IsDBNull(8)) items!.Add(new(reader.GetGuid(8), reader.GetString(9), reader.GetInt64(10),
-                reader.GetString(11), OptionalText(reader, 12), OptionalText(reader, 13), reader.GetInt32(14), reader.GetBoolean(17)));
+            if (!reader.IsDBNull(8))
+            {
+                var name = reader.GetString(9);
+                items!.Add(new(reader.GetGuid(8), name, reader.GetInt64(10), reader.GetString(11), OptionalText(reader, 12),
+                    OptionalText(reader, 13), reader.GetInt32(14), reader.GetBoolean(17), ContentInspection.InspectFileName(name)));
+            }
         }
         return Results.Ok(result);
     }
