@@ -181,6 +181,10 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO fileexport_a
 GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO fileexport_api,fileexport_scan;
 GRANT SELECT,UPDATE ON export_request,request_file TO fileexport_scan;
 GRANT INSERT ON workflow_audit,approval_notification TO fileexport_scan;
+GRANT SELECT (request_id,occurred_at,action) ON workflow_audit TO fileexport_scan;
+GRANT SELECT (id,request_id,binding_id) ON delivery TO fileexport_scan;
+GRANT SELECT (id,released_at) ON media_binding TO fileexport_scan;
+GRANT SELECT (id,succeeded) ON media_return TO fileexport_scan;
 GRANT SELECT ON system_settings TO fileexport_scan;
 GRANT SELECT,INSERT,UPDATE ON service_heartbeat TO fileexport_scan;
 '@)

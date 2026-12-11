@@ -25,7 +25,7 @@ internal static class ArchivePreview
     internal static async Task<Inspection> ScanAsync(string source, string name, string directory,
         DocumentTools tools, FindingCollector evidence, ArchiveBudget budget, int depth, CancellationToken ct)
     {
-        if (depth >= 4) return new("", evidence, "嵌套压缩包超过当前检测层数。");
+        if (depth >= tools.Options.MaxArchiveDepth) return new("", evidence, $"嵌套压缩包超过 {tools.Options.MaxArchiveDepth} 层检测上限。");
         Directory.CreateDirectory(directory);
         var members = new List<ArchiveMember>();
         string? incomplete = null;
@@ -193,7 +193,7 @@ internal static class ArchivePreview
     internal static (string Directory, ArchiveMember Member)? Resolve(string directory, string member)
     {
         var parts = member.Split('.');
-        if (parts.Length > 4) return null;
+        if (parts.Length > 8) return null;
         ArchiveMember? selected = null;
         foreach (var part in parts)
         {

@@ -73,7 +73,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             var directory = files.PreviewPages(file, key);
             logger.LogInformation("开始检测。申请 {RequestId}，文件 {FileId}", request, file);
             Inspection scan;
-            int fileTimeout = Math.Clamp(options.TimeoutSeconds * 20, 300, 3600);
+            int fileTimeout = options.FileTimeoutSeconds;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(fileTimeout));
             try

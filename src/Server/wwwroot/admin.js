@@ -103,22 +103,25 @@ async function settings(root){
  function number(value,min,max){const n=el("input");n.type="number";n.min=min;n.max=max;n.value=value??"";return n}
  const days=number(s.retentionDays,0,36500);days.placeholder="留空使用部署配置";
  const timeout=number(s.timeoutSeconds,5,1800),pages=number(s.maxPages,1,512),members=number(s.maxArchiveMembers,1,2000),mib=number(s.maxArchiveMiB,1,8192);
+ const whole=number(s.fileTimeoutSeconds,60,7200),depth=number(s.maxArchiveDepth,1,8),confidence=number(s.ocrMinConfidence,55,95);
  const fs=el("select");for(const format of ["NTFS","exFAT","FAT32"]){const option=el("option",null,format);option.value=format;fs.append(option)}fs.value=s.defaultFileSystem;
  const keywords=el("textarea");keywords.rows=7;keywords.value=s.keywords.join("\n");keywords.placeholder="每行一个关键词";
  root.append(header("系统设置",""),
  panel("基本设置",field("系统名称",name),field("文件留存天数",days),el("p","hint","0 表示不启用新的到期清理，留空使用部署配置。")),
  panel("介质设置",field("新绑定 U 盘默认文件系统",fs)),
- panel("检测与预览设置",field("单次渲染或 OCR 超时（秒）",timeout),field("最大预览页数",pages),
- field("压缩包累计成员数量",members),field("压缩包累计解压量（MiB）",mib),field("敏感关键词（每行一个）",keywords),
+ panel("检测与预览设置",field("单次渲染或 OCR 超时（秒）",timeout),field("整个文件检测时限（秒）",whole),field("最大预览页数",pages),
+ field("OCR 最低置信度",confidence),field("压缩包最大嵌套层数",depth),field("压缩包累计成员数量",members),field("压缩包累计解压量（MiB）",mib),field("敏感关键词（每行一个）",keywords),
+ el("p","hint","检测超时、压缩包超限或文字识别置信度不足时，不允许直接批准外发。"),
  el("p","hint","规则版本 "+s.ruleVersion+"。设置用于后续检测，不修改既有审批结果。")),
  panel("预览组件",table(["组件","当前状态"],[["Office 转换",s.components.office?"已安装":"未配置"],["PDF 渲染",s.components.pdf?"已安装":"未配置"],["OCR 文字识别",s.components.ocr?"已安装":"未配置"],["HTML 排版渲染",s.components.browser?"已安装":"未配置"]])),
  add(el("div","actions"),btn("保存设置",async()=>{
   const value=days.value===""?null:Number(days.value);
   if(!name.value.trim()||value!==null&&(!Number.isInteger(value)||value<0||value>36500))throw Error("请填写有效的系统名称和留存天数。");
-  for(const control of [timeout,pages,members,mib])if(control.value===""||!control.checkValidity()||!Number.isInteger(Number(control.value)))throw Error("请检查检测与预览设置。");
+  for(const control of [timeout,whole,pages,members,mib,depth,confidence])if(control.value===""||!control.checkValidity()||!Number.isInteger(Number(control.value)))throw Error("请检查检测与预览设置。");
   if(value!==s.retentionDays&&value!==null&&value>0&&!confirm("启用留存清理后，符合条件的历史文件可能被删除。确认保存？"))return;
   await api("/management/settings","PUT",{systemName:name.value.trim(),retentionDays:value,defaultFileSystem:fs.value,
-    timeoutSeconds:Number(timeout.value),maxPages:Number(pages.value),maxArchiveMembers:Number(members.value),maxArchiveMiB:Number(mib.value),
+    timeoutSeconds:Number(timeout.value),fileTimeoutSeconds:Number(whole.value),maxPages:Number(pages.value),maxArchiveMembers:Number(members.value),maxArchiveMiB:Number(mib.value),
+    maxArchiveDepth:Number(depth.value),ocrMinConfidence:Number(confidence.value),
     keywords:keywords.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)});
   await navigate("settings");notice("设置已保存。")
  },"primary")));

@@ -139,7 +139,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
                 try
                 {
                     await RunAsync("Ocr", [path, output, "-l", "chi_sim+eng", "tsv"], ct);
-                    string recognized = ReadOcr(output + ".tsv", out bool uncertain);
+                    string recognized = ReadOcr(output + ".tsv", Options.OcrMinConfidence, out bool uncertain);
                     if (uncertain) incomplete($"{location}：部分文字识别置信度不足。");
                     if (requireText && string.IsNullOrWhiteSpace(recognized))
                         incomplete($"{location}：未取得可供核验的 OCR 文本。");
@@ -325,7 +325,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
         _ => false
     };
 
-    private static string ReadOcr(string path, out bool uncertain)
+    private static string ReadOcr(string path, int minimumConfidence, out bool uncertain)
     {
         uncertain = false;
         if (new FileInfo(path).Length > 4 * 1024 * 1024) throw new InvalidDataException("OCR 结果超限。");
@@ -335,7 +335,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             var fields = line.Split('\t', 12);
             if (fields.Length != 12 || fields[11].Length == 0) continue;
             if (!double.TryParse(fields[10], NumberStyles.Float, CultureInfo.InvariantCulture, out var confidence) ||
-                confidence < 55)
+                confidence < minimumConfidence)
                 uncertain = true;
             // OCR 会将相邻中文拆分成多个词，连续拼接以覆盖跨词的密级标记。
             text.Append(fields[11]);
