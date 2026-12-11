@@ -24,8 +24,9 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             LIMIT 1 FOR UPDATE SKIP LOCKED
             """);
         if (await next.ExecuteScalarAsync(ct) is not Guid request) return false;
+        (Guid File, Guid Version)? obsolete = null;
         await using var lookup = connection.Command(transaction, """
-            SELECT id,storage_id,file_name,sha256 FROM request_file
+            SELECT id,storage_id,file_name,sha256,preview_key FROM request_file
             WHERE request_id=$1 AND scan_status='Pending' ORDER BY id LIMIT 1
             """, request);
         await using var reader = await lookup.ExecuteReaderAsync(ct);
@@ -35,7 +36,10 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             var original = files.Original(reader.GetGuid(1));
             var fileName = reader.GetString(2);
             var digest = reader.GetString(3);
+            if (!reader.IsDBNull(4)) obsolete=(file,reader.GetGuid(4));
             await reader.DisposeAsync();
+            var options = await ScanOptions.ReadAsync(connection,transaction,ct);
+            var activeTools = tools.WithOptions(options);
             var key = Guid.NewGuid();
             var directory = files.PreviewPages(file, key);
             Inspection scan;
@@ -45,7 +49,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             {
                 await using var payload = File.OpenRead(original);
                 var actual = Convert.ToHexString(await SHA256.HashDataAsync(payload, ct));
-                scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, tools, ct)
+                scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, activeTools, ct)
                     : new("", [], "原件完整性核验失败。");
             }
             if (scan.IncompleteReason is null || scan.Pages > 0 || scan.HasArchive || scan.Preview.Length > 0)
@@ -58,7 +62,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
                 preview_pages=$6,rule_version=$7 WHERE id=$1
                 """, file, scan.IncompleteReason is null ? "Complete" : "Incomplete",
                 JsonSerializer.Serialize(scan.Findings), scan.IncompleteReason ?? "", key, scan.Pages,
-                ContentInspection.RuleVersion, scan.HasArchive || scan.Preview.Length > 0);
+                options.RuleVersion, scan.HasArchive || scan.Preview.Length > 0);
             await update.ExecuteNonQueryAsync(ct);
         }
 
@@ -80,6 +84,17 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             """, request);
         await finish.ExecuteNonQueryAsync(ct);
         await transaction.CommitAsync(ct);
+        if (obsolete is { } old)
+        {
+            try
+            {
+                File.Delete(files.Preview(old.File,old.Version));
+                var oldDirectory=files.PreviewPages(old.File,old.Version);
+                if (Directory.Exists(oldDirectory)) Directory.Delete(oldDirectory,recursive:true);
+            }
+            catch (IOException) { /* New preview is committed; old files can be cleaned later. */ }
+            catch (UnauthorizedAccessException) { }
+        }
         return true;
     }
 }

@@ -9,12 +9,12 @@ namespace FileExport.Server;
 internal sealed record ArchiveMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
     bool IsArchive, int Pages, string? IncompleteReason);
 
-internal sealed class ArchiveBudget
+internal sealed class ArchiveBudget(ScanOptions options)
 {
     internal int Entries;
     internal long Expanded;
-    internal const int MaxEntries = 200;
-    internal const long MaxExpanded = 512L * 1024 * 1024;
+    internal int MaxEntries => options.MaxArchiveMembers;
+    internal long MaxExpanded => (long)options.MaxArchiveMiB * 1024 * 1024;
 }
 
 internal static class ArchivePreview
@@ -23,7 +23,7 @@ internal static class ArchivePreview
     internal static string MemberPath(string directory, int id) => Path.Combine(directory, "members", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     internal static async Task<Inspection> ScanAsync(string source, string name, string directory,
-        DocumentTools tools, List<Finding> evidence, ArchiveBudget budget, int depth, CancellationToken ct)
+        DocumentTools tools, FindingCollector evidence, ArchiveBudget budget, int depth, CancellationToken ct)
     {
         if (depth >= 4) return new("", evidence, "嵌套压缩包超过当前检测层数。");
         Directory.CreateDirectory(directory);
@@ -47,7 +47,7 @@ internal static class ArchivePreview
                 original.Position = 0;
                 // A gzip stream may wrap a TAR archive or one ordinary file.
                 // Unwrap it once, then use the same member preview pipeline.
-                long remaining = ArchiveBudget.MaxExpanded - budget.Expanded;
+                long remaining = budget.MaxExpanded - budget.Expanded;
                 await using (var output = File.Create(unwrapped))
                 using (Stream decoded = gzip ? new GZipStream(original, CompressionMode.Decompress, leaveOpen: true) :
                     bzip ? SharpCompress.Compressors.BZip2.BZip2Stream.Create(original, SharpCompress.Compressors.CompressionMode.Decompress, leaveOpen: true) :
@@ -69,7 +69,7 @@ internal static class ArchivePreview
                 }
                 else
                 {
-                    if (++budget.Entries > ArchiveBudget.MaxEntries)
+                    if (++budget.Entries > budget.MaxEntries)
                         throw new InvalidDataException("压缩包累计成员数量超过检测上限。");
                     long length = probe.Length;
                     budget.Expanded += length;
@@ -96,7 +96,7 @@ internal static class ArchivePreview
             foreach (var entry in archive.Entries)
             {
                 ct.ThrowIfCancellationRequested();
-                if (++budget.Entries > ArchiveBudget.MaxEntries)
+                if (++budget.Entries > budget.MaxEntries)
                 { incomplete ??= "压缩包累计成员数量超过检测上限。"; break; }
                 var entryName = entry.Key ?? $"未命名文件 {members.Count + 1}";
                 int id = members.Count;
@@ -112,7 +112,7 @@ internal static class ArchivePreview
                 {
                     if (entry.IsEncrypted || entry.LinkTarget is not null || !entry.IsComplete)
                         throw new InvalidDataException("成员已加密、为链接或缺少分卷，无法读取。");
-                    if (entry.Size < 0 || entry.Size > ArchiveBudget.MaxExpanded - budget.Expanded)
+                    if (entry.Size < 0 || entry.Size > budget.MaxExpanded - budget.Expanded)
                         throw new InvalidDataException("压缩包累计解压量超过检测上限。");
                     Directory.CreateDirectory(child);
                     // Never use archive entry names as local filesystem paths.
@@ -124,7 +124,7 @@ internal static class ArchivePreview
                         while ((read = await input.ReadAsync(buffer, ct)) != 0)
                         {
                             budget.Expanded += read;
-                            if (budget.Expanded > ArchiveBudget.MaxExpanded)
+                            if (budget.Expanded > budget.MaxExpanded)
                                 throw new InvalidDataException("压缩包累计解压量超过检测上限。");
                             await output.WriteAsync(buffer.AsMemory(0, read), ct);
                         }
@@ -197,7 +197,7 @@ internal static class ArchivePreview
         ArchiveMember? selected = null;
         foreach (var part in parts)
         {
-            if (!int.TryParse(part, out int id) || id < 0 || id >= ArchiveBudget.MaxEntries ||
+            if (!int.TryParse(part, out int id) || id < 0 || id >= 2000 ||
                 !File.Exists(CatalogPath(directory))) return null;
             var entries = JsonSerializer.Deserialize<ArchiveMember[]>(File.ReadAllText(CatalogPath(directory))) ?? [];
             selected = entries.FirstOrDefault(e => e.Id == id && !e.IsDirectory && e.HasPreview);

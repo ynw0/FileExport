@@ -107,7 +107,8 @@ internal sealed partial class MainWindow
         async Task Bind()
         {
             status.Text = "请选择要绑定的 U 盘。";
-            var selection = SelectBindingCandidate();
+            var settings = await api.GetAsync<BindingDefaults>("management/settings");
+            var selection = SelectBindingCandidate(settings.DefaultFileSystem);
             if (selection is null) { status.Text = "已取消介质绑定。"; return; }
             bindingProgress.Value = 0;
             bindingProgress.Visibility = Visibility.Visible;
@@ -165,7 +166,8 @@ internal sealed partial class MainWindow
             currentGroup, recoveryGroup)), Refresh);
     }
 
-    private BindingSelection? SelectBindingCandidate()
+    private sealed record BindingDefaults(string DefaultFileSystem);
+    private BindingSelection? SelectBindingCandidate(string defaultFormat)
     {
         var table = Table(("设备名称", "Device.Model"), ("VID", "Vid"), ("PID", "Pid"), ("硬件序列号", "Device.HardwareSerial"), ("容量", "Capacity"));
         table.Columns[0].Width = new DataGridLength(1.6, DataGridLengthUnitType.Star);
@@ -182,7 +184,7 @@ internal sealed partial class MainWindow
         var warning = new TextBlock { Text = "格式化将删除所选 U 盘上的全部现有数据。", Foreground = System.Windows.Media.Brushes.Firebrick, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 8) };
         var consent = new CheckBox { Content = "我已核对设备，并同意删除盘内数据", Margin = new Thickness(0, 8, 0, 8) };
         var refresh = new Button { Content = "刷新列表", Margin = new Thickness(0, 0, 12, 0), Padding = new Thickness(10, 5, 10, 5) };
-        var fileSystem = new ComboBox { ItemsSource = new[] { "NTFS", "exFAT", "FAT32" }, SelectedIndex = 0, Width = 180, HorizontalAlignment = HorizontalAlignment.Left };
+        var fileSystem = new ComboBox { ItemsSource = new[] { "NTFS", "exFAT", "FAT32" }, SelectedItem = defaultFormat, Width = 180, HorizontalAlignment = HorizontalAlignment.Left };
         var confirm = new Button { Content = "确认格式化并绑定", Margin = new Thickness(0, 0, 12, 0),
             Padding = new Thickness(10, 5, 10, 5), IsEnabled = false, IsDefault = true };
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(10, 5, 10, 5) };

@@ -97,7 +97,33 @@ async function audit(root){
  async function load(){const params=new URLSearchParams({person:person.value.trim(),asset:asset.value.trim(),file:file.value.trim()});if(date.value)params.set("since",new Date(date.value+"T00:00:00").toISOString());const rows=await api("/audit/events?"+params);results.replaceChildren(el("p","hint","显示 "+rows.length+" 条记录（最多 500 条）"),table(["时间","操作","人员","介质","文件","申请编号","原因"],rows.map(r=>[time(r.time),auditLabels[r.action]||r.action,r.user,r.asset,(r.files||[]).join("、"),r.request,r.reason])))}
  root.append(header("审计记录","按时间、账号、介质或文件名称查询。"),panel("操作记录",add(el("div","filters"),date,person,asset,file,btn("查询",load,"primary"),btn("清除",async()=>{date.value=person.value=asset.value=file.value="";await load()})),results));await load();
 }
-async function settings(root){const s=await api("/management/settings");const name=el("input");name.value=s.systemName;name.maxLength=80;const days=el("input");days.type="number";days.min=0;days.max=36500;days.placeholder="留空使用部署配置";days.value=s.retentionDays??"";root.append(header("系统设置","维护系统名称、文件留存策略与介质配置。"),panel("基本设置",field("系统名称",name),field("文件留存天数",days),el("p","hint","0 表示不启动新的到期清理；留空使用检测服务部署配置。已开始的清理将继续完成。"),add(el("div","actions"),btn("保存设置",async()=>{const value=days.value===""?null:Number(days.value);if(!name.value.trim()||value!==null&&(!Number.isInteger(value)||value<0||value>36500))throw Error("请填写有效的系统名称和留存天数。");if(value!==null&&value>0&&!confirm("启用留存清理后，符合条件的历史文件可能被删除。确认保存？"))return;await api("/management/settings","PUT",{systemName:name.value.trim(),retentionDays:value});notice("设置已保存。")},"primary"))),panel("介质与检测",table(["项目","当前配置"],[["默认文件系统",s.defaultFileSystem],["检测规则版本",s.ruleVersion],["设备访问", "WinUSB 私有接口"]])));}
+async function settings(root){
+ const s=await api("/management/settings");
+ const name=el("input");name.value=s.systemName;name.maxLength=80;
+ function number(value,min,max){const n=el("input");n.type="number";n.min=min;n.max=max;n.value=value??"";return n}
+ const days=number(s.retentionDays,0,36500);days.placeholder="留空使用部署配置";
+ const timeout=number(s.timeoutSeconds,5,1800),pages=number(s.maxPages,1,512),members=number(s.maxArchiveMembers,1,2000),mib=number(s.maxArchiveMiB,1,8192);
+ const fs=el("select");for(const format of ["NTFS","exFAT","FAT32"]){const option=el("option",null,format);option.value=format;fs.append(option)}fs.value=s.defaultFileSystem;
+ const keywords=el("textarea");keywords.rows=7;keywords.value=s.keywords.join("\n");keywords.placeholder="每行一个关键词";
+ root.append(header("系统设置",""),
+ panel("基本设置",field("系统名称",name),field("文件留存天数",days),el("p","hint","0 表示不启用新的到期清理，留空使用部署配置。")),
+ panel("介质设置",field("新绑定 U 盘默认文件系统",fs)),
+ panel("检测与预览设置",field("单次渲染或 OCR 超时（秒）",timeout),field("最大预览页数",pages),
+ field("压缩包累计成员数量",members),field("压缩包累计解压量（MiB）",mib),field("敏感关键词（每行一个）",keywords),
+ el("p","hint","规则版本 "+s.ruleVersion+"。设置用于后续检测，不修改既有审批结果。")),
+ panel("预览组件",table(["组件","当前状态"],[["Office 转换",s.components.office?"已安装":"未配置"],["PDF 渲染",s.components.pdf?"已安装":"未配置"],["OCR 文字识别",s.components.ocr?"已安装":"未配置"]])),
+ add(el("div","actions"),btn("保存设置",async()=>{
+  const value=days.value===""?null:Number(days.value);
+  if(!name.value.trim()||value!==null&&(!Number.isInteger(value)||value<0||value>36500))throw Error("请填写有效的系统名称和留存天数。");
+  for(const control of [timeout,pages,members,mib])if(control.value===""||!control.checkValidity()||!Number.isInteger(Number(control.value)))throw Error("请检查检测与预览设置。");
+  if(value!==s.retentionDays&&value!==null&&value>0&&!confirm("启用留存清理后，符合条件的历史文件可能被删除。确认保存？"))return;
+  await api("/management/settings","PUT",{systemName:name.value.trim(),retentionDays:value,defaultFileSystem:fs.value,
+    timeoutSeconds:Number(timeout.value),maxPages:Number(pages.value),maxArchiveMembers:Number(members.value),maxArchiveMiB:Number(mib.value),
+    keywords:keywords.value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean)});
+  await navigate("settings");notice("设置已保存。")
+ },"primary")));
+}
+
 const pages={dashboard,services,accounts,roles,media,audit,settings};
 async function navigate(page){if(!token||!pages[page])return;current=page;const epoch=++revision;$("crumb").textContent=names[page];$("notice").hidden=true;document.querySelectorAll("#navigation button").forEach(b=>b.classList.toggle("active",b.dataset.page===page));const dest=$("pageContent");dest.setAttribute("aria-busy","true");$("refreshPage").disabled=true;dest.replaceChildren(el("div","loading","正在读取"+names[page]+"…"));const next=el("div");try{await pages[page](next);if(epoch===revision)dest.replaceChildren(next)}catch(e){if(epoch===revision){dest.replaceChildren(header(names[page],"无法读取此页面。"),btn("重试",()=>navigate(page)));notice(e.message,true)}}finally{if(epoch===revision){dest.setAttribute("aria-busy","false");$("refreshPage").disabled=false}}}
 checkSetup();

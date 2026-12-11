@@ -157,19 +157,27 @@ internal static class ManagementApi
         return await command.ExecuteNonQueryAsync(ct)==1?Results.NoContent():Results.StatusCode(403);
     }
 
-    private static async Task<IResult> SettingsAsync(NpgsqlDataSource db,CancellationToken ct)
+    private static async Task<IResult> SettingsAsync(NpgsqlDataSource db,IConfiguration configuration,CancellationToken ct)
     {
-        await using var command=db.CreateCommand("SELECT system_name,retention_days FROM system_settings WHERE id=1");
+        await using var command=db.CreateCommand("SELECT system_name,retention_days,default_file_system,scan_timeout_seconds,preview_max_pages,archive_max_members,archive_max_mib,scan_keywords,rule_version FROM system_settings WHERE id=1");
         await using var rows=await command.ExecuteReaderAsync(ct);
         await rows.ReadAsync(ct);
         return Results.Ok(new { systemName=rows.GetString(0), retentionDays=rows.IsDBNull(1)?(int?)null:rows.GetInt32(1),
-            defaultFileSystem="NTFS", ruleVersion=ContentInspection.RuleVersion });
+            defaultFileSystem=rows.GetString(2), timeoutSeconds=rows.GetInt32(3), maxPages=rows.GetInt32(4),
+            maxArchiveMembers=rows.GetInt32(5), maxArchiveMiB=rows.GetInt32(6), keywords=rows.GetFieldValue<string[]>(7),
+            ruleVersion=rows.GetInt32(8), components=new DocumentTools(configuration).ComponentStatus() });
     }
 
     private static async Task<IResult> SaveSettingsAsync(SystemSettings input,HttpContext http,NpgsqlDataSource db,CancellationToken ct)
     {
         if(string.IsNullOrWhiteSpace(input.SystemName)||input.SystemName.Length>80||input.SystemName.Any(char.IsControl)||
             input.RetentionDays is <0 or >36500) return Results.BadRequest("系统名称或留存天数无效。");
+        if (input.DefaultFileSystem is not null && input.DefaultFileSystem is not ("NTFS" or "exFAT" or "FAT32") ||
+            input.TimeoutSeconds is <5 or >1800 || input.MaxPages is <1 or >512 ||
+            input.MaxArchiveMembers is <1 or >2000 || input.MaxArchiveMiB is <1 or >8192 ||
+            input.Keywords is { } words && (words.Length>1000 || words.Any(w=>w is null || w.Length>120 || w.Any(char.IsControl))))
+            return Results.BadRequest("文件检测设置不在允许范围内。");
+        string[]? keywords=input.Keywords is null?null:ScanOptions.NormalizeKeywords(input.Keywords);
         var actor=RequestApi.User(http);
         await using var connection=await db.OpenConnectionAsync(ct);
         await using var tx=await connection.BeginTransactionAsync(ct);
@@ -179,18 +187,35 @@ internal static class ManagementApi
             """,actor.Id);
         if(await check.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
         await using var save=connection.Command(tx,"""
-            UPDATE system_settings SET system_name=$1,retention_days=$2::integer WHERE id=1
-            """,input.SystemName.Trim(),input.RetentionDays is int days?(object)days:DBNull.Value);
+            UPDATE system_settings SET system_name=$1,retention_days=$2::integer,
+                default_file_system=COALESCE($3::text,default_file_system),
+                scan_timeout_seconds=COALESCE($4::integer,scan_timeout_seconds),
+                preview_max_pages=COALESCE($5::integer,preview_max_pages),
+                archive_max_members=COALESCE($6::integer,archive_max_members),
+                archive_max_mib=COALESCE($7::integer,archive_max_mib),
+                scan_keywords=COALESCE($8::text[],scan_keywords),
+                rule_version=rule_version+CASE WHEN
+                    COALESCE($4::integer,scan_timeout_seconds)<>scan_timeout_seconds OR
+                    COALESCE($5::integer,preview_max_pages)<>preview_max_pages OR
+                    COALESCE($6::integer,archive_max_members)<>archive_max_members OR
+                    COALESCE($7::integer,archive_max_mib)<>archive_max_mib OR
+                    COALESCE($8::text[],scan_keywords)<>scan_keywords THEN 1 ELSE 0 END
+            WHERE id=1
+            """,input.SystemName.Trim(),input.RetentionDays is int days?(object)days:DBNull.Value,
+            (object?)input.DefaultFileSystem??DBNull.Value,(object?)input.TimeoutSeconds??DBNull.Value,
+            (object?)input.MaxPages??DBNull.Value,(object?)input.MaxArchiveMembers??DBNull.Value,
+            (object?)input.MaxArchiveMiB??DBNull.Value,(object?)keywords??DBNull.Value);
         await save.ExecuteNonQueryAsync(ct);
         await using var audit=connection.Command(tx,"INSERT INTO management_audit(actor_id,action,detail) VALUES($1,'Settings',$2)",
-            actor.Id,$"留存天数：{input.RetentionDays?.ToString()??"使用部署配置"}");
+            actor.Id,$"留存天数：{input.RetentionDays?.ToString()??"使用部署配置"}；默认文件系统：{input.DefaultFileSystem}；检测超时：{input.TimeoutSeconds}；最大页数：{input.MaxPages}；压缩包成员：{input.MaxArchiveMembers}；解压量 MiB：{input.MaxArchiveMiB}；关键词数量：{keywords?.Length}");
         await audit.ExecuteNonQueryAsync(ct);
         await tx.CommitAsync(ct);
         return Results.NoContent();
     }
 
     private sealed record InitialPassword(string Password,string ConfirmPassword);
-    private sealed record SystemSettings(string SystemName,int? RetentionDays);
+    private sealed record SystemSettings(string SystemName,int? RetentionDays,string? DefaultFileSystem=null,
+        int? TimeoutSeconds=null,int? MaxPages=null,int? MaxArchiveMembers=null,int? MaxArchiveMiB=null,string[]? Keywords=null);
 }
 
 internal sealed class ScanHeartbeat(NpgsqlDataSource database,ILogger<ScanHeartbeat> logger):BackgroundService

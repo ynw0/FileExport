@@ -14,7 +14,7 @@ internal sealed record Inspection(string Preview, IReadOnlyList<Finding> Finding
 internal static class ContentInspection
 {
     internal const int RuleVersion = 1;
-    private static readonly string[] Markers = ["绝密★", "机密★", "秘密★", "工作秘密", "绝密", "机密", "秘密", "内部"];
+
     private static readonly HashSet<string> TextFormats = new(StringComparer.OrdinalIgnoreCase)
     {
         ".txt", ".csv", ".tsv", ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".json", ".xml",
@@ -28,7 +28,7 @@ internal static class ContentInspection
     internal static async Task<Inspection> ScanAsync(string source, string name, string previewDirectory,
         DocumentTools tools, CancellationToken ct, ArchiveBudget? budget = null, int depth = 0)
     {
-        var evidence = new List<Finding>();
+        var evidence = new FindingCollector(tools.Options.Keywords);
         var preview = new StringBuilder();
         try
         {
@@ -58,11 +58,13 @@ internal static class ContentInspection
                 case ".xz":
                 case ".txz":
                     return await ArchivePreview.ScanAsync(source, name, previewDirectory, tools, evidence,
-                        budget ?? new ArchiveBudget(), depth, ct);
+                        budget ?? new ArchiveBudget(tools.Options), depth, ct);
                 case ".pdf":
                     using (var document = PdfDocument.Open(source))
                     {
-                        if (document.NumberOfPages is < 1 or > 128) throw new InvalidDataException("PDF 页数超限。");
+                        if (document.NumberOfPages < 1) throw new InvalidDataException("PDF 没有页面。");
+                        if (document.NumberOfPages > tools.Options.MaxPages)
+                            MarkIncomplete($"PDF 超过 {tools.Options.MaxPages} 页，仅检测并预览前 {tools.Options.MaxPages} 页。");
                         var keys = document.Structure.Catalog.CatalogDictionary.Data;
                         if (document.IsEncrypted || new[] { "Names", "OpenAction", "AA", "AF", "OCProperties" }
                             .Any(keys.ContainsKey))
@@ -71,7 +73,7 @@ internal static class ContentInspection
                         var metadata = string.Join("\n", info.Title, info.Author, info.Subject, info.Keywords, info.Creator, info.Producer);
                         if (!string.IsNullOrWhiteSpace(metadata)) Append(metadata, "PDF 文档属性", preview, evidence);
                         InspectPdfForm(document, (text, location) => Append(text, location, preview, evidence));
-                        foreach (var page in document.GetPages())
+                        foreach (var page in document.GetPages().Take(tools.Options.MaxPages))
                         {
                             if (page.Width is <= 0 or > 1500 || page.Height is <= 0 or > 1500 ||
                                 page.Dictionary.Data.ContainsKey("AF") || page.Dictionary.Data.ContainsKey("AA"))
@@ -196,7 +198,7 @@ internal static class ContentInspection
                 _ => "标识" }}）", 0);
     }
 
-    private static void InspectHtml(string source, StringBuilder preview, List<Finding> evidence)
+    private static void InspectHtml(string source, StringBuilder preview, FindingCollector evidence)
     {
         // Scan static text and source without executing scripts or loading network resources.
         // The preview limit must not truncate the actual keyword scan.
@@ -252,7 +254,7 @@ internal static class ContentInspection
         }
     }
 
-    private static void InspectText(Stream input, string extension, string location, StringBuilder preview, List<Finding> evidence)
+    private static void InspectText(Stream input, string extension, string location, StringBuilder preview, FindingCollector evidence)
     {
         var text = ReadText(input, MaxText * 4);
         if (text.Length > MaxText - preview.Length) throw new InvalidDataException("文件正文超过检测预算。");
@@ -284,7 +286,7 @@ internal static class ContentInspection
         }
     }
 
-    private static void InspectJson(JsonElement element, string location, List<Finding> evidence)
+    private static void InspectJson(JsonElement element, string location, FindingCollector evidence)
     {
         switch (element.ValueKind)
         {
@@ -305,7 +307,7 @@ internal static class ContentInspection
         }
     }
 
-    private static void Append(string content, string location, StringBuilder preview, List<Finding> evidence)
+    private static void Append(string content, string location, StringBuilder preview, FindingCollector evidence)
     {
         if (content.Length + location.Length + preview.Length + 4 > MaxText)
             throw new InvalidDataException("文件正文超过检测预算。");
@@ -313,12 +315,12 @@ internal static class ContentInspection
         AddMatches(content, location, evidence);
     }
 
-    internal static void AddMatches(string raw, string location, List<Finding> evidence)
+    internal static void AddMatches(string raw, string location, FindingCollector evidence)
     {
         var content = raw.Normalize(NormalizationForm.FormKC);
         for (int offset = 0; offset < content.Length;)
         {
-            var marker = Markers.FirstOrDefault(word => content.AsSpan(offset).StartsWith(word, StringComparison.Ordinal));
+            var marker = evidence.Keywords.FirstOrDefault(word => content.AsSpan(offset).StartsWith(word, StringComparison.Ordinal));
             if (marker is null)
             {
                 offset++;

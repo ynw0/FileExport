@@ -30,6 +30,17 @@ static void CheckPasswordPolicy()
 }
 
 CheckPasswordPolicy();
+var customized = new DocumentTools(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
+    ScanOptions.Default with { Keywords = ["测试标记", "测试"], MaxPages = 4 });
+var customFile = Path.GetTempFileName();
+try
+{
+    await File.WriteAllTextAsync(customFile,"内部 测试标记");
+    var custom = await ContentInspection.ScanAsync(customFile,"test.txt",Path.GetTempPath(),customized,CancellationToken.None);
+    if (custom.Findings.Count!=1 || custom.Findings[0].Marker!="测试标记") throw new Exception("Custom scan rules not applied.");
+}
+finally { File.Delete(customFile); }
+Console.WriteLine("Custom scan keywords: PASS");
 if (PasswordPolicy.ForNewAccount("") != "123456" || PasswordPolicy.ForNewAccount("custom") != "custom")
     throw new Exception("Default account password policy failed.");
 using (var template = new MemoryStream(AccountImport.Template()))

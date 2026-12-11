@@ -8,8 +8,11 @@ using ImageMagick;
 
 namespace FileExport.Server;
 
-internal sealed class DocumentTools(IConfiguration configuration)
+internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? options = null)
 {
+    internal ScanOptions Options { get; } = options ?? ScanOptions.Default;
+    internal DocumentTools WithOptions(ScanOptions value) => new(configuration,value);
+    internal object ComponentStatus() => new { office=HasTool("OfficeConvert"), pdf=HasTool("PdfRaster"), ocr=HasTool("Ocr") };
     private static readonly Dictionary<string, string> OpenDocumentTypes = new(StringComparer.Ordinal)
     {
         [".odt"] = "application/vnd.oasis.opendocument.text",
@@ -66,7 +69,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
             string[] images;
             if (Path.GetExtension(source) == ".pdf")
             {
-                await RunAsync("PdfRaster", ["-r", "160", "-scale-to", "2200", "-l", "129", "-png",
+                await RunAsync("PdfRaster", ["-r", "160", "-scale-to", "2200", "-l", (Options.MaxPages+1).ToString(CultureInfo.InvariantCulture), "-png",
                     source, Path.Combine(work, "page")], ct);
                 images = Directory.GetFiles(work, "page-*.png").OrderBy(PageNumber).ToArray();
             }
@@ -79,7 +82,12 @@ internal sealed class DocumentTools(IConfiguration configuration)
                 ValidateImage(source, extension);
                 images = [source];
             }
-            if (images.Length is 0 or > 128) throw new InvalidDataException("预览页数为空或超过上限。");
+            if (images.Length == 0) throw new InvalidDataException("未生成可预览页面。");
+            if (images.Length > Options.MaxPages)
+            {
+                incomplete($"文件超过 {Options.MaxPages} 页，仅预览并识别前 {Options.MaxPages} 页。");
+                images=images.Take(Options.MaxPages).ToArray();
+            }
             // Preserve rendered pages if OCR cannot complete, without granting approval.
             for (int page = 0; page < images.Length; page++)
             {
@@ -155,7 +163,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
         foreach (var item in args) start.ArgumentList.Add(item);
         using var process = Process.Start(start) ?? throw new IOException("无法启动离线检测组件。");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        deadline.CancelAfter(TimeSpan.FromSeconds(Options.TimeoutSeconds));
         try
         {
             var output = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, deadline.Token);
@@ -193,7 +201,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
         evidence(xml.ToString(SaveOptions.DisableFormatting), "SVG 原文");
     }
 
-    private static string[] RenderImageFrames(string source, string extension, string work, string prefix,
+    private string[] RenderImageFrames(string source, string extension, string work, string prefix,
         Action<string> incomplete, Action<string,string> evidence)
     {
         var format = extension switch
@@ -204,13 +212,13 @@ internal sealed class DocumentTools(IConfiguration configuration)
         };
         ResourceLimits.Width = 20000;
         ResourceLimits.Height = 20000;
-        ResourceLimits.ListLength = 129;
+        ResourceLimits.ListLength = (ulong)Options.MaxPages + 1;
         ResourceLimits.Memory = 512UL * 1024 * 1024;
         ResourceLimits.Disk = 512UL * 1024 * 1024;
         var settings = new MagickReadSettings { Format = format };
         using var collection = new MagickImageCollection();
         collection.Ping(source, settings);
-        if (collection.Count is < 1 or > 128 || collection.Sum(frame => (long)frame.Width * frame.Height) > 120_000_000)
+        if (collection.Count < 1 || collection.Count > Options.MaxPages || collection.Sum(frame => (long)frame.Width * frame.Height) > 120_000_000)
             throw new InvalidDataException("图像帧数或像素总量超过预览限制。");
         collection.Clear();
         collection.Read(source, settings);
@@ -264,7 +272,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
         return text.ToString();
     }
 
-    private static void InspectOffice(string source, string extension, string work, Action<string,string> evidence,
+    private void InspectOffice(string source, string extension, string work, Action<string,string> evidence,
         Action<string> incomplete, List<(string Path, string Location)> images)
     {
         using var zip = ZipFile.OpenRead(source);
