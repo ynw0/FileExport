@@ -140,6 +140,18 @@ var
   Started: Boolean;
 begin
   Result := '';
+  { Existing local business data must not be moved aside by a normal install.
+    A dedicated, verified data-preserving upgrade is required. }
+  if DirExists(ExpandConstant('{commonappdata}\FileExportVM')) or
+     DirExists(ExpandConstant('{autopf}\FileExportVM-PostgreSQL')) or
+     RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\FileExportApi') or
+     RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\FileExportScan') or
+     RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\FileExportStation') or
+     RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\FileExportVM-PostgreSQL') then begin
+    Result := '检测到本机已有 FileExport 服务端或数据库。本安装包仅用于全新安装，不能覆盖升级。' + #13#10 +
+      '为保留申请记录、审批数据及设备绑定，本次安装未执行旧版卸载。请使用经过验证的保留数据升级方案。';
+    Exit;
+  end;
   if not RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1') and
      not (WizardIsComponentSelected('vm') and
        (DirExists(ExpandConstant('{commonappdata}\FileExportVM')) or
