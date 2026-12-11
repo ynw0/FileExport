@@ -15,18 +15,31 @@ internal sealed partial class MainWindow
         Button? exportButton = null, ejectButton = null;
         var transferProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 9, Visibility = Visibility.Collapsed };
         var transferMessage = Hint("");
+        bool automaticCheck = false;
         void UpdateExport()
         {
             if (exportButton is not null) exportButton.IsEnabled = table.SelectedItem is ExportRow && readiness.Text == "绑定盘已就绪。";
             if (ejectButton is not null) ejectButton.IsEnabled = readiness.Text == "绑定盘已就绪。" ||
                 readiness.Text.Contains("等待安全弹出") || readiness.Text.Contains("安全弹出未完成") || readiness.Text.Contains("可以安全弹出");
         }
-        async Task CheckMedia()
+        async Task CheckMedia(bool manual)
         {
-            readiness.Text = "正在检查专用 U 盘…";
-            UpdateExport();
-            readiness.Text = await Gateway.StationAsync(new { action = "Status" });
-            UpdateExport();
+            if (manual)
+            {
+                readiness.Text = "正在检查专用 U 盘…";
+                UpdateExport();
+            }
+            try
+            {
+                readiness.Text = await Gateway.StationAsync(new { action = "Status" });
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                readiness.Text = "暂时无法确认 U 盘状态，请检查输出服务或刷新。";
+                ClientDiagnostics.Write("U 盘状态检查失败", error.GetType().Name);
+                if (manual) throw;
+            }
+            finally { UpdateExport(); }
         }
         async Task Refresh()
         {
@@ -35,12 +48,12 @@ internal sealed partial class MainWindow
             table.ItemsSource = rows;
             table.SelectedItem = rows.FirstOrDefault(row => row.Id == selected);
             empty.Text = rows.Length == 0 ? "暂无已批准、可领取的申请。" : $"共 {rows.Length} 项可领取申请。";
-            await CheckMedia();
+            await CheckMedia(true);
         }
         exportButton = Button("导出所选申请", async () =>
             {
                 if (table.SelectedItem is not ExportRow row) throw new InvalidOperationException("请先选择已批准的申请。");
-                await CheckMedia();
+                await CheckMedia(true);
                 if (readiness.Text != "绑定盘已就绪。") throw new InvalidOperationException(readiness.Text);
                 if (MessageBox.Show(this, $"确认将发送给“{row.Recipient}”的文件写入专用盘？", "确认领取",
                     MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
@@ -86,8 +99,19 @@ internal sealed partial class MainWindow
             await Refresh();
         });
         UpdateExport();
-        return (ListPage(Form(Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", CheckMedia), ejectButton),
-            transferProgress, transferMessage, Label("可领取申请")), table, Row(exportButton,empty)), Refresh);
+        var view = ListPage(Form(Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", () => CheckMedia(true)), ejectButton),
+            transferProgress, transferMessage, Label("可领取申请")), table, Row(exportButton,empty));
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        timer.Tick += async (_, _) =>
+        {
+            if (busy || automaticCheck || !view.IsVisible || api.Token is null) return;
+            automaticCheck = true;
+            try { await CheckMedia(false); }
+            finally { automaticCheck = false; }
+        };
+        view.Loaded += (_, _) => timer.Start();
+        view.Unloaded += (_, _) => timer.Stop();
+        return (view, Refresh);
     }
 
     private (FrameworkElement, Func<Task>) BindingScreen()

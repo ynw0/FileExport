@@ -49,6 +49,7 @@ internal sealed partial class MainWindow
         var detail = Hint("请选择申请。");
         RequestRow[] all = [];
         bool refreshingPending = false;
+        bool? scanOnline = null;
         int refreshGeneration = 0;
         Button? add = null, submit = null, cancel = null, revision = null;
         void Update()
@@ -65,6 +66,12 @@ internal sealed partial class MainWindow
             if (revision is not null) revision.IsEnabled = row is not null && row.Status is not ("Exporting" or "Delivered" or "NeedsReview");
             detail.Text = row is null ? "请选择申请。" : $"{row.State}    审批人：{row.Reviewer}    {row.FileCount}" +
                 (string.IsNullOrWhiteSpace(row.Decision) ? "" : $"    审批意见：{row.Decision}");
+            if (row?.Status == "Scanning")
+            {
+                int finished = row.Files.Count(file => file.ScanStatus is "Complete" or "Incomplete");
+                detail.Text += $"    已检测 {finished}/{row.Files.Length} 个文件。" +
+                    (scanOnline == false ? " 未收到检测服务心跳，请联系管理员检查服务。" : "");
+            }
         }
         void Filter(Guid? id = null)
         {
@@ -78,11 +85,20 @@ internal sealed partial class MainWindow
             count.Text = $"共 {rows.Length} 项申请";
             Update();
         }
+        async Task<bool?> ReadScanHealth(RequestRow[] rows)
+        {
+            if (!rows.Any(row => row.Status == "Scanning")) return null;
+            try { return (await api.GetAsync<ScanHealth>("requests/scan-health")).Online; }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            { ClientDiagnostics.Write("检测服务状态查询失败", error.GetType().Name); return null; }
+        }
         async Task Refresh()
         {
             int generation = ++refreshGeneration;
             var rows = await api.GetAsync<RequestRow[]>("requests");
+            bool? online = await ReadScanHealth(rows);
             if (generation != refreshGeneration) return;
+            scanOnline = online;
             var id = (requests.SelectedItem as RequestRow)?.Id;
             all = rows;
             Filter(id);
@@ -239,7 +255,9 @@ internal sealed partial class MainWindow
             try
             {
                 var rows = await api.GetAsync<RequestRow[]>("requests");
+                bool? online = await ReadScanHealth(rows);
                 if (generation != refreshGeneration || busy || !view.IsVisible) return;
+                scanOnline = online;
                 all = rows;
                 Filter((requests.SelectedItem as RequestRow)?.Id);
             }
@@ -352,6 +370,7 @@ internal sealed partial class MainWindow
         return (ListPage(Form(Row(Field("起始日期", since), Field("人员账号", person), Field("介质编号", asset), Field("文件名", file)), Row(Button("查询", Load), Button("清除筛选", async () => { since.SelectedDate = null; person.Clear(); asset.Clear(); file.Clear(); await Load(); }))),table),Load);
     }
 
+    private sealed record ScanHealth(bool Online);
     private sealed record Match(string Marker, string Location);
     private sealed record DraftCommand(Guid Id, Guid ReviewerId, string Recipient, string Purpose, Guid? SupersedesId);
 }
