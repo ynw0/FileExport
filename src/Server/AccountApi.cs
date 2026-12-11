@@ -12,6 +12,10 @@ internal static class AccountApi
         var routes = RequestApi.UserRoutes(app, "/accounts");
         routes.MapGet("/", ListAsync);
         routes.MapPut("/", SaveAsync);
+        routes.MapGet("/import-template", (HttpContext http) => RequestApi.User(http).Has("Admin")
+            ? Results.File(AccountImport.Template(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "FileExport-账号导入模板.xlsx")
+            : Results.StatusCode(403));
+        routes.MapPost("/import", ImportAsync);
     }
 
     private static async Task<IResult> ListAsync(HttpContext http, NpgsqlDataSource database, CancellationToken ct)
@@ -43,25 +47,99 @@ internal static class AccountApi
             input.Roles.Distinct().Count() != input.Roles.Length || input.Roles.Any(role => !Roles.Contains(role)))
             return Results.BadRequest("账号、口令或角色无效。");
 
-        string hash = input.Password.Length > 0 ? passwords.HashPassword(input.Login, input.Password) : "";
+        string hash = passwords.HashPassword(input.Login, PasswordPolicy.ForNewAccount(input.Password));
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
-        // 账号变更串行化，审核发起人被停用或移除管理角色后不能提交并发修改。
+        if (!await AuthorizeChangeAsync(connection, tx, admin, ct)) return Results.StatusCode(403);
+        // A blank password sets the initial default only when inserting a new account.
+        // For an existing account the stored password hash is left unchanged.
+        await using var save = connection.Command(tx, """
+            INSERT INTO app_user(id,login,password_hash,enabled) VALUES ($1,$2,$3,$4)
+            ON CONFLICT(login) DO UPDATE SET
+                password_hash=CASE WHEN $5 THEN excluded.password_hash ELSE app_user.password_hash END,
+                enabled=excluded.enabled
+            RETURNING id
+            """, Guid.NewGuid(), input.Login, hash, input.Enabled, input.Password.Length > 0);
+        var target = (Guid)(await save.ExecuteScalarAsync(ct))!;
+        await AssignRolesAsync(connection, tx, target, input.Roles, admin.Id, input.Enabled, ct);
+        await tx.CommitAsync(ct);
+        return Results.NoContent();
+    }
+
+    private static async Task<IResult> ImportAsync(HttpContext http, NpgsqlDataSource database,
+        PasswordHasher<string> passwords, CancellationToken ct)
+    {
+        var admin = RequestApi.User(http);
+        if (!admin.Has("Admin")) return Results.StatusCode(403);
+        if (http.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size)
+            size.MaxRequestBodySize = 10 * 1024 * 1024;
+        List<ImportAccount> rows;
+        try
+        {
+            using var workbook = new MemoryStream();
+            await http.Request.Body.CopyToAsync(workbook, ct);
+            workbook.Position = 0;
+            rows = AccountImport.Read(workbook);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
+        {
+            return Results.BadRequest(error is InvalidDataException ? error.Message : "无法读取 Excel 文件，请使用 .xlsx 格式。");
+        }
+        var results = new List<ImportAccountResult>();
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        if (!await AuthorizeChangeAsync(connection, tx, admin, ct)) return Results.StatusCode(403);
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        await using (var query = connection.Command(tx, "SELECT login FROM app_user"))
+        await using (var reader = await query.ExecuteReaderAsync(ct))
+            while (await reader.ReadAsync(ct)) existing.Add(reader.GetString(0));
+        foreach (var row in rows)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (row.Error is not null)
+            {
+                results.Add(new(row.Row, row.Login, "Invalid", row.Error));
+                continue;
+            }
+            if (existing.Contains(row.Login) || row.Login.Equals("admin", StringComparison.OrdinalIgnoreCase))
+            {
+                results.Add(new(row.Row, row.Login, "Skipped", "账号已存在或为系统管理员，未修改。"));
+                continue;
+            }
+            var hash = passwords.HashPassword(row.Login, PasswordPolicy.ForNewAccount(row.Password));
+            await using var insert = connection.Command(tx, """
+                INSERT INTO app_user(id,login,password_hash,enabled) VALUES ($1,$2,$3,$4)
+                ON CONFLICT(login) DO NOTHING RETURNING id
+                """, Guid.NewGuid(), row.Login, hash, row.Enabled);
+            if (await insert.ExecuteScalarAsync(ct) is not Guid target)
+            {
+                results.Add(new(row.Row, row.Login, "Skipped", "账号已存在，未修改。"));
+                continue;
+            }
+            await AssignRolesAsync(connection, tx, target, row.Roles, admin.Id, row.Enabled, ct);
+            existing.Add(row.Login);
+            results.Add(new(row.Row, row.Login, "Imported", "已导入"));
+        }
+        await tx.CommitAsync(ct);
+        return Results.Ok(new { imported = results.Count(r => r.Status == "Imported"),
+            skipped = results.Count(r => r.Status == "Skipped"), failed = results.Count(r => r.Status == "Invalid"), rows = results });
+    }
+
+    private static async Task<bool> AuthorizeChangeAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        Actor admin, CancellationToken ct)
+    {
         await using var serialize = connection.Command(tx, "LOCK TABLE app_user IN SHARE ROW EXCLUSIVE MODE");
         await serialize.ExecuteNonQueryAsync(ct);
         await using var check = connection.Command(tx, """
             SELECT 1 FROM app_user u JOIN user_role r ON r.user_id=u.id
             WHERE u.id=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
             """, admin.Id);
-        if (await check.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
-        await using var save = connection.Command(tx, hash.Length > 0 ? """
-            INSERT INTO app_user(id,login,password_hash,enabled) VALUES ($1,$2,$3,$4)
-            ON CONFLICT(login) DO UPDATE SET password_hash=excluded.password_hash,enabled=excluded.enabled
-            RETURNING id
-            """ : """
-            UPDATE app_user SET enabled=$4 WHERE login=$2 AND $3='' AND $1 IS NOT NULL RETURNING id
-            """, Guid.NewGuid(), input.Login, hash, input.Enabled);
-        if (await save.ExecuteScalarAsync(ct) is not Guid target) return Results.BadRequest("新账号必须设置初始口令。");
+        return await check.ExecuteScalarAsync(ct) is not null;
+    }
+
+    private static async Task AssignRolesAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        Guid target, string[] roles, Guid admin, bool enabled, CancellationToken ct)
+    {
         await using var clear = connection.Command(tx, "DELETE FROM user_role WHERE user_id=$1", target);
         await clear.ExecuteNonQueryAsync(ct);
         await using var finish = connection.Command(tx, """
@@ -71,10 +149,8 @@ internal static class AccountApi
                 DELETE FROM user_session WHERE user_id=$1 RETURNING user_id
             )
             INSERT INTO account_audit(actor_id,target_id,enabled,roles) VALUES ($3,$1,$4,$2)
-            """, target, input.Roles, admin.Id, input.Enabled);
+            """, target, roles, admin, enabled);
         await finish.ExecuteNonQueryAsync(ct);
-        await tx.CommitAsync(ct);
-        return Results.NoContent();
     }
 
     private sealed record AccountView(string Login, bool Enabled, string[] Roles);

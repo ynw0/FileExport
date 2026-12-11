@@ -30,6 +30,31 @@ static void CheckPasswordPolicy()
 }
 
 CheckPasswordPolicy();
+if (PasswordPolicy.ForNewAccount("") != "123456" || PasswordPolicy.ForNewAccount("custom") != "custom")
+    throw new Exception("Default account password policy failed.");
+using (var template = new MemoryStream(AccountImport.Template()))
+using (var workbook = new ClosedXML.Excel.XLWorkbook(template))
+{
+    var sheet = workbook.Worksheet(1);
+    sheet.Cell(2,1).Value = "000123";
+    sheet.Cell(3,1).Value = "reviewer";
+    sheet.Cell(3,2).Value = "申请人、审批人";
+    sheet.Cell(3,3).Value = "否";
+    sheet.Cell(3,4).Value = "000789";
+    sheet.Cell(4,1).Value = "invalid";
+    sheet.Cell(4,2).Value = "unknown";
+    sheet.Cell(5,1).FormulaA1 = "1+1";
+    using var input = new MemoryStream();
+    workbook.SaveAs(input); input.Position=0;
+    var rows = AccountImport.Read(input);
+    if (rows.Count != 4 || rows[0].Login != "000123" || rows[0].Password != "" || !rows[0].Enabled ||
+        !rows[0].Roles.SequenceEqual(new[] {"Applicant"}) || rows[0].Error is not null ||
+        rows[1].Password != "000789" || rows[1].Enabled || !rows[1].Roles.SequenceEqual(new[] {"Applicant","Approver"}) ||
+        rows[1].Error is not null || rows[2].Error is null || rows[3].Error is null)
+        throw new Exception("Excel account import parsing failed.");
+}
+Console.WriteLine("Account import: PASS (default password, leading zeros, roles, enabled state, invalid rows and formulas)");
+
 var htmlFile = Path.GetTempFileName();
 try
 {

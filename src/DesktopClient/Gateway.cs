@@ -52,6 +52,15 @@ internal sealed class Gateway(Uri address) : IDisposable
         using var response = await SendAsync(HttpMethod.Put, path, JsonContent.Create(payload));
     }
 
+    internal async Task<AccountImportReply> ImportAccountsAsync(string path)
+    {
+        await using var stream = File.OpenRead(path);
+        using var content = new StreamContent(stream);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        using var response = await SendAsync(HttpMethod.Post, "accounts/import", content);
+        return await response.Content.ReadFromJsonAsync<AccountImportReply>(Json) ?? throw new InvalidDataException("服务器未返回导入结果。");
+    }
+
     internal async Task LogoutAsync()
     {
         try { using var response = await SendAsync(HttpMethod.Delete, "session"); }
@@ -134,6 +143,12 @@ internal sealed class Gateway(Uri address) : IDisposable
                 429 => "操作过于频繁，请稍后再试。",
                 _ => $"服务器返回 HTTP {(int)response.StatusCode}。"
             };
+            if ((int)response.StatusCode == 400)
+            {
+                try { reason = await response.Content.ReadFromJsonAsync<string>(Json) ?? reason; }
+                catch (JsonException) { }
+                catch (NotSupportedException) { }
+            }
             throw new IOException(reason);
         }
     }
@@ -179,3 +194,6 @@ internal sealed record AuditRow(DateTime Time, string Action, Guid? Request, str
         "Quarantine" => "隔离退役", "FileContentPurged" => "清理到期内容", _ => Action
     };
 }
+
+internal sealed record AccountImportReply(int Imported, int Skipped, int Failed, AccountImportRow[] Rows);
+internal sealed record AccountImportRow(int Row, string Login, string Status, string Message);

@@ -47,7 +47,7 @@ internal static class Program
         {
             (main, "RequestScreen", ["新建申请","提交审批","添加文件"]),
             (main, "ReviewScreen", ["批准","驳回","查看文件"]),
-            (main, "AccountScreen", ["新增用户","编辑用户"]),
+            (main, "AccountScreen", ["新增用户","编辑用户","Excel 导入","下载模板"]),
             (main, "MediaAdministrationScreen", ["挂失并解除绑定","隔离退役并解除绑定"]),
             (main, "AuditScreen", ["查询","清除筛选"]),
             (main, "NotificationsScreen", ["标为已读"]),

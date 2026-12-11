@@ -10,12 +10,12 @@ function btn(text,action,cls="secondary"){const b=el("button",cls,text);b.type="
 function pill(text,kind=""){return el("span","pill "+kind,text)}
 function notice(message,error=false){const n=$("notice");n.hidden=false;n.className=error?"error":"";n.textContent=message}
 async function guard(fn,b){if(b)b.disabled=true;try{await fn()}catch(e){notice(e.message,true)}finally{if(b)b.disabled=false}}
-async function api(path,method="GET",body){
- const headers={};if(token)headers.Authorization="Bearer "+token;if(body!==undefined)headers["Content-Type"]="application/json";
- const r=await fetch(path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",credentials:"same-origin",redirect:"error"});
+async function api(path,method="GET",body,download=false){
+ const headers={};if(token)headers.Authorization="Bearer "+token;if(body!==undefined)headers["Content-Type"]=body instanceof Blob?"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"application/json";
+ const r=await fetch(path,{method,headers,body:body===undefined?undefined:body instanceof Blob?body:JSON.stringify(body),cache:"no-store",credentials:"same-origin",redirect:"error"});
  if(r.status===401&&token){reset();throw Error("会话已失效，请重新登录。")}
  if(!r.ok){let message="请求失败（HTTP "+r.status+"）";try{const data=await r.json();if(typeof data==="string")message=data}catch{}if(r.status===401)message="账号或密码错误。";if(r.status===403)message="当前账号或设备没有执行此操作的权限。";if(r.status===429)message="操作过于频繁，请稍后重试。";throw Error(message)}
- return r.status===204?null:await r.json();
+ return r.status===204?null:download?await r.blob():await r.json();
 }
 function reset(){token=null;actor=null;actorRoles=[];revision++;document.querySelectorAll("dialog[open]").forEach(d=>d.close());$("workspace").hidden=true;$("loginView").hidden=false;$("loginPassword").value="";checkSetup()}
 async function checkSetup(){
@@ -50,10 +50,32 @@ async function accounts(root){
  query.placeholder="搜索账号或角色";query.setAttribute("aria-label","搜索用户");
  ["全部状态","已启用","已停用"].forEach(v=>state.append(el("option",null,v)));
  function render(){const q=query.value.trim().toLowerCase();const rows=list.filter(u=>(state.selectedIndex===0||u.enabled===(state.selectedIndex===1))&&(!q||(u.login+" "+u.roles.map(r=>roleNames[r]).join(" ")).toLowerCase().includes(q)));count.textContent="共 "+rows.length+" 个用户";result.replaceChildren(table(["账号","状态","角色","操作"],rows.map(u=>[u.login,pill(u.enabled?"启用":"停用",u.enabled?"good":""),u.roles.map(r=>roleNames[r]||r).join("、"),u.login===actor?el("span","muted","当前账号"):btn("编辑",()=>accountDialog(u))])))}
- query.oninput=render;state.onchange=render;render();root.append(header("用户管理","维护账号及角色。"),panel("账号列表",add(el("div","filters"),btn("新增用户",()=>accountDialog(null),"primary"),query,state,count),result))
+ query.oninput=render;state.onchange=render;render();root.append(header("用户管理","维护账号及角色。"),panel("账号列表",add(el("div","filters"),btn("新增用户",()=>accountDialog(null),"primary"),btn("Excel 导入",accountImportDialog),btn("下载模板",downloadAccountTemplate),query,state,count),result))
 }
 function field(label,input){const l=el("label",null,label);return add(el("div","field"),add(l,input))}
-function accountDialog(user){const d=el("dialog"),form=el("form","dialog-form"),login=el("input"),password=el("input"),enabled=el("input"),checks=el("div","checks");login.value=user?.login||"";login.readOnly=!!user;login.required=true;login.maxLength=120;password.type="password";password.autocomplete="new-password";password.maxLength=256;password.required=!user;enabled.type="checkbox";enabled.checked=user?.enabled??true;const inputs=[];for(const [value,label] of Object.entries(roleNames)){const input=el("input");input.type="checkbox";input.value=value;input.checked=user?.roles.includes(value)??value==="Applicant";inputs.push(input);checks.append(add(el("label"),input,document.createTextNode(label)))}const err=el("p","error");const save=el("button","primary","保存");save.type="submit";form.append(el("h2",null,user?"编辑用户":"新增用户"),field("账号",login),field(user?"新密码（留空不修改）":"初始密码（不能为空）",password),add(el("label","checks"),enabled,document.createTextNode("启用账号")),el("h3",null,"角色权限"),checks,err,add(el("div","actions"),save,btn("取消",()=>d.close())));d.append(form);document.body.append(d);d.addEventListener("close",()=>d.remove());form.addEventListener("submit",async e=>{e.preventDefault();save.disabled=true;err.textContent="";try{if(!user&&login.value.trim()===actor)throw Error("不能覆盖当前账号。");if(!user&&(await api("/accounts")).some(u=>u.login.toLowerCase()===login.value.trim().toLowerCase()))throw Error("该账号已存在，请在列表中编辑。");if(!inputs.some(i=>i.checked))throw Error("请至少选择一个角色。");await api("/accounts","PUT",{login:login.value.trim(),password:password.value,enabled:enabled.checked,roles:inputs.filter(i=>i.checked).map(i=>i.value)});password.value="";d.close();await navigate(current);notice("用户设置已保存。")}catch(e){err.textContent=e.message}finally{save.disabled=false}});d.showModal()}
+function accountDialog(user){const d=el("dialog"),form=el("form","dialog-form"),login=el("input"),password=el("input"),enabled=el("input"),checks=el("div","checks");login.value=user?.login||"";login.readOnly=!!user;login.required=true;login.maxLength=120;password.type="password";password.autocomplete="new-password";password.maxLength=256;password.required=false;enabled.type="checkbox";enabled.checked=user?.enabled??true;const inputs=[];for(const [value,label] of Object.entries(roleNames)){const input=el("input");input.type="checkbox";input.value=value;input.checked=user?.roles.includes(value)??value==="Applicant";inputs.push(input);checks.append(add(el("label"),input,document.createTextNode(label)))}const err=el("p","error");const save=el("button","primary","保存");save.type="submit";form.append(el("h2",null,user?"编辑用户":"新增用户"),field("账号",login),field(user?"新密码（留空不修改）":"初始密码（留空为 123456）",password),add(el("label","checks"),enabled,document.createTextNode("启用账号")),el("h3",null,"角色权限"),checks,err,add(el("div","actions"),save,btn("取消",()=>d.close())));d.append(form);document.body.append(d);d.addEventListener("close",()=>d.remove());form.addEventListener("submit",async e=>{e.preventDefault();save.disabled=true;err.textContent="";try{if(!user&&login.value.trim()===actor)throw Error("不能覆盖当前账号。");if(!user&&(await api("/accounts")).some(u=>u.login.toLowerCase()===login.value.trim().toLowerCase()))throw Error("该账号已存在，请在列表中编辑。");if(!inputs.some(i=>i.checked))throw Error("请至少选择一个角色。");await api("/accounts","PUT",{login:login.value.trim(),password:password.value,enabled:enabled.checked,roles:inputs.filter(i=>i.checked).map(i=>i.value)});password.value="";d.close();await navigate(current);notice("用户设置已保存。")}catch(e){err.textContent=e.message}finally{save.disabled=false}});d.showModal()}
+async function downloadAccountTemplate(){
+ const blob=await api("/accounts/import-template","GET",undefined,true),url=URL.createObjectURL(blob);
+ const a=el("a");a.href=url;a.download="FileExport-账号导入模板.xlsx";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function accountImportDialog(){
+ const d=el("dialog"),form=el("form","dialog-form"),file=el("input"),error=el("p","error"),save=el("button","primary","导入");
+ file.type="file";file.accept=".xlsx";file.required=true;save.type="submit";
+ form.append(el("h2",null,"Excel 批量导入账号"),el("p","hint","账号必填，角色、是否启用和密码可留空。已有账号不会被修改。"),btn("下载模板",downloadAccountTemplate),field("Excel 文件",file),error,add(el("div","actions"),save,btn("取消",()=>d.close())));
+ d.append(form);document.body.append(d);d.onclose=()=>d.remove();
+ form.onsubmit=async e=>{
+  e.preventDefault();if(!file.files.length)return;
+  save.disabled=true;error.textContent="";
+  try{
+   const result=await api("/accounts/import","POST",file.files[0]);
+   await navigate("accounts");
+   const summary="导入成功 "+result.imported+" 个，跳过 "+result.skipped+" 个，失败 "+result.failed+" 个。";
+   notice(summary);
+   form.replaceChildren(el("h2",null,"账号导入结果"),el("p",null,summary),table(["Excel 行号","账号","结果"],result.rows.map(r=>[r.row,r.login,r.message])),btn("关闭",()=>d.close(),"primary"));
+  }catch(e){error.textContent=e.message}finally{save.disabled=false}
+ };
+ d.showModal();
+}
 async function roles(root){const list=await api("/management/roles");const grid=el("div","role-grid");list.forEach(r=>grid.append(add(el("div","role-card"),el("h3",null,r.name),el("p",null,r.description),el("small",null,r.id))));root.append(header("角色权限","系统内置四种角色，用户可同时拥有多个角色。"),grid)}
 async function media(root){
  const [s,records]=await Promise.all([api("/management/services"),api("/media-management")]);
