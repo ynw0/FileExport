@@ -40,6 +40,9 @@ internal sealed class MediaBridge(string stationData) : IDisposable
 
     internal void EjectIdle(string instance, string serial,CancellationToken ct) => media.EjectIdle(instance, serial,ct);
     internal void ReleaseIdleHandle() => media.ReleaseIdleHandle();
+    internal bool SamplePhysicalRemoval() => media.SamplePhysicalRemoval();
+    internal bool EjectWasConfirmed(Guid job,string instance,string serial,string attachment) => media.EjectWasConfirmed(job,instance,serial,attachment);
+    internal bool EjectDevicePresent(Guid job,string instance,string serial,string attachment) => media.EjectDevicePresent(job,instance,serial,attachment);
 
     internal Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct, Action<int,string>? progress = null)
     {

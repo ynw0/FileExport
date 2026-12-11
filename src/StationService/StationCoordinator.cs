@@ -143,6 +143,8 @@ internal sealed class StationCoordinator
         finally{lock(exportLock){activeExport=null;activeToken=null;activeRequest=Guid.Empty;}}
     }
 
+    internal bool SamplePhysicalRemoval() => bridge.SamplePhysicalRemoval();
+
     internal async Task HeartbeatAsync(CancellationToken ct)
     {
         using var response = await api.PostAsync($"{StationPath}/heartbeat", null, ct);
@@ -284,7 +286,20 @@ internal sealed class StationCoordinator
                 Save(pending);
                 goto case "ReadyToEject";
             case "ReadyToEject":
-                if (!allowEject) return "文件已写入，等待安全弹出。请点击“安全弹出 U 盘”。";
+                if (bridge.EjectWasConfirmed(pending.Id, pending.Binding.Binding.DeviceInstanceId,
+                    pending.Binding.Binding.HardwareSerial, pending.Attachment))
+                {
+                    // Windows already confirmed eject before a service interruption.
+                    // Send the durable result, rather than asking for another eject.
+                    pending = pending with { Phase = "Ejected" };
+                    Save(pending);
+                    goto case "Ejected";
+                }
+                if (!allowEject)
+                    return bridge.EjectDevicePresent(pending.Id,pending.Binding.Binding.DeviceInstanceId,
+                        pending.Binding.Binding.HardwareSerial,pending.Attachment)
+                        ? "文件已写入，等待安全弹出。请点击“安全弹出 U 盘”。"
+                        : "文件已写入，但未确认原 U 盘仍连接。请连接原设备或联系管理员核对。";
                 await SendDeliveryAsync(pending.Id, "ReadyToEject", null, ct);
                 if (!await SendDeliveryAsync(pending.Id, "AuthorizeEject", null, ct))
                 {

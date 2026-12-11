@@ -18,7 +18,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        Task.WhenAll(ListenAsync(stoppingToken), ListenAsync(stoppingToken,true), PollAsync(stoppingToken), HeartbeatAsync(stoppingToken));
+        Task.WhenAll(ListenAsync(stoppingToken), ListenAsync(stoppingToken,true), PollAsync(stoppingToken), HeartbeatAsync(stoppingToken), MonitorPhysicalRemovalAsync(stoppingToken));
 
     private async Task HeartbeatAsync(CancellationToken ct)
     {
@@ -102,6 +102,31 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                     catch (IOException) { }
                 }
             }
+        }
+    }
+
+    private async Task MonitorPhysicalRemovalAsync(CancellationToken ct)
+    {
+        // A second monitor samples only the recorded hub port. No database,
+        // station gate, file transfer, or private disk handle is needed.
+        using var wake = new FileExport.WindowsMedia.UsbChangeSignal(TimeSpan.FromMilliseconds(250));
+        DateTimeOffset nextWarning = DateTimeOffset.MinValue;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (station.SamplePhysicalRemoval())
+                    logger.LogInformation("已确认借出 U 盘物理拔出。");
+            }
+            catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
+            {
+                if (DateTimeOffset.UtcNow >= nextWarning)
+                {
+                    logger.LogWarning("未能确认 USB 物理端口状态：{Diagnostic}", DiagnosticLogProvider.DescribeException(error));
+                    nextWarning = DateTimeOffset.UtcNow.AddSeconds(30);
+                }
+            }
+            await wake.WaitAsync(ct);
         }
     }
 

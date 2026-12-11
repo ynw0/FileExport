@@ -12,6 +12,7 @@ public sealed class PrivateUsbMedia : IDisposable
     private readonly string ledgerPath;
     private readonly SecurityIdentifier serviceSid;
     private Attachment? attached;
+    private readonly object ledgerGate = new();
 
     public PrivateUsbMedia(string stationDirectory)
     {
@@ -90,22 +91,59 @@ public sealed class PrivateUsbMedia : IDisposable
         return candidate;
     }
 
+    // Observe the physical port independently of API traffic and device I/O.
+    // PnP removal by itself may only indicate logical eject, not physical removal.
+    public bool SamplePhysicalRemoval()
+    {
+        lock (ledgerGate)
+        {
+            var ledger = ReadLedger();
+            if (ledger is not { Ejected: true, Removed: false, Cleaned: false }) return false;
+            var presence = DeviceDiscovery.PortStatus(ledger.Hub, ledger.Port);
+            if (presence == PortPresence.Connected && !ledger.ConnectedAfterEject)
+                SaveLedger(ledger with { ConnectedAfterEject = true });
+            else if (presence == PortPresence.Empty && ledger.ConnectedAfterEject)
+            {
+                SaveLedger(ledger with { Removed = true });
+                return true;
+            }
+            return false;
+        }
+    }
+
+    public bool EjectWasConfirmed(Guid job, string instance, string serial, string attachment)
+    {
+        var ledger = ReadLedger();
+        return ledger is { Ejected: true } && ledger.Job == job &&
+            ledger.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) && ledger.Serial == serial &&
+            ledger.EjectAttachment == attachment;
+    }
+
+    public bool EjectDevicePresent(Guid job, string instance, string serial, string attachment)
+    {
+        var ledger = ReadLedger();
+        if (ledger is not { Ejected: false, Layout: not null, ReadyFiles: { Length: > 0 } } ||
+            ledger.Job != job || ledger.EjectAttachment != attachment ||
+            !ledger.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) || ledger.Serial != serial)
+            return false;
+        var device = DeviceDiscovery.FindPrivate(instance, serviceSid);
+        return device is not null && device.Port == ledger.Port &&
+            DeviceDiscovery.HubInstance(device.Parent).Equals(ledger.Hub, StringComparison.OrdinalIgnoreCase);
+    }
+
     public PrivateObservation Observe(string instanceId, Guid? checkout,CancellationToken ct=default)
     {
         var ledger = ReadLedger();
         if (ledger is { Ejected: true, Removed: false } && checkout == ledger.Job)
         {
-            // 安全弹出也可能影响系统枚举。只有弹出后先看到仍连接，再观察到端口变空，才记录物理拔出。
-            var presence = DeviceDiscovery.PortStatus(ledger.Hub, ledger.Port);
-            if (presence == PortPresence.Connected && !ledger.ConnectedAfterEject)
+            _ = SamplePhysicalRemoval();
+            ledger = ReadLedger();
+            // Never reopen a logically ejected disk until a physical return is
+            // established. In particular, status polling must not occupy it.
+            if (ledger is { Removed: false })
             {
-                ledger = ledger with { ConnectedAfterEject = true };
-                SaveLedger(ledger);
-            }
-            else if (presence == PortPresence.Empty && ledger.ConnectedAfterEject)
-            {
-                ledger = ledger with { Removed = true };
-                SaveLedger(ledger);
+                CloseAttachment();
+                return new(null, null, false);
             }
         }
         var current = DeviceDiscovery.FindPrivate(instanceId, serviceSid);
@@ -270,14 +308,10 @@ public sealed class PrivateUsbMedia : IDisposable
         DeviceDiscovery.Eject(node);
         pending=pending with {Ejected=true,ConnectedAfterEject=false};
         SaveLedger(pending);
-        // A PnP removal notification is not physical-unplug evidence. Sample
-        // immediately after eject, then the notification-driven poll watches the port.
-        try
-        {
-            if(DeviceDiscovery.PortStatus(pending.Hub,pending.Port)==PortPresence.Connected)
-                SaveLedger(pending with {ConnectedAfterEject=true});
-        }
-        catch(IOException) { }
+        // The independent monitor may also sample this ledger. Never overwrite
+        // its removal evidence with a stale snapshot.
+        try { _ = SamplePhysicalRemoval(); }
+        catch (IOException) { }
     }
 
     public void Clean(Guid job, string instance, string serial, string attachment, CancellationToken ct)
@@ -310,20 +344,27 @@ public sealed class PrivateUsbMedia : IDisposable
         current.Disk.Serial == recorded.Serial && current.Hub.Equals(recorded.Hub, StringComparison.OrdinalIgnoreCase) &&
         current.Interface.Port == recorded.Port;
 
-    private PhysicalLedger? ReadLedger() => File.Exists(ledgerPath)
-        ? JsonSerializer.Deserialize<PhysicalLedger>(File.ReadAllText(ledgerPath))
-            ?? throw new InvalidDataException("本地介质账本无有效记录。")
-        : null;
+    private PhysicalLedger? ReadLedger()
+    {
+        lock (ledgerGate)
+            return File.Exists(ledgerPath)
+                ? JsonSerializer.Deserialize<PhysicalLedger>(File.ReadAllText(ledgerPath))
+                    ?? throw new InvalidDataException("本地介质记录无效。")
+                : null;
+    }
 
     private void SaveLedger(PhysicalLedger value)
     {
-        var temporary = ledgerPath + ".new";
-        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+        lock (ledgerGate)
         {
-            JsonSerializer.Serialize(file, value);
-            file.Flush(flushToDisk: true);
+            var temporary = ledgerPath + ".new";
+            using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(file, value);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, ledgerPath, overwrite: true);
         }
-        File.Move(temporary, ledgerPath, overwrite: true);
     }
 
     public void Dispose() => CloseAttachment();
