@@ -229,7 +229,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             if (frame.Comment is { Length: > 0 } comment) evidence(comment, "图像备注");
             frame.AutoOrient();
             frame.BackgroundColor = MagickColors.White;
-            frame.Alpha(AlphaOption.Remove);
+            frame.Alpha(AlphaAction.Remove);
             string target = Path.Combine(work, $"{prefix}-{output.Count+1}.png");
             frame.Write(target, MagickFormat.Png);
             output.Add(target);

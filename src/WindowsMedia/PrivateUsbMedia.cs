@@ -253,8 +253,10 @@ public sealed class PrivateUsbMedia : IDisposable
             }
             // Sample physical presence before safe removal. A later empty hub port
             // is physical-removal evidence even if the user unplugs immediately.
-            pending = pending with { ConnectedAfterEject =
-                DeviceDiscovery.PortStatus(pending.Hub, pending.Port) == PortPresence.Connected };
+            bool connected = pending.ConnectedAfterEject;
+            try { connected |= DeviceDiscovery.PortStatus(pending.Hub, pending.Port) == PortPresence.Connected; }
+            catch (IOException) { /* A hub query must not prevent safe eject. */ }
+            pending = pending with { ConnectedAfterEject = connected };
             SaveLedger(pending);
         }
         finally { CloseAttachment(); }

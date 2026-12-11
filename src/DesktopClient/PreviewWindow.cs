@@ -121,111 +121,143 @@ internal sealed partial class MainWindow
             var text = new TextBox { Text = await api.GetTextAsync(route + query), IsReadOnly = true, AcceptsReturn = true,
                 TextWrapping = TextWrapping.Wrap, VerticalContentAlignment = VerticalAlignment.Top,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var content = new Grid();
+            panel.Children.Add(content);
+            content.Children.Add(text);
+            void Show(FrameworkElement control)
+            {
+                foreach (UIElement child in content.Children)
+                    child.Visibility = ReferenceEquals(child,control)?Visibility.Visible:Visibility.Collapsed;
+            }
             var find = new TextBox { Width = 130, ToolTip = "查找文字" };
             tools.Children.Add(find);
-            ActionButton("查找", () =>
+            Task Find()
             {
                 if (find.Text.Length == 0) return Task.CompletedTask;
                 int start = text.SelectionStart + text.SelectionLength;
                 int index = text.Text.IndexOf(find.Text, Math.Min(start,text.Text.Length), StringComparison.OrdinalIgnoreCase);
                 if (index < 0) index = text.Text.IndexOf(find.Text, StringComparison.OrdinalIgnoreCase);
                 if (index < 0) footer.Text = "未找到文字。";
-                else { text.Visibility = Visibility.Visible; text.Focus(); text.Select(index,find.Text.Length); text.ScrollToLine(text.GetLineIndexFromCharacterIndex(index)); }
+                else { Show(text); text.Focus(); text.Select(index,find.Text.Length); text.ScrollToLine(text.GetLineIndexFromCharacterIndex(index)); }
                 return Task.CompletedTask;
-            });
-            var image = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
-
-            var scroll = new ScrollViewer { Content = image, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brushes.Gainsboro, Visibility = Visibility.Collapsed };
-            var content = new Grid(); content.Children.Add(text); content.Children.Add(scroll);
-            panel.Children.Add(content);
-            text.IsVisibleChanged += (_,_) => { if (text.IsVisible) { foreach (var child in content.Children.OfType<ScrollViewer>()) child.Visibility = Visibility.Collapsed; } };
+            }
+            ActionButton("查找", Find);
+            find.KeyDown += (_,e)=>{if(e.Key==System.Windows.Input.Key.Enter){_ = Find();e.Handled=true;}};
             if (pages > 0)
             {
                 int page = 1;
                 var indicator = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8,0,12,0) };
+                var image = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
+                var scroll = new ScrollViewer { Content = image, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brushes.Gainsboro };
+                var layout = new DockPanel();
+                content.Children.Add(layout);
+                var thumbnails = new ListBox { Width = 125, Background = Brushes.WhiteSmoke, Visibility = Visibility.Collapsed };
+                DockPanel.SetDock(thumbnails,Dock.Left);
+                layout.Children.Add(thumbnails);
+                layout.Children.Add(scroll);
                 Button? previous = null, next = null;
-                async Task LoadPage(int number)
+                ComboBox? pageSelect = null;
+                bool updatingPage = false;
+                async Task<BitmapSource> ReadPage(int number,int width=0)
                 {
                     var bytes = await api.GetImageAsync(route + "/" + number + query);
                     using var buffer = new MemoryStream(bytes, false);
                     var bitmap = new BitmapImage();
-                    bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad; bitmap.StreamSource = buffer; bitmap.EndInit(); bitmap.Freeze();
+                    bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    if (width>0) bitmap.DecodePixelWidth=width;
+                    bitmap.StreamSource = buffer; bitmap.EndInit(); bitmap.Freeze();
+                    return bitmap;
+                }
+                async Task LoadPage(int number)
+                {
+                    var bitmap = await ReadPage(number);
                     image.Source = bitmap; page = number;
                     indicator.Text = $"{page} / {pages} 页";
                     if (previous is not null) previous.IsEnabled = page > 1;
                     if (next is not null) next.IsEnabled = page < pages;
-                    text.Visibility = Visibility.Collapsed; scroll.Visibility = Visibility.Visible;
+                    updatingPage=true;
+                    try { if (pageSelect is not null) pageSelect.SelectedItem=page; }
+                    finally { updatingPage=false; }
+                    Show(layout);
                     scroll.ScrollToTop();
                 }
                 previous = ActionButton("上一页", () => page > 1 ? LoadPage(page - 1) : Task.CompletedTask);
                 next = ActionButton("下一页", () => page < pages ? LoadPage(page + 1) : Task.CompletedTask);
                 tools.Children.Add(indicator);
-                ActionButton("查看页面", () => { text.Visibility = Visibility.Collapsed; scroll.Visibility = Visibility.Visible; return Task.CompletedTask; });
-                ActionButton("文字与批注", () => { scroll.Visibility = Visibility.Collapsed; text.Visibility = Visibility.Visible; return Task.CompletedTask; });
-                ActionButton("放大", () => { image.Width = Math.Max(100, double.IsNaN(image.Width) ? image.ActualWidth : image.Width) * 1.25; return Task.CompletedTask; });
-                ActionButton("缩小", () => { image.Width = Math.Max(100, (double.IsNaN(image.Width) ? image.ActualWidth : image.Width) / 1.25); return Task.CompletedTask; });
+                ActionButton("查看页面", () => { Show(layout); return Task.CompletedTask; });
+                ActionButton("文字与批注", () => { Show(text); return Task.CompletedTask; });
+                void Zoom(double scale) { Show(layout); image.Width = Math.Clamp((double.IsNaN(image.Width) ? Math.Max(100,image.ActualWidth) : image.Width)*scale,100,12000); }
+                ActionButton("放大", () => { Zoom(1.25); return Task.CompletedTask; });
+                ActionButton("缩小", () => { Zoom(0.8); return Task.CompletedTask; });
                 var rotation = new RotateTransform(0);
                 image.LayoutTransform = rotation;
-                ActionButton("旋转", () => { rotation.Angle = (rotation.Angle+90)%360; return Task.CompletedTask; });
+                ActionButton("旋转", () => { Show(layout); rotation.Angle = (rotation.Angle+90)%360; return Task.CompletedTask; });
                 scroll.PreviewMouseWheel += (_,e) =>
                 {
                     if ((System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == 0) return;
-                    image.Width = Math.Clamp((double.IsNaN(image.Width) ? image.ActualWidth : image.Width) * (e.Delta>0?1.15:1/1.15),100,12000);
-                    e.Handled = true;
+                    Zoom(e.Delta>0?1.15:1/1.15); e.Handled = true;
                 };
-                ActionButton("原始大小", () => { if (image.Source is BitmapSource bitmap) image.Width = bitmap.PixelWidth; return Task.CompletedTask; });
-                ActionButton("适合窗口", () => { image.Width = Math.Max(100, scroll.ViewportWidth - 16); return Task.CompletedTask; });
+                ActionButton("原始大小", () => { Show(layout); if (image.Source is BitmapSource bitmap) image.Width = bitmap.PixelWidth; return Task.CompletedTask; });
+                ActionButton("适合窗口", () => { Show(layout); image.Width = Math.Max(100, scroll.ViewportWidth - 16); return Task.CompletedTask; });
                 dialog.Loaded += (_,_) => image.Width = Math.Max(100, scroll.ViewportWidth - 16);
                 if (pages > 1)
                 {
-                    var pageSelect = new ComboBox { Width = 72, ItemsSource = Enumerable.Range(1,pages), SelectedIndex = 0,
+                    pageSelect = new ComboBox { Width = 72, ItemsSource = Enumerable.Range(1,pages), SelectedIndex = 0,
                         ToolTip = "跳转页面" };
                     tools.Children.Add(pageSelect);
                     pageSelect.SelectionChanged += async (_,_) =>
                     {
-                        if (busy || pageSelect.SelectedItem is not int number || number == page) return;
+                        if (busy || updatingPage || pageSelect.SelectedItem is not int number || number == page) return;
                         busy = true;
                         try { await LoadPage(number); } catch(Exception error) { footer.Text = error.Message; }
                         finally { busy = false; }
                     };
-                    var thumbnails = new ListBox { Width = 125, Background = Brushes.WhiteSmoke };
-                    var layout = new DockPanel();
-                    content.Children.Remove(scroll);
-                    DockPanel.SetDock(thumbnails,Dock.Left);
-                    layout.Children.Add(thumbnails); layout.Children.Add(scroll);
-                    content.Children.Add(layout);
-                    layout.Visibility = Visibility.Collapsed;
-                    // Load thumbnails only when requested; reuse the actual page images.
                     ActionButton("页面缩略图", async () =>
                     {
-                        thumbnails.Visibility = thumbnails.Visibility == Visibility.Visible && thumbnails.Items.Count>0
+                        Show(layout);
+                        thumbnails.Visibility = thumbnails.Visibility == Visibility.Visible
                             ? Visibility.Collapsed : Visibility.Visible;
-                        if (thumbnails.Visibility != Visibility.Visible || thumbnails.Items.Count>0) return;
-                        for(int i=1;i<=pages;i++)
+                        if (thumbnails.Visibility != Visibility.Visible) return;
+                        for(int i=thumbnails.Items.Count+1;i<=pages;i++)
                         {
-                            var bytes=await api.GetImageAsync(route+"/"+i+query);
-                            using var buffer=new MemoryStream(bytes,false);
-                            var bmp=new BitmapImage();
-                            bmp.BeginInit(); bmp.CacheOption=BitmapCacheOption.OnLoad; bmp.DecodePixelWidth=95; bmp.StreamSource=buffer; bmp.EndInit(); bmp.Freeze();
+                            var bmp=await ReadPage(i,95);
                             var stack=new StackPanel(); stack.Children.Add(new Image {Source=bmp,Width=95,Stretch=Stretch.Uniform});
                             stack.Children.Add(new TextBlock{Text=$"第 {i} 页",HorizontalAlignment=HorizontalAlignment.Center});
                             thumbnails.Items.Add(new ListBoxItem {Content=stack,Tag=i});
                         }
                     });
-                    thumbnails.Visibility=Visibility.Collapsed;
                     thumbnails.SelectionChanged += async (_,_) =>
                     {
                         if (busy || thumbnails.SelectedItem is not ListBoxItem { Tag: int number }) return;
                         busy=true;try{await LoadPage(number);}catch(Exception error){footer.Text=error.Message;}finally{busy=false;}
                     };
-                    // The container follows page/text mode.
-                    scroll.IsVisibleChanged += (_,_) => { if (scroll.Visibility == Visibility.Visible) layout.Visibility=Visibility.Visible; };
-                    text.IsVisibleChanged += (_,_) => { if (text.IsVisible) layout.Visibility=Visibility.Collapsed; };
-                    layout.Visibility=Visibility.Visible;
+                    // Virtualized continuous view loads only realized pages.
+                    var continuous=new ListBox { ItemsSource=Enumerable.Range(1,pages), Background=Brushes.Gainsboro,
+                        HorizontalContentAlignment=HorizontalAlignment.Center, SelectionMode=SelectionMode.Single };
+                    ScrollViewer.SetCanContentScroll(continuous,true);
+                    VirtualizingPanel.SetIsVirtualizing(continuous,true);
+                    VirtualizingPanel.SetVirtualizationMode(continuous,VirtualizationMode.Standard);
+                    VirtualizingPanel.SetScrollUnit(continuous,ScrollUnit.Pixel);
+                    var imageFactory=new FrameworkElementFactory(typeof(Image));
+                    imageFactory.SetValue(Image.StretchProperty,Stretch.Uniform);
+                    imageFactory.SetValue(FrameworkElement.WidthProperty,Math.Max(300,dialog.Width-100));
+                    imageFactory.SetValue(FrameworkElement.MinHeightProperty,100d);
+                    imageFactory.SetValue(FrameworkElement.MarginProperty,new Thickness(0,5,0,5));
+                    imageFactory.AddHandler(FrameworkElement.LoadedEvent,new RoutedEventHandler(async (sender,_) =>
+                    {
+                        if (sender is not Image pageImage || pageImage.Source is not null || pageImage.DataContext is not int n) return;
+                        try { var bitmap=await ReadPage(n,Math.Max(400,(int)(dialog.Width*1.5)));
+                            if (pageImage.DataContext is int loaded && loaded==n && pageImage.IsLoaded) pageImage.Source=bitmap; }
+                        catch(Exception error){footer.Text=error.Message;}
+                    }));
+                    continuous.ItemTemplate=new DataTemplate {VisualTree=imageFactory};
+                    content.Children.Add(continuous);
+                    ActionButton("连续滚动", () => { Show(continuous);continuous.ScrollIntoView(page);return Task.CompletedTask; });
                 }
                 await LoadPage(1);
             }
+
         }
         dialog.ShowDialog();
         return true;

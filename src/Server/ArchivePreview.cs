@@ -50,7 +50,7 @@ internal static class ArchivePreview
                 long remaining = budget.MaxExpanded - budget.Expanded;
                 await using (var output = File.Create(unwrapped))
                 using (Stream decoded = gzip ? new GZipStream(original, CompressionMode.Decompress, leaveOpen: true) :
-                    bzip ? SharpCompress.Compressors.BZip2.BZip2Stream.Create(original, SharpCompress.Compressors.CompressionMode.Decompress, leaveOpen: true) :
+                    bzip ? SharpCompress.Compressors.BZip2.BZip2Stream.Create(original, SharpCompress.Compressors.CompressionMode.Decompress, decompressConcatenated: true, leaveOpen: true) :
                     new SharpCompress.Compressors.Xz.XZStream(original))
                 {
                     var buffer = new byte[64 * 1024];
