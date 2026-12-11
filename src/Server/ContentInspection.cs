@@ -28,6 +28,7 @@ internal static class ContentInspection
     internal static async Task<Inspection> ScanAsync(string source, string name, string previewDirectory,
         DocumentTools tools, CancellationToken ct, ArchiveBudget? budget = null, int depth = 0)
     {
+        ct.ThrowIfCancellationRequested();
         var evidence = new FindingCollector(tools.Options.Keywords);
         var preview = new StringBuilder();
         try
@@ -87,6 +88,7 @@ internal static class ContentInspection
                         InspectPdfForm(document, (text, location) => Append(text, location, preview, evidence));
                         foreach (var page in document.GetPages().Take(tools.Options.MaxPages))
                         {
+                            ct.ThrowIfCancellationRequested();
                             if (page.Width is <= 0 or > 1500 || page.Height is <= 0 or > 1500 ||
                                 page.Dictionary.Data.ContainsKey("AF") || page.Dictionary.Data.ContainsKey("AA"))
                                 throw new InvalidDataException("PDF 含未覆盖的页面内容或尺寸超限。");

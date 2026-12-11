@@ -4,13 +4,35 @@ using Npgsql;
 
 namespace FileExport.Server;
 
-internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, DocumentTools tools) : BackgroundService
+internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, DocumentTools tools, ILogger<ScanWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            if (!await ProcessAsync(ct)) await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            try
+            {
+                if (!await ProcessAsync(ct)) await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
+            {
+                logger.LogError("文件检测事务已回滚，稍后重试。异常类型：{ErrorType}", error.GetType().Name);
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+        }
+    }
+
+    private void RemoveUncommittedPreview(Guid file, Guid key, string directory)
+    {
+        try
+        {
+            File.Delete(files.Preview(file, key));
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning("未能清理未提交的预览。文件 {FileId}，异常类型：{ErrorType}", file, error.GetType().Name);
         }
     }
 
@@ -43,19 +65,38 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             var key = Guid.NewGuid();
             var directory = files.PreviewPages(file, key);
             Inspection scan;
-            if (!File.Exists(original))
-                scan = new("", [], "原件不存在，请联系管理员核对文件库。");
-            else
+            int fileTimeout = Math.Clamp(options.TimeoutSeconds * 20, 300, 3600);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(fileTimeout));
+            try
             {
-                await using var payload = File.OpenRead(original);
-                var actual = Convert.ToHexString(await SHA256.HashDataAsync(payload, ct));
-                scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, activeTools, ct)
-                    : new("", [], "原件完整性核验失败。");
+                if (!File.Exists(original))
+                    scan = new("", [], "原件不存在，请联系管理员核对文件库。");
+                else
+                {
+                    await using var payload = File.OpenRead(original);
+                    var actual = Convert.ToHexString(await SHA256.HashDataAsync(payload, deadline.Token));
+                    scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, activeTools, deadline.Token)
+                        : new("", [], "原件完整性核验失败。");
+                }
+                deadline.Token.ThrowIfCancellationRequested();
+                if (scan.IncompleteReason is null || scan.Pages > 0 || scan.HasArchive || scan.Preview.Length > 0)
+                    await File.WriteAllTextAsync(files.Preview(file, key), scan.Preview, deadline.Token);
+                else
+                    RemoveUncommittedPreview(file, key, directory);
             }
-            if (scan.IncompleteReason is null || scan.Pages > 0 || scan.HasArchive || scan.Preview.Length > 0)
-                await File.WriteAllTextAsync(files.Preview(file, key), scan.Preview, ct);
-            else if (Directory.Exists(directory))
-                Directory.Delete(directory, recursive: true);
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+            {
+                logger.LogWarning("文件检测超过整体时限。申请 {RequestId}，文件 {FileId}", request, file);
+                scan = new("", [], $"文件检测超过整体时限（{fileTimeout} 秒），请联系管理员检查检测组件或调整检测设置后重试。");
+                RemoveUncommittedPreview(file, key, directory);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
+            {
+                logger.LogError("文件检测失败。申请 {RequestId}，文件 {FileId}，异常类型：{ErrorType}", request, file, error.GetType().Name);
+                scan = new("", [], "文件检测或预览保存失败，请联系管理员查看检测服务日志后重试。");
+                RemoveUncommittedPreview(file, key, directory);
+            }
             await using var update = connection.Command(transaction, """
                 UPDATE request_file SET scan_status=$2, findings=$3::jsonb,
                 scan_message=NULLIF($4,''),preview_key=CASE WHEN $2='Complete' OR $6>0 OR $8 THEN $5 ELSE NULL END,

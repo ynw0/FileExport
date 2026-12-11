@@ -57,8 +57,9 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
             (bulkIn, bulkOut) = (endpoints.In, endpoints.Out);
             using var cancellation=RegisterCancellation(ct);
             ct.ThrowIfCancellationRequested();
-            // Do not cancel a bulk transfer because of a software-imposed time limit.
-            uint timeout = 0;
+            // Bound each USB transfer, not the total file duration. A stalled device
+            // must release the station gate so recovery and other operations can resume.
+            uint timeout = 60000;
             Require(WinUsb_SetPipePolicy(usb, bulkIn, 3, 4, ref timeout));
             Require(WinUsb_SetPipePolicy(usb, bulkOut, 3, 4, ref timeout));
             var lun = new byte[1];

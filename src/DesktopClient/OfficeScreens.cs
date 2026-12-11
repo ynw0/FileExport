@@ -48,6 +48,8 @@ internal sealed partial class MainWindow
         var count = Hint("");
         var detail = Hint("请选择申请。");
         RequestRow[] all = [];
+        bool refreshingPending = false;
+        int refreshGeneration = 0;
         Button? add = null, submit = null, cancel = null, revision = null;
         void Update()
         {
@@ -78,8 +80,11 @@ internal sealed partial class MainWindow
         }
         async Task Refresh()
         {
+            int generation = ++refreshGeneration;
+            var rows = await api.GetAsync<RequestRow[]>("requests");
+            if (generation != refreshGeneration) return;
             var id = (requests.SelectedItem as RequestRow)?.Id;
-            all = await api.GetAsync<RequestRow[]>("requests");
+            all = rows;
             Filter(id);
         }
         search.TextChanged += (_, _) => Filter((requests.SelectedItem as RequestRow)?.Id);
@@ -104,26 +109,49 @@ internal sealed partial class MainWindow
             var recipient = new TextBox { Text = original?.Recipient ?? "", MaxLength = 256 };
             var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, Height = 70, AcceptsReturn = true, VerticalContentAlignment = VerticalAlignment.Top, TextWrapping = TextWrapping.Wrap };
             var selected = new List<string>();
-            var list = new ListBox { MinHeight = 105, MaxHeight = 180 };
+            var list = new ListBox { MinHeight = 105, MaxHeight = 180, SelectionMode = SelectionMode.Extended, AllowDrop = true };
             var choose = new Button { Content = "添加文件" };
             var remove = new Button { Content = "移除所选文件" };
             var save = new Button { Content = "保存草稿" };
             var send = new Button { Content = "提交审批", Style = (Style)FindResource("PrimaryButton"), IsDefault = true };
             var close = new Button { Content = "取消", IsCancel = true };
-            var note = Hint("选择文件后可直接提交，无需先单独创建草稿。");
+            var note = Hint("可多选文件，也可将文件拖入下方列表；最多添加 20 个文件。");
             var dialog = new Window { Owner = this, Title = original is null ? "新建外发申请" : "创建新版申请", Width = 630,
                 MaxHeight = SystemParameters.WorkArea.Height - 40, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 Content = Scroll(Form(Label("审批人"), reviewer, Label("接收方"), recipient, Label("外发用途"), purpose,
                     Label("外发文件"), Row(choose, remove), list, note, Row(send, save, close))) };
+            void AddFiles(IEnumerable<string> paths)
+            {
+                var additions = paths.ToArray();
+                if (additions.Any(path => !File.Exists(path)))
+                { note.Text = "请添加普通文件，不支持直接添加文件夹。"; return; }
+                var combined = selected.Concat(additions).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (combined.Length > 20 || combined.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != combined.Length)
+                { note.Text = "最多选择 20 个文件，文件名不能重复。"; return; }
+                selected.Clear(); selected.AddRange(combined); list.ItemsSource = combined;
+                note.Text = $"已选择 {combined.Length} 个文件，可继续添加或提交。";
+            }
             choose.Click += (_, _) =>
             {
                 var picker = new OpenFileDialog { Multiselect = true, CheckFileExists = true };
-                if (picker.ShowDialog(dialog) != true) return;
-                foreach (var file in picker.FileNames)
-                    if (!selected.Contains(file, StringComparer.OrdinalIgnoreCase)) selected.Add(file);
-                list.ItemsSource = selected.ToArray();
+                if (picker.ShowDialog(dialog) == true) AddFiles(picker.FileNames);
             };
-            remove.Click += (_, _) => { if (list.SelectedItem is string item) selected.Remove(item); list.ItemsSource = selected.ToArray(); };
+            list.PreviewDragOver += (_, e) =>
+            {
+                e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+                e.Handled = true;
+            };
+            list.Drop += (_, e) =>
+            {
+                e.Handled = true;
+                if (e.Data.GetData(DataFormats.FileDrop) is string[] paths) AddFiles(paths);
+            };
+            remove.Click += (_, _) =>
+            {
+                foreach (var item in list.SelectedItems.Cast<string>().ToArray()) selected.Remove(item);
+                list.ItemsSource = selected.ToArray();
+                note.Text = $"已选择 {selected.Count} 个文件。";
+            };
             bool submitNow = false;
             void Accept(bool submit)
             {
@@ -153,13 +181,35 @@ internal sealed partial class MainWindow
             }
         }
 
+        async Task AddToDraft(RequestRow row, string[] paths)
+        {
+            if (paths.Any(path => !File.Exists(path)))
+                throw new InvalidOperationException("请添加普通文件，不支持直接添加文件夹。");
+            var names = row.Files.Select(file => file.Name).Concat(paths.Select(path => Path.GetFileName(path))).ToArray();
+            if (names.Length > 20 || names.Distinct(StringComparer.OrdinalIgnoreCase).Count() != names.Length)
+                throw new InvalidOperationException("最多添加 20 个文件，文件名不能重复。");
+            try { await Upload(row.Id, paths); } finally { await Refresh(); }
+        }
         add = Button("添加文件", async () =>
         {
             if (requests.SelectedItem is not RequestRow { Status: "Draft" } row) return;
             var picker = new OpenFileDialog { Multiselect = true, CheckFileExists = true };
-            if (picker.ShowDialog(this) != true) return;
-            try { await Upload(row.Id, picker.FileNames); } finally { await Refresh(); }
+            if (picker.ShowDialog(this) == true) await AddToDraft(row, picker.FileNames);
         });
+        files.AllowDrop = true;
+        files.PreviewDragOver += (_, e) =>
+        {
+            e.Effects = !busy && requests.SelectedItem is RequestRow { Status: "Draft" } &&
+                e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        };
+        files.Drop += async (_, e) =>
+        {
+            e.Handled = true;
+            if (!busy && requests.SelectedItem is RequestRow { Status: "Draft" } row &&
+                e.Data.GetData(DataFormats.FileDrop) is string[] paths)
+                await RunAsync(() => AddToDraft(row, paths));
+        };
         submit = Button("提交审批", async () =>
         {
             if (requests.SelectedItem is not RequestRow row || row.Status is not ("Draft" or "ScanBlocked")) return;
@@ -179,7 +229,30 @@ internal sealed partial class MainWindow
         var bottom = TableArea("申请文件", files, add, submit, cancel);
         var foot = new Border { BorderBrush = Brush("Line"), BorderThickness = new Thickness(0,1,0,0), Child = detail };
         Update();
-        return (WorkArea(toolbar, top, bottom, foot), Refresh);
+        var view = WorkArea(toolbar, top, bottom, foot);
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        timer.Tick += async (_, _) =>
+        {
+            if (busy || refreshingPending || !view.IsVisible || !all.Any(row => row.Status == "Scanning")) return;
+            refreshingPending = true;
+            int generation = ++refreshGeneration;
+            try
+            {
+                var rows = await api.GetAsync<RequestRow[]>("requests");
+                if (generation != refreshGeneration || busy || !view.IsVisible) return;
+                all = rows;
+                Filter((requests.SelectedItem as RequestRow)?.Id);
+            }
+            catch (Exception error)
+            {
+                ClientDiagnostics.Write("自动刷新检测状态失败", error.GetType().Name);
+                if (!busy && view.IsVisible) detail.Text = "暂时无法刷新检测状态，请检查服务器连接。";
+            }
+            finally { refreshingPending = false; }
+        };
+        view.Loaded += (_, _) => timer.Start();
+        view.Unloaded += (_, _) => timer.Stop();
+        return (view, Refresh);
     }
 
     private (FrameworkElement, Func<Task>) ReviewScreen()
