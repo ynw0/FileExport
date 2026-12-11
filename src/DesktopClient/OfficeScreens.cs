@@ -102,7 +102,7 @@ internal sealed partial class MainWindow
             var reviewer = new ComboBox { ItemsSource = reviewers, DisplayMemberPath = "Login", MinWidth = 240,
                 SelectedItem = reviewers.FirstOrDefault(r => r.Login == original?.Reviewer) ?? (reviewers.Length == 1 ? reviewers[0] : null) };
             var recipient = new TextBox { Text = original?.Recipient ?? "", MaxLength = 256 };
-            var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, Height = 70, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
+            var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, Height = 70, AcceptsReturn = true, VerticalContentAlignment = VerticalAlignment.Top, TextWrapping = TextWrapping.Wrap };
             var selected = new List<string>();
             var list = new ListBox { MinHeight = 105, MaxHeight = 180 };
             var choose = new Button { Content = "添加文件" };
@@ -189,6 +189,7 @@ internal sealed partial class MainWindow
         files.Columns[1].Width = new DataGridLength(90);
         files.Columns[2].Width = new DataGridLength(2, DataGridLengthUnitType.Star);
         var evidence = Hint("请选择文件查看检测结果。");
+        var evidenceScroll = new ScrollViewer { Content = evidence, MaxHeight = 82, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var preview = new TextBox { IsReadOnly = true, AcceptsReturn = true, VerticalContentAlignment = VerticalAlignment.Top,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.Normal };
         var image = new Image { Visibility = Visibility.Collapsed, Stretch = System.Windows.Media.Stretch.Uniform };
@@ -280,7 +281,7 @@ internal sealed partial class MainWindow
         var split = new GridSplitter { Width = 5, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch, Background = Brush("Line"), ResizeBehavior = GridResizeBehavior.PreviousAndNext };
         Grid.SetColumn(split,1); lower.Children.Add(split);
         var previewArea = new DockPanel { Margin = new Thickness(8,0,0,0) };
-        var tools = Form(Label("文件预览与检测结果"), evidence, Row(previousButton, pageIndicator, nextButton));
+        var tools = Form(Label("文件预览与检测结果"), evidenceScroll, Row(previousButton, pageIndicator, nextButton));
         tools.Margin = new Thickness(0); DockPanel.SetDock(tools,Dock.Top); previewArea.Children.Add(tools);
         var content = new Grid(); content.Children.Add(preview); content.Children.Add(Scroll(image));
         // The image viewport must not cover the text preview when no image is loaded.

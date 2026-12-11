@@ -62,11 +62,18 @@ internal sealed class StationCoordinator
                 if (result is not null) return result;
                 var current = await CurrentAsync(ct);
                 if (current is null) return "输出机未绑定专用 U 盘。";
-                var detected = await bridge.ExecuteAsync(new("Observe", current.Binding.CheckoutId,
-                    current.Binding.DeviceInstanceId), ct);
-                var decision = MediaInsertionPolicy.Evaluate(station, current.Binding, detected.Observation);
-                return decision == InsertionDecision.AwaitApprovedClaim && detected.InitializedEmpty && detected.FileSystem == current.FileSystem
-                    ? "绑定盘已就绪。" : "请插入本机绑定的可用 U 盘。";
+                try
+                {
+                    var detected = await bridge.ExecuteAsync(new("Observe", current.Binding.CheckoutId,
+                        current.Binding.DeviceInstanceId), ct);
+                    var decision = MediaInsertionPolicy.Evaluate(station, current.Binding, detected.Observation);
+                    return decision == InsertionDecision.AwaitApprovedClaim && detected.InitializedEmpty && detected.FileSystem == current.FileSystem
+                        ? "绑定盘已就绪。" : "请插入本机绑定的可用 U 盘。";
+                }
+                finally
+                {
+                    if (current.Binding.State == MediaState.Available) bridge.ReleaseIdleHandle();
+                }
             }
 
             if (input.Action == "BindingCandidates")

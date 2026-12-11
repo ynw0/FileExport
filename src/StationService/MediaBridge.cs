@@ -39,6 +39,7 @@ internal sealed class MediaBridge(string stationData) : IDisposable
         media.InitializeSelectedMedia(instance, serial, capacityBytes, format, ct, progress);
 
     internal void EjectIdle(string instance, string serial) => media.EjectIdle(instance, serial);
+    internal void ReleaseIdleHandle() => media.ReleaseIdleHandle();
 
     internal Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct)
     {

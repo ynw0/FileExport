@@ -106,6 +106,7 @@ internal sealed partial class MainWindow : Window
         var loads = new List<Func<Task>>();
         void Add(string label, (FrameworkElement View, Func<Task> Load) screen)
         {
+            screen.View.SetValue(System.Windows.Documents.TextElement.FontWeightProperty, FontWeights.Normal);
             tabs.Items.Add(new TabItem { Header = label, Content = screen.View });
             loads.Add(screen.Load);
         }
@@ -126,6 +127,7 @@ internal sealed partial class MainWindow : Window
         {
             var tab = new TabItem { Header = "通知" };
             var screen = NotificationsScreen(tab);
+            screen.Item1.SetValue(System.Windows.Documents.TextElement.FontWeightProperty, FontWeights.Normal);
             tab.Content = screen.Item1;
             tabs.Items.Add(tab);
             loads.Add(screen.Item2);
@@ -175,7 +177,7 @@ internal sealed partial class MainWindow : Window
     {
         var button = new Button { Content = caption, Margin = new Thickness(0, 5, 8, 5),
             HorizontalAlignment = HorizontalAlignment.Left };
-        if (caption is "登录" or "新建草稿" or "提交检测和审批" or "批准" or "导出所选申请" or "绑定介质" or "保存账号设置")
+        if (caption is "登录" or "新建申请" or "提交审批" or "批准" or "导出所选申请" or "绑定介质" or "保存账号设置")
             button.Style = (Style)FindResource("PrimaryButton");
         else if (caption is "撤销申请" or "驳回" or "解除绑定" or "挂失并解除绑定" or "隔离退役并解除绑定")
             button.Style = (Style)FindResource("DangerButton");

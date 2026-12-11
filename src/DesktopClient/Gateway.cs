@@ -149,7 +149,8 @@ internal sealed record FileRow(Guid Id, string Name, long Length, string ScanSta
     public string Result => ScanStatus switch
     {
         "Incomplete" => "检测未完成：" + (ScanMessage ?? "无法检测"),
-        "Complete" when Path.GetExtension(Name).ToLowerInvariant() is ".html" or ".htm" => "HTML 文本已检测",
+        "Complete" when Path.GetExtension(Name).ToLowerInvariant() is ".html" or ".htm" =>
+            string.IsNullOrEmpty(Findings) || Findings.Trim() == "[]" ? "HTML 文本未发现关键词" : "HTML 文本发现敏感关键词",
         "Complete" => string.IsNullOrEmpty(Findings) || Findings.Trim() == "[]" ? "未发现关键词" : "发现敏感关键词",
         _ => "待检测"
     };

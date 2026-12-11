@@ -232,7 +232,9 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var command = connection.Command(null, $"""
             WITH selected AS (
-                SELECT r.* FROM export_request r WHERE {predicate} ORDER BY r.created_at DESC, r.id LIMIT 100
+                SELECT r.* FROM export_request r WHERE {predicate}
+                ORDER BY CASE WHEN r.status IN ('Review','ScanBlocked') AND {review.ToString().ToLowerInvariant()} THEN 0 ELSE 1 END,
+                         r.created_at DESC, r.id LIMIT 100
             )
             SELECT r.id,owner.login,reviewer.login,r.recipient,r.purpose,r.status,r.decision_message,r.created_at,
                    f.id,f.file_name,f.length,f.scan_status,f.scan_message,f.findings::text,f.preview_pages,

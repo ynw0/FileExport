@@ -178,6 +178,9 @@ public sealed class PrivateUsbMedia : IDisposable
         return new ExportVolume(current.Disk).Write(files, ct);
     }
 
+    // Status probes do not need to retain an exclusive handle on an available disk.
+    public void ReleaseIdleHandle() => CloseAttachment();
+
     public void EjectIdle(string instance, string serial)
     {
         var device = DeviceDiscovery.FindPrivate(instance, serviceSid)
