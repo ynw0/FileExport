@@ -114,7 +114,7 @@ internal sealed partial class MainWindow
             tools.Children.Add(location);
             table.SelectionChanged += (_,_) => { open.IsEnabled = table.SelectedItem is PreviewMember r && (r.IsDirectory || r.HasPreview);
                 footer.Text = (table.SelectedItem as PreviewMember)?.IncompleteReason ?? warning ?? ""; };
-            table.MouseDoubleClick += (_,_) => { if (open.IsEnabled) open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); };
+            table.MouseDoubleClick += (_,_) => { if (open.IsEnabled) open.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); };
             panel.Children.Add(table); Refresh();
         }
         else
