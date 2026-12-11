@@ -1,5 +1,8 @@
 using System.Text.Json;
+using System.IO.Compression;
+using System.Text;
 using SharpCompress.Archives;
+using SharpCompress.Archives.Tar;
 
 namespace FileExport.Server;
 
@@ -27,9 +30,62 @@ internal static class ArchivePreview
         var members = new List<ArchiveMember>();
         string? incomplete = null;
         var raw = Path.Combine(directory, "archive-input");
+        var unwrapped = Path.Combine(directory, "gzip-input");
         try
         {
-            using var stream = File.OpenRead(source);
+            using var original = File.OpenRead(source);
+            bool gzip = original.ReadByte() == 0x1f && original.ReadByte() == 0x8b;
+            original.Position = 0;
+            string archiveSource = source;
+            if (gzip)
+            {
+                string? storedName = ReadGzipName(original);
+                original.Position = 0;
+                // A gzip stream may wrap a TAR archive or one ordinary file.
+                // Unwrap it once, then use the same member preview pipeline.
+                long remaining = ArchiveBudget.MaxExpanded - budget.Expanded;
+                await using (var output = File.Create(unwrapped))
+                using (var decoded = new GZipStream(original, CompressionMode.Decompress, leaveOpen: true))
+                {
+                    var buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = await decoded.ReadAsync(buffer, ct)) != 0)
+                    {
+                        if (output.Length + read > remaining)
+                            throw new InvalidDataException("压缩包累计解压量超过检测上限。");
+                        await output.WriteAsync(buffer.AsMemory(0, read), ct);
+                    }
+                }
+                using var probe = File.OpenRead(unwrapped);
+                if (TarArchive.IsTarFile(probe))
+                {
+                    archiveSource = unwrapped;
+                }
+                else
+                {
+                    if (++budget.Entries > ArchiveBudget.MaxEntries)
+                        throw new InvalidDataException("压缩包累计成员数量超过检测上限。");
+                    long length = probe.Length;
+                    budget.Expanded += length;
+                    var entryName = string.IsNullOrWhiteSpace(storedName) ? Path.GetFileNameWithoutExtension(name) : storedName;
+                    ContentInspection.AddMatches(entryName, "压缩包成员名", evidence);
+                    string child = MemberPath(directory, 0);
+                    Directory.CreateDirectory(child);
+                    var result = await ContentInspection.ScanAsync(unwrapped, entryName, child, tools, ct, budget, depth + 1);
+                    bool hasPreview = result.IncompleteReason is null || result.Pages > 0 || result.HasArchive;
+                    if (hasPreview) await File.WriteAllTextAsync(Path.Combine(child, "text.txt"), result.Preview, ct);
+                    foreach (var finding in result.Findings)
+                    {
+                        if (evidence.Count >= 20_000) throw new InvalidDataException("命中数量超过检测预算。");
+                        evidence.Add(finding with { Location = entryName + " / " + finding.Location });
+                    }
+                    members.Add(new(0, entryName, length, false, hasPreview, result.HasArchive, result.Pages, result.IncompleteReason));
+                    if (result.IncompleteReason is not null) incomplete = $"{entryName}：{result.IncompleteReason}";
+                    await File.WriteAllTextAsync(CatalogPath(directory), JsonSerializer.Serialize(members), ct);
+                    return new(entryName, evidence, incomplete, 0, true);
+                }
+            }
+            using var stream = File.OpenRead(archiveSource);
             using var archive = ArchiveFactory.OpenArchive(stream);
             foreach (var entry in archive.Entries)
             {
@@ -93,11 +149,38 @@ internal static class ArchivePreview
         {
             incomplete ??= error is InvalidDataException ? error.Message : "压缩包目录无法完整读取。";
         }
+        finally { if (File.Exists(unwrapped)) File.Delete(unwrapped); }
         if (members.Count == 0 && incomplete is not null) return new("", evidence, incomplete);
         await File.WriteAllTextAsync(CatalogPath(directory), JsonSerializer.Serialize(members), ct);
         string summary = string.Join("\n", members.Select(m => m.Name + (m.IsDirectory ? "（目录）" : $"（{m.Length:N0} 字节）") +
             (m.IncompleteReason is null ? "" : "：" + m.IncompleteReason)));
         return new(summary, evidence, incomplete, 0, true);
+    }
+
+    // Read the optional RFC 1952 original filename, not a filesystem path.
+    private static string? ReadGzipName(Stream source)
+    {
+        Span<byte> header = stackalloc byte[10];
+        source.ReadExactly(header);
+        int flags = header[3];
+        if ((flags & 4) != 0)
+        {
+            int lo = source.ReadByte(), hi = source.ReadByte();
+            if (lo < 0 || hi < 0) throw new InvalidDataException("GZIP 文件头不完整。");
+            source.Seek(lo | hi << 8, SeekOrigin.Current);
+        }
+        if ((flags & 8) == 0) return null;
+        using var bytes = new MemoryStream();
+        int value;
+        while ((value = source.ReadByte()) > 0)
+        {
+            if (bytes.Length >= 4096) throw new InvalidDataException("GZIP 成员名称过长。");
+            bytes.WriteByte((byte)value);
+        }
+        if (value < 0) throw new InvalidDataException("GZIP 文件头不完整。");
+        var data = bytes.ToArray();
+        try { return new UTF8Encoding(false, true).GetString(data); }
+        catch (DecoderFallbackException) { return Encoding.Latin1.GetString(data); }
     }
 
     // Resolve only generated numeric member IDs against the stored catalog.

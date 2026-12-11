@@ -71,6 +71,8 @@ jobs:
             document-fixtures/*.7z
             document-fixtures/*.tar
             document-fixtures/*.gz
+            document-fixtures/*.tgz
+            !document-fixtures/rendered-*/**
           if-no-files-found: warn
       - name: Obtain signed PostgreSQL installer
         shell: pwsh

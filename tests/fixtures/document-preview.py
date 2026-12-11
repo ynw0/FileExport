@@ -99,3 +99,13 @@ with zipfile.ZipFile(out / "mixed.zip", "w", compression=zipfile.ZIP_DEFLATED) a
     archive.write(out / "annotated.pdf", "pdf/annotated.pdf")
     archive.write(out / "preview.png", "images/preview.png")
     archive.write(out / "nested.zip", "nested.zip")
+
+import gzip
+import shutil
+shutil.copyfile(out / "documents.tar.gz", out / "documents.tgz")
+with (out / "readme.txt.gz").open("wb") as file:
+    with gzip.GzipFile(filename="", mode="wb", fileobj=file) as packed:
+        packed.write((out / "readme.txt").read_bytes())
+with (out / "header-name.gz").open("wb") as file:
+    with gzip.GzipFile(filename="original.txt", mode="wb", fileobj=file) as packed:
+        packed.write((out / "readme.txt").read_bytes())
