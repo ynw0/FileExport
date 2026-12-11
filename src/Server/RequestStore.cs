@@ -295,7 +295,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         if (page.Value < 1 || page.Value > pages) return Results.NotFound();
         var extension = Path.GetExtension(name).ToLowerInvariant();
         return OpenPreview(Path.Combine(directory, $"{page.Value}.image"),
-            extension is ".jpg" or ".jpeg" ? "image/jpeg" : "image/png");
+            extension switch { ".jpg" or ".jpeg" => "image/jpeg", ".bmp" => "image/bmp", _ => "image/png" });
     }
 
     private static IResult OpenPreview(string path, string contentType)

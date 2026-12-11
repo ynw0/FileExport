@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
+using System.Xml;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 using UglyToad.PdfPig.Tokens;
@@ -13,6 +15,10 @@ internal static class ContentInspection
 {
     internal const int RuleVersion = 1;
     private static readonly string[] Markers = ["绝密★", "机密★", "秘密★", "工作秘密", "绝密", "机密", "秘密", "内部"];
+    private static readonly HashSet<string> TextFormats = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".txt", ".csv", ".tsv", ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".json", ".xml"
+    };
     private const int MaxText = 2_000_000;
     private const int MaxFindings = 20_000;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
@@ -35,9 +41,8 @@ internal static class ContentInspection
                 case ".htm":
                     InspectHtml(source, preview, evidence);
                     break;
-                case ".txt":
-                case ".csv":
-                    using (var input = File.OpenRead(source)) AppendText(input, "正文", preview, evidence);
+                case var textFormat when TextFormats.Contains(textFormat):
+                    using (var input = File.OpenRead(source)) InspectText(input, extension, "正文", preview, evidence);
                     break;
                 case ".zip":
                 case ".rar":
@@ -90,7 +95,7 @@ internal static class ContentInspection
                     goto default;
                 default:
                     if (!tools.CanRender(extension))
-                        return new("", evidence, "当前部署缺少该格式的完整扫描和预览能力。");
+                        return new(preview.ToString(), evidence, "当前部署缺少该格式的完整扫描和预览能力。");
                     pages = await tools.RenderAsync(source, extension, previewDirectory,
                         (content, location) => Append(content, location, preview, evidence), MarkIncomplete, ct);
                     break;
@@ -98,10 +103,10 @@ internal static class ContentInspection
 
             return new(preview.ToString(), evidence, incomplete, pages);
         }
-        catch (InvalidDataException error) { return new("", evidence, error.Message); }
+        catch (InvalidDataException error) { return new(preview.ToString(), evidence, error.Message); }
         catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
         {
-            return new("", evidence, "文件无法完整读取，可能已加密、损坏或编码不受支持。");
+            return new(preview.ToString(), evidence, "文件无法完整读取，可能已加密、损坏或编码不受支持。");
         }
     }
 
@@ -209,7 +214,7 @@ internal static class ContentInspection
         if (visible.Length > previewLimit) preview.AppendLine("预览已截取；关键词检测覆盖全部正文。");
     }
 
-    private static void AppendText(Stream input, string location, StringBuilder preview, List<Finding> evidence)
+    private static void InspectText(Stream input, string extension, string location, StringBuilder preview, List<Finding> evidence)
     {
         using var reader = new StreamReader(input, StrictUtf8, detectEncodingFromByteOrderMarks: false);
         var buffer = new char[MaxText + 1 - preview.Length];
@@ -219,6 +224,50 @@ internal static class ContentInspection
         if (text.Any(c => char.IsControl(c) && c is not ('\t' or '\r' or '\n')))
             throw new InvalidDataException("文本包含无法预览的控制字符。");
         Append(text, location, preview, evidence);
+        if (extension == ".json")
+        {
+            using var json = JsonDocument.Parse(text);
+            InspectJson(json.RootElement, location, evidence);
+        }
+        if (extension == ".xml")
+        {
+            var decodedLocation = location + "（XML 解码）";
+            using var xml = XmlReader.Create(new StringReader(text), new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null
+            });
+            while (xml.Read())
+            {
+                if (xml.NodeType == XmlNodeType.Element && xml.MoveToFirstAttribute())
+                {
+                    do { AddMatches(xml.Value, decodedLocation, evidence); } while (xml.MoveToNextAttribute());
+                    xml.MoveToElement();
+                }
+                if (xml.NodeType is XmlNodeType.Text or XmlNodeType.CDATA)
+                    AddMatches(xml.Value, decodedLocation, evidence);
+            }
+        }
+    }
+
+    private static void InspectJson(JsonElement element, string location, List<Finding> evidence)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    AddMatches(property.Name, location + "（JSON 字段名）", evidence);
+                    InspectJson(property.Value, location, evidence);
+                }
+                break;
+            case JsonValueKind.Array:
+                foreach (var child in element.EnumerateArray()) InspectJson(child, location, evidence);
+                break;
+            case JsonValueKind.String:
+                if (element.GetRawText().Contains('\\'))
+                    AddMatches(element.GetString()!, location + "（JSON 解码）", evidence);
+                break;
+        }
     }
 
     private static void Append(string content, string location, StringBuilder preview, List<Finding> evidence)

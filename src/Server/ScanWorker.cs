@@ -48,7 +48,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
                 scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, tools, ct)
                     : new("", [], "原件完整性核验失败。");
             }
-            if (scan.IncompleteReason is null || scan.Pages > 0 || scan.HasArchive)
+            if (scan.IncompleteReason is null || scan.Pages > 0 || scan.HasArchive || scan.Preview.Length > 0)
                 await File.WriteAllTextAsync(files.Preview(file, key), scan.Preview, ct);
             else if (Directory.Exists(directory))
                 Directory.Delete(directory, recursive: true);
@@ -58,7 +58,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
                 preview_pages=$6,rule_version=$7 WHERE id=$1
                 """, file, scan.IncompleteReason is null ? "Complete" : "Incomplete",
                 JsonSerializer.Serialize(scan.Findings), scan.IncompleteReason ?? "", key, scan.Pages,
-                ContentInspection.RuleVersion, scan.HasArchive);
+                ContentInspection.RuleVersion, scan.HasArchive || scan.Preview.Length > 0);
             await update.ExecuteNonQueryAsync(ct);
         }
 

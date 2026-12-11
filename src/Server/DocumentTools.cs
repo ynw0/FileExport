@@ -9,11 +9,22 @@ namespace FileExport.Server;
 
 internal sealed class DocumentTools(IConfiguration configuration)
 {
+    private static readonly Dictionary<string, string> OpenDocumentTypes = new(StringComparer.Ordinal)
+    {
+        [".odt"] = "application/vnd.oasis.opendocument.text",
+        [".ods"] = "application/vnd.oasis.opendocument.spreadsheet",
+        [".odp"] = "application/vnd.oasis.opendocument.presentation"
+    };
+
+    internal static bool IsOffice(string extension) =>
+        extension is ".docx" or ".xlsx" or ".pptx" || OpenDocumentTypes.ContainsKey(extension);
+    internal static bool IsImage(string extension) => extension is ".png" or ".jpeg" or ".jpg" or ".bmp";
+
     internal bool CanRender(string extension) => extension switch
     {
-        ".pdf" => HasTool("PdfRaster") && HasTool("Ocr"),
-        ".png" or ".jpeg" or ".jpg" => HasTool("Ocr"),
-        ".docx" or ".xlsx" or ".pptx" => HasTool("OfficeConvert") && HasTool("PdfRaster") && HasTool("Ocr"),
+        ".pdf" => HasTool("PdfRaster"),
+        _ when IsImage(extension) => true,
+        _ when IsOffice(extension) => HasTool("OfficeConvert") && HasTool("PdfRaster"),
         _ => false
     };
 
@@ -27,9 +38,9 @@ internal sealed class DocumentTools(IConfiguration configuration)
             string source = Path.Combine(work, "source" + extension);
             File.Copy(original, source);
             var embeddedImages = new List<(string Path, string Location)>();
-            if (extension is ".docx" or ".xlsx" or ".pptx")
+            if (IsOffice(extension))
             {
-                InspectOffice(source, work, evidence, incomplete, embeddedImages);
+                InspectOffice(source, extension, work, evidence, incomplete, embeddedImages);
                 var profile = new Uri(Path.Combine(work, "profile") + Path.DirectorySeparatorChar).AbsoluteUri;
                 await RunAsync("OfficeConvert", [
                     "-env:UserInstallation=" + profile, "--headless", "--norestore",
@@ -58,6 +69,11 @@ internal sealed class DocumentTools(IConfiguration configuration)
                 File.Move(images[page], target);
                 images[page] = target;
             }
+            if (!HasTool("Ocr"))
+            {
+                incomplete("服务器未配置图像文字识别组件。");
+                return images.Length;
+            }
             int sequence = 0;
             async Task InspectImage(string path, string location, bool requireText)
             {
@@ -77,7 +93,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
                 }
             }
             for (int page = 0; page < images.Length; page++)
-                await InspectImage(images[page], $"第 {page + 1} 页 OCR", extension is ".png" or ".jpg" or ".jpeg");
+                await InspectImage(images[page], $"第 {page + 1} 页 OCR", IsImage(extension));
             // Also inspect original images, including those cropped or hidden in the printed view.
             foreach (var item in embeddedImages)
                 await InspectImage(item.Path, $"Office 内嵌图片：{item.Location}", false);
@@ -145,10 +161,17 @@ internal sealed class DocumentTools(IConfiguration configuration)
         using var input = File.OpenRead(path);
         Span<byte> header = stackalloc byte[8];
         if (input.ReadAtLeast(header, 8, throwOnEndOfStream: false) != 8 ||
-            (extension == ".png" ? !header.SequenceEqual(new byte[] { 137,80,78,71,13,10,26,10 }) :
-                header[0] != 0xff || header[1] != 0xd8 || header[2] != 0xff))
+            !MatchesImageHeader(extension, header))
             throw new InvalidDataException("图像内容与支持的文件类型不符。");
     }
+
+    private static bool MatchesImageHeader(string extension, ReadOnlySpan<byte> header) => extension switch
+    {
+        ".png" => header.SequenceEqual(new byte[] { 137,80,78,71,13,10,26,10 }),
+        ".bmp" => header[..2].SequenceEqual("BM"u8),
+        ".jpg" or ".jpeg" => header[0] == 0xff && header[1] == 0xd8 && header[2] == 0xff,
+        _ => false
+    };
 
     private static string ReadOcr(string path, out bool uncertain)
     {
@@ -168,23 +191,37 @@ internal sealed class DocumentTools(IConfiguration configuration)
         return text.ToString();
     }
 
-    private static void InspectOffice(string source, string work, Action<string,string> evidence,
+    private static void InspectOffice(string source, string extension, string work, Action<string,string> evidence,
         Action<string> incomplete, List<(string Path, string Location)> images)
     {
         using var zip = ZipFile.OpenRead(source);
         if (zip.Entries.Count is 0 or > 1500 || zip.Entries.Sum(entry => entry.Length) > 80 * 1024 * 1024)
             throw new InvalidDataException("Office 文档包展开量超限。");
-        var typesEntry = zip.GetEntry("[Content_Types].xml") ?? throw new InvalidDataException("缺少 Office 文档包类型信息。");
-        using var typesInput = typesEntry.Open();
-        using var typesReader = XmlReader.Create(typesInput, new XmlReaderSettings
+        bool openDocument = OpenDocumentTypes.TryGetValue(extension, out var mimeType);
+        XDocument? types = null;
+        if (openDocument)
         {
-            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 4_000_000
-        });
-        var types = XDocument.Load(typesReader);
+            var mime = zip.GetEntry("mimetype");
+            if (mime is null || mime.Length != mimeType!.Length || zip.GetEntry("content.xml") is null)
+                throw new InvalidDataException("OpenDocument 文档包结构不符。");
+            using var mimeReader = new StreamReader(mime.Open(), Encoding.ASCII);
+            if (mimeReader.ReadToEnd() != mimeType)
+                throw new InvalidDataException("OpenDocument 文件类型与扩展名不符。");
+        }
+        else
+        {
+            var typesEntry = zip.GetEntry("[Content_Types].xml") ?? throw new InvalidDataException("缺少 Office 文档包类型信息。");
+            using var typesInput = typesEntry.Open();
+            using var typesReader = XmlReader.Create(typesInput, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 4_000_000
+            });
+            types = XDocument.Load(typesReader);
+        }
         string? ContentType(string name) =>
-            (string?)types.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "Override" &&
+            (string?)types?.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "Override" &&
                 (string?)e.Attribute("PartName") == "/" + name)?.Attribute("ContentType") ??
-            (string?)types.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "Default" &&
+            (string?)types?.Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "Default" &&
                 string.Equals((string?)e.Attribute("Extension"), Path.GetExtension(name).TrimStart('.'), StringComparison.OrdinalIgnoreCase))?.Attribute("ContentType");
         foreach (var entry in zip.Entries)
         {
@@ -192,19 +229,23 @@ internal sealed class DocumentTools(IConfiguration configuration)
             if (entry.Name.Length == 0) continue;
             if (name.Contains("/embeddings/", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("vba", StringComparison.OrdinalIgnoreCase) ||
-                name.Contains("/activex/", StringComparison.OrdinalIgnoreCase))
+                name.Contains("/activex/", StringComparison.OrdinalIgnoreCase) ||
+                (openDocument && (name.StartsWith("Scripts/", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("Basic/", StringComparison.OrdinalIgnoreCase))))
                 throw new InvalidDataException("文档含宏、嵌入文件或活动组件。");
             if (!name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) &&
                 !name.EndsWith(".rels", StringComparison.OrdinalIgnoreCase))
             {
-                if (name.Contains("/media/", StringComparison.OrdinalIgnoreCase))
+                if (openDocument && name is ("mimetype" or "Thumbnails/thumbnail.png")) continue;
+                if (name.Contains("/media/", StringComparison.OrdinalIgnoreCase) ||
+                    (openDocument && name.StartsWith("Pictures/", StringComparison.Ordinal)))
                 {
-                    var extension = Path.GetExtension(name).ToLowerInvariant();
-                    if (extension is ".png" or ".jpg" or ".jpeg")
+                    var imageExtension = Path.GetExtension(name).ToLowerInvariant();
+                    if (IsImage(imageExtension))
                     {
-                        var image = Path.Combine(work, $"embedded-{images.Count}{extension}");
+                        var image = Path.Combine(work, $"embedded-{images.Count}{imageExtension}");
                         entry.ExtractToFile(image);
-                        ValidateImage(image, extension);
+                        ValidateImage(image, imageExtension);
                         images.Add((image, name));
                     }
                     else incomplete($"Office 内嵌图片 {name} 尚不能独立检测。");
@@ -227,6 +268,10 @@ internal sealed class DocumentTools(IConfiguration configuration)
             var xml = XDocument.Load(reader);
             if (xml.Descendants().Any(node => (string?)node.Attribute("TargetMode") == "External"))
                 throw new InvalidDataException("文档引用外部资源。");
+            if (openDocument && xml.Descendants().Any(node => node.Name.LocalName == "encryption-data" ||
+                node.Attributes(XName.Get("href", "http://www.w3.org/1999/xlink")).Any(link =>
+                    !link.Value.StartsWith('#') && zip.GetEntry(link.Value) is null)))
+                throw new InvalidDataException("OpenDocument 文档含加密内容或外部链接资源。");
             if (name.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)) continue;
             // 保留每一个 XML 部件的文本与位置，包括可能未呈现在打印预览中的批注和隐藏表。
             var body = string.Concat(xml.DescendantNodes().OfType<XText>().Select(node => node.Value));

@@ -35,7 +35,8 @@ draw = ImageDraw.Draw(im)
 font = ImageFont.truetype(r"C:\Windows\Fonts\arial.ttf", 68)
 draw.text((150, 300), "DOCUMENT PREVIEW TEST", fill="black", font=font)
 draw.text((150, 420), "FILE EXPORT 12345", fill="black", font=font)
-for ext in ("png", "jpg", "jpeg", "pdf"):
+draw.rectangle((120, 100, 320, 200), fill=(23, 180, 90))
+for ext in ("png", "jpg", "jpeg", "pdf", "bmp"):
     im.save(out / ("preview." + ext), resolution=160.0)
 
 doc = Document(out / "preview.docx")
@@ -109,3 +110,36 @@ with (out / "readme.txt.gz").open("wb") as file:
 with (out / "header-name.gz").open("wb") as file:
     with gzip.GzipFile(filename="original.txt", mode="wb", fileobj=file) as packed:
         packed.write((out / "readme.txt").read_bytes())
+
+# Standard OpenDocument samples, generated using odfpy only on the build machine.
+from odf.opendocument import OpenDocumentText, OpenDocumentSpreadsheet, OpenDocumentPresentation
+from odf.text import P
+from odf.table import Table, TableRow, TableCell
+from odf.draw import Page, Frame, TextBox
+from odf.style import MasterPage, PageLayout, PageLayoutProperties
+odt = OpenDocumentText()
+odt.text.addElement(P(text="内部 DOCUMENT PREVIEW TEST"))
+odt.save(str(out / "preview.odt"))
+ods = OpenDocumentSpreadsheet()
+sheet = Table(name="Sheet1")
+row = TableRow()
+cell = TableCell(valuetype="string")
+cell.addElement(P(text="内部 DOCUMENT PREVIEW TEST"))
+row.addElement(cell)
+sheet.addElement(row)
+ods.spreadsheet.addElement(sheet)
+ods.save(str(out / "preview.ods"))
+odp = OpenDocumentPresentation()
+layout = PageLayout(name="Screen")
+layout.addElement(PageLayoutProperties(pagewidth="28cm",pageheight="21cm",printorientation="landscape"))
+odp.automaticstyles.addElement(layout)
+master = MasterPage(name="Default",pagelayoutname=layout)
+odp.masterstyles.addElement(master)
+slide = Page(name="Slide1",masterpagename=master)
+frame = Frame(x="2cm",y="2cm",width="24cm",height="5cm")
+box = TextBox()
+box.addElement(P(text="内部 DOCUMENT PREVIEW TEST"))
+frame.addElement(box)
+slide.addElement(frame)
+odp.presentation.addElement(slide)
+odp.save(str(out / "preview.odp"))

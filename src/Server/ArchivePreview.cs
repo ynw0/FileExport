@@ -72,7 +72,7 @@ internal static class ArchivePreview
                     string child = MemberPath(directory, 0);
                     Directory.CreateDirectory(child);
                     var result = await ContentInspection.ScanAsync(unwrapped, entryName, child, tools, ct, budget, depth + 1);
-                    bool hasPreview = result.IncompleteReason is null || result.Pages > 0 || result.HasArchive;
+                    bool hasPreview = result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0;
                     if (hasPreview) await File.WriteAllTextAsync(Path.Combine(child, "text.txt"), result.Preview, ct);
                     foreach (var finding in result.Findings)
                     {
@@ -126,7 +126,7 @@ internal static class ArchivePreview
                             throw new InvalidDataException("压缩包成员长度不符。");
                     }
                     result = await ContentInspection.ScanAsync(raw, entryName, child, tools, ct, budget, depth + 1);
-                    if (result.IncompleteReason is null || result.Pages > 0 || result.HasArchive)
+                    if (result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0)
                         await File.WriteAllTextAsync(Path.Combine(child, "text.txt"), result.Preview, ct);
                 }
                 catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
@@ -141,7 +141,7 @@ internal static class ArchivePreview
                 }
                 if (result.IncompleteReason is not null) incomplete ??= $"{entryName}：{result.IncompleteReason}";
                 members.Add(new(id, entryName, entry.Size, false,
-                    result.IncompleteReason is null || result.Pages > 0 || result.HasArchive,
+                    result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0,
                     result.HasArchive, result.Pages, result.IncompleteReason));
             }
         }

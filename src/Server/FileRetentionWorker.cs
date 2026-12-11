@@ -81,9 +81,7 @@ internal sealed class FileRetentionWorker(NpgsqlDataSource database, RequestFile
                 File.Delete(files.Preview(file.FileId, preview));
                 var directory = files.PreviewPages(file.FileId, preview);
                 if (!Directory.Exists(directory)) continue;
-                for (int page = 1; page <= file.Pages; page++)
-                    File.Delete(Path.Combine(directory, $"{page}.image"));
-                Directory.Delete(directory);
+                Directory.Delete(directory, recursive: true);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

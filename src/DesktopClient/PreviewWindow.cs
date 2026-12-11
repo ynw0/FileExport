@@ -21,7 +21,7 @@ internal sealed partial class MainWindow
     private async Task<bool> ShowFilePreviewAsync(Window owner, string route, string name, int pages, string? warning, string? member = null)
     {
         string query = member is null ? "" : "?member=" + Uri.EscapeDataString(member);
-        var dialog = new Window { Owner = owner, Title = name + " — 文件预览", Width = 1080, Height = 760,
+        var dialog = new Window { Owner = owner, Title = name + " — 文件预览", Width = Math.Min(1080, SystemParameters.WorkArea.Width), Height = Math.Min(760, SystemParameters.WorkArea.Height),
             MinWidth = 620, MinHeight = 420, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var panel = new DockPanel { Margin = new Thickness(12) };
         dialog.Content = panel;
@@ -63,59 +63,58 @@ internal sealed partial class MainWindow
                 dialog.ShowDialog();
                 return true;
             }
-            var table = Table(("文件名或目录", "Name"), ("大小", "Size"), ("检测结果", "Result"));
-            table.Columns[0].Width = new DataGridLength(3, DataGridLengthUnitType.Star);
-            table.Columns[1].Width = new DataGridLength(120);
-            table.Columns[2].Width = new DataGridLength(2, DataGridLengthUnitType.Star);
-            table.MinHeight = 0; table.MaxHeight = double.PositiveInfinity;
-            string folder = "";
-            string Normalize(string path) => path.Replace('\\','/').Trim('/');
-            var location = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8,0,0,0) };
-            Button? open = null, up = null;
-            void Refresh()
+            var tree = new TreeView();
+            var folders = new Dictionary<string, TreeViewItem>(StringComparer.Ordinal);
+            foreach (var entry in entries.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase))
             {
-                var rows = new List<PreviewMember>();
-                var directories = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var entry in entries)
+                var parts = entry.Name.Replace('\\','/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+                var items = tree.Items;
+                string prefix = "";
+                for (int i = 0; i < parts.Length; i++)
                 {
-                    var path = Normalize(entry.Name);
-                    if (!path.StartsWith(folder, StringComparison.Ordinal) || path.Length <= folder.Length) continue;
-                    var rest = path[folder.Length..];
-                    int separator = rest.IndexOf('/');
-                    if (separator >= 0 || entry.IsDirectory)
+                    if (i == parts.Length - 1 && !entry.IsDirectory)
                     {
-                        string segment = separator >= 0 ? rest[..separator] : rest;
-                        if (directories.Add(segment))
-                            rows.Add(new(-1,segment,0,true,false,false,0,null));
+                        items.Add(new TreeViewItem { Header = parts[i] + "    " + entry.Size, Tag = entry, ToolTip = entry.Name });
+                        break;
                     }
-                    else rows.Add(entry with { Name = rest });
+                    prefix += "/" + parts[i];
+                    if (!folders.TryGetValue(prefix, out var folder))
+                    {
+                        folder = new TreeViewItem { Header = parts[i], IsExpanded = i == 0 };
+                        folders.Add(prefix, folder);
+                        items.Add(folder);
+                    }
+                    items = folder.Items;
                 }
-                table.ItemsSource = rows.OrderByDescending(r => r.IsDirectory).ThenBy(r => r.Name).ToArray();
-                location.Text = "/" + folder;
-                if (up is not null) up.IsEnabled = folder.Length != 0;
-                if (open is not null) open.IsEnabled = false;
             }
             async Task OpenSelected()
             {
-                if (table.SelectedItem is not PreviewMember row) return;
-                if (row.IsDirectory) { folder += row.Name + "/"; Refresh(); return; }
+                if (tree.SelectedItem is not TreeViewItem node) return;
+                if (node.Tag is not PreviewMember row) { node.IsExpanded = !node.IsExpanded; return; }
                 if (!row.HasPreview) { footer.Text = row.IncompleteReason ?? "当前格式无法预览。"; return; }
                 var child = (member is null ? "" : member + ".") + row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.IncompleteReason, child);
             }
-            open = ActionButton("打开", OpenSelected);
-            up = ActionButton("上一级", () =>
+            var open = ActionButton("打开", OpenSelected);
+            open.IsEnabled = false;
+            tree.SelectedItemChanged += (_,_) =>
             {
-                var parent = folder.TrimEnd('/');
-                int slash = parent.LastIndexOf('/');
-                folder = slash < 0 ? "" : parent[..(slash + 1)];
-                Refresh(); return Task.CompletedTask;
-            });
-            tools.Children.Add(location);
-            table.SelectionChanged += (_,_) => { open.IsEnabled = table.SelectedItem is PreviewMember r && (r.IsDirectory || r.HasPreview);
-                footer.Text = (table.SelectedItem as PreviewMember)?.IncompleteReason ?? warning ?? ""; };
-            table.MouseDoubleClick += (_,_) => { if (open.IsEnabled) open.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); };
-            panel.Children.Add(table); Refresh();
+                var node = tree.SelectedItem as TreeViewItem;
+                var row = node?.Tag as PreviewMember;
+                open.IsEnabled = node is not null && (row is null || row.HasPreview);
+                footer.Text = row is null ? warning ?? "" : row.Name + "    " + row.Size + "    " + row.Result;
+            };
+            tree.MouseDoubleClick += (_,e) =>
+            {
+                if (tree.SelectedItem is TreeViewItem { Tag: PreviewMember } && open.IsEnabled)
+                { e.Handled = true; open.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); }
+            };
+            tree.KeyDown += (_,e) =>
+            {
+                if (e.Key == System.Windows.Input.Key.Enter && open.IsEnabled)
+                { e.Handled = true; open.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent)); }
+            };
+            panel.Children.Add(tree);
         }
         else
         {
@@ -152,6 +151,7 @@ internal sealed partial class MainWindow
                 ActionButton("文字与批注", () => { scroll.Visibility = Visibility.Collapsed; text.Visibility = Visibility.Visible; return Task.CompletedTask; });
                 ActionButton("放大", () => { image.Width = Math.Max(100, double.IsNaN(image.Width) ? image.ActualWidth : image.Width) * 1.25; return Task.CompletedTask; });
                 ActionButton("缩小", () => { image.Width = Math.Max(100, (double.IsNaN(image.Width) ? image.ActualWidth : image.Width) / 1.25); return Task.CompletedTask; });
+                ActionButton("原始大小", () => { if (image.Source is BitmapSource bitmap) image.Width = bitmap.PixelWidth; return Task.CompletedTask; });
                 ActionButton("适合窗口", () => { image.Width = Math.Max(100, scroll.ViewportWidth - 16); return Task.CompletedTask; });
                 dialog.Loaded += (_,_) => image.Width = Math.Max(100, scroll.ViewportWidth - 16);
                 await LoadPage(1);

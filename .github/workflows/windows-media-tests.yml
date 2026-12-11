@@ -34,7 +34,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           foreach ($component in @(@('Server','server'),@('DesktopClient','desktop'),@('StationService','station'))) {
-            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.10
+            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.11
             if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
           }
       - name: Bundle offline document tools
@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          python -m pip install python-docx openpyxl python-pptx pillow pymupdf
+          python -m pip install python-docx openpyxl python-pptx pillow pymupdf odfpy
           if ($LASTEXITCODE -ne 0) { throw 'Fixture generation dependency install failed' }
           python tests/fixtures/document-preview.py ./document-fixtures
           if ($LASTEXITCODE -ne 0) { throw 'Fixture generation failed' }
@@ -52,10 +52,12 @@ jobs:
           $env:FILEEXPORT_TEST_DOCUMENT_FIXTURES=(Resolve-Path ./document-fixtures).Path
           dotnet run --project tests/StationTls.Tests/StationTls.Tests.csproj -c Release
           if ($LASTEXITCODE -ne 0) { throw 'Bundled document tests failed' }
+          python tests/fixtures/check-embedded-pictures.py ./document-fixtures
+          if ($LASTEXITCODE -ne 0) { throw 'Embedded pictures are missing from rendered pages' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: FileExport-0.2.10-test-documents
+          name: FileExport-0.2.11-test-documents
           path: |
             document-fixtures/*.docx
             document-fixtures/*.xlsx
@@ -72,6 +74,10 @@ jobs:
             document-fixtures/*.tar
             document-fixtures/*.gz
             document-fixtures/*.tgz
+            document-fixtures/*.bmp
+            document-fixtures/*.odt
+            document-fixtures/*.ods
+            document-fixtures/*.odp
             !document-fixtures/rendered-*/**
           if-no-files-found: warn
       - name: Obtain signed PostgreSQL installer
@@ -92,13 +98,13 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' }
           }
-          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.10
-          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.10.exe
-          Rename-Item $exe.FullName 'FileExport-TEST-Setup-x64-0.2.10.exe'
-          Get-FileHash ./dist/FileExport-TEST-Setup-x64-0.2.10.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-TEST-Setup-x64-0.2.10.exe" } | Set-Content ./dist/SHA256.txt
+          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.11
+          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.11.exe
+          Rename-Item $exe.FullName 'FileExport-TEST-Setup-x64-0.2.11.exe'
+          Get-FileHash ./dist/FileExport-TEST-Setup-x64-0.2.11.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-TEST-Setup-x64-0.2.11.exe" } | Set-Content ./dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: FileExport-TEST-Setup-x64-0.2.10
+          name: FileExport-TEST-Setup-x64-0.2.11
           path: dist/*
           compression-level: 0
           if-no-files-found: error

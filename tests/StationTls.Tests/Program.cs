@@ -41,6 +41,27 @@ try
 }
 finally { File.Delete(htmlFile); }
 
+var textTest = Path.GetTempFileName();
+try
+{
+    var tools = new DocumentTools(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+    foreach (var extension in new[] { ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".tsv", ".json", ".xml" })
+    {
+        string content = extension switch
+        {
+            ".json" => """{"tag":"\u673A\u5BC6"}""",
+            ".xml" => "<root>&#x673A;&#x5BC6;</root>",
+            _ => "机密"
+        };
+        await File.WriteAllTextAsync(textTest, content);
+        var scan = await ContentInspection.ScanAsync(textTest, "test" + extension, Path.GetTempPath(), tools, CancellationToken.None);
+        if (scan.IncompleteReason is not null || !scan.Findings.Any(f => f.Marker == "机密"))
+            throw new Exception("Text format detection failed: " + extension);
+    }
+    Console.WriteLine("Extended text formats and escaped JSON/XML: PASS");
+}
+finally { File.Delete(textTest); }
+
 var archiveTest = Path.Combine(Path.GetTempPath(), "fileexport-archive-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(archiveTest);
 try
@@ -85,7 +106,7 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
         });
     var tools = new DocumentTools(configuration.Build());
     foreach (var name in new[] { "preview.docx", "preview.xlsx", "preview.pptx", "preview.pdf", "preview.png", "preview.jpg", "preview.jpeg",
-        "embedded.docx", "embedded.xlsx", "embedded.pptx", "annotated.pdf" })
+        "embedded.docx", "embedded.xlsx", "embedded.pptx", "annotated.pdf", "preview.bmp", "preview.odt", "preview.ods", "preview.odp" })
     {
         var extension = Path.GetExtension(name);
         var source = Path.Combine(fixtureRoot, name);
@@ -103,11 +124,23 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
             !inspection.Preview.Contains("FORM VALUE 123")))
             throw new Exception("PDF comment or form content missing. Synthetic test findings: " +
                 System.Text.Json.JsonSerializer.Serialize(inspection.Findings) + "\nExtracted text:\n" + inspection.Preview);
-        if (extension is ".docx" or ".xlsx" or ".pptx" &&
+        if (DocumentTools.IsOffice(extension) &&
             !inspection.Findings.Any(f => f.Marker == "内部"))
             throw new Exception("Missing keyword from Office document: " + extension);
         Console.WriteLine($"Bundled preview {name}: PASS ({inspection.Pages} pages; detection: {inspection.IncompleteReason ?? "complete"})");
     }
+    var noOcr = new Microsoft.Extensions.Configuration.ConfigurationBuilder();
+    Microsoft.Extensions.Configuration.MemoryConfigurationBuilderExtensions.AddInMemoryCollection(noOcr,
+        new Dictionary<string,string?> { ["ScanTools:PdfRaster"] = Path.Combine(toolsRoot,"Poppler","Library","bin","pdftoppm.exe"),
+            ["ScanTools:Ocr"] = Path.Combine(fixtureRoot,"missing-ocr.exe") });
+    foreach (var name in new[] {"preview.pdf","preview.bmp"})
+    {
+        var preview = Path.Combine(fixtureRoot,"no-ocr-"+name);
+        var result = await ContentInspection.ScanAsync(Path.Combine(fixtureRoot,name),name,preview,new DocumentTools(noOcr.Build()),CancellationToken.None);
+        if (result.Pages < 1 || result.IncompleteReason is null || !File.Exists(Path.Combine(preview,"1.image")))
+            throw new Exception("Preview should work without OCR: " + name);
+    }
+    Console.WriteLine("Rendering without OCR: PASS");
     foreach (var name in new[] { "documents.zip", "documents.7z", "documents.tar", "documents.tar.gz", "documents.tgz" })
     {
         var directory = Path.Combine(fixtureRoot,"rendered-"+name);
