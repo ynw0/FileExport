@@ -55,7 +55,9 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
                   (first.Id == endpoints.Out && second.Id == endpoints.In)))
                 throw new InvalidDataException("WinUSB 提供的批量端点与设备描述符不一致。");
             (bulkIn, bulkOut) = (endpoints.In, endpoints.Out);
-            uint timeout = 3000;
+            // Flash writes can pause while the controller erases or reallocates blocks.
+            // This is a timeout per USB transfer, not for the complete formatting operation.
+            uint timeout = 30_000;
             Require(WinUsb_SetPipePolicy(usb, bulkIn, 3, 4, ref timeout));
             Require(WinUsb_SetPipePolicy(usb, bulkOut, 3, 4, ref timeout));
             var lun = new byte[1];
@@ -209,15 +211,22 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
         string operation = $"SCSI 0x{cdb[0]:X2}";
         if (cdb[0] is 0x28 or 0x2a)
             operation += $"，起始扇区 {BinaryPrimitives.ReadUInt32BigEndian(cdb.AsSpan(2))}";
+        string phase = "发送命令";
         try
         {
             Send(request, false);
-            if (data.Length > 0) Send(data, dataIn);
+            if (data.Length > 0)
+            {
+                phase = dataIn ? $"读取 {data.Length} 字节" : $"写入 {data.Length} 字节";
+                Send(data, dataIn);
+            }
+            phase = "读取设备执行结果";
             Send(status, true);
         }
         catch (IOException error)
         {
-            throw new IOException($"{operation}：{error.Message}", error);
+            // A timed-out write may already have reached the device. Do not replay it.
+            throw new IOException($"{operation}，{phase}：{error.Message}", error);
         }
         if (BinaryPrimitives.ReadUInt32LittleEndian(status) != 0x53425355 ||
             BinaryPrimitives.ReadUInt32LittleEndian(status.AsSpan(4)) != sequence ||
@@ -231,7 +240,12 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
         uint length;
         var ok = read ? WinUsb_ReadPipe(usb, bulkIn, bytes, (uint)bytes.Length, out length, 0)
             : WinUsb_WritePipe(usb, bulkOut, bytes, (uint)bytes.Length, out length, 0);
-        Require(ok);
+        if (!ok)
+        {
+            int error = Marshal.GetLastWin32Error();
+            throw new IOException(error == 121 ? "USB 传输超时（30 秒）。" : "Windows USB 操作未完成。",
+                new Win32Exception(error));
+        }
         if (length != bytes.Length) throw new IOException("USB 返回的传输长度与命令不符。");
     }
 
