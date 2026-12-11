@@ -71,13 +71,13 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                 if (request.Action == "Bind" && request.ReportProgress)
                 {
                     bool connected = true;
-                    progress = (completed, message) =>
+                    progress = (completed, description) =>
                     {
                         if (!connected) return;
                         try
                         {
                             // Each pipe message is framed independently; older clients do not request progress.
-                            var frame = Encoding.UTF8.GetBytes("\u001e" + JsonSerializer.Serialize(new { completed, message }, Json));
+                            var frame = Encoding.UTF8.GetBytes("\u001e" + JsonSerializer.Serialize(new { completed, message = description }, Json));
                             pipe.Write(frame, 0, frame.Length);
                         }
                         catch (IOException) { connected = false; }
