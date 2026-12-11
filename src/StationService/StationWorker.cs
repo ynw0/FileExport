@@ -10,7 +10,7 @@ namespace FileExport.StationService;
 
 internal sealed record StationCommand(string Action, string? Token, Guid? RequestId,
     string? DeviceInstanceId, string? HardwareSerial, Guid? BindingId, string? FileSystem = null,
-    long? CapacityBytes = null, bool ConfirmFormat = false);
+    long? CapacityBytes = null, bool ConfirmFormat = false, bool ReportProgress = false);
 
 internal sealed class StationWorker(StationCoordinator station, ILogger<StationWorker> logger) : BackgroundService
 {
@@ -67,7 +67,24 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                 if (count == 0 || !pipe.IsMessageComplete) continue;
                 var request = JsonSerializer.Deserialize<StationCommand>(bytes.AsSpan(0, count), Json);
                 if (request is null) continue;
-                var message = await station.HandleAsync(request, ct);
+                Action<int, string>? progress = null;
+                if (request.Action == "Bind" && request.ReportProgress)
+                {
+                    bool connected = true;
+                    progress = (completed, message) =>
+                    {
+                        if (!connected) return;
+                        try
+                        {
+                            // Each pipe message is framed independently; older clients do not request progress.
+                            var frame = Encoding.UTF8.GetBytes("\u001e" + JsonSerializer.Serialize(new { completed, message }, Json));
+                            pipe.Write(frame, 0, frame.Length);
+                        }
+                        catch (IOException) { connected = false; }
+                        catch (ObjectDisposedException) { connected = false; }
+                    };
+                }
+                var message = await station.HandleAsync(request, ct, progress);
                 await pipe.WriteAsync(Encoding.UTF8.GetBytes(message), ct);
             }
             catch (Exception error) when (!ct.IsCancellationRequested)

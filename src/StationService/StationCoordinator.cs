@@ -29,7 +29,7 @@ internal sealed class StationCoordinator
         Directory.CreateDirectory(root);
     }
 
-    internal async Task<string> HandleAsync(StationCommand input, CancellationToken ct)
+    internal async Task<string> HandleAsync(StationCommand input, CancellationToken ct, Action<int, string>? progress = null)
     {
         await gate.WaitAsync(ct);
         try
@@ -63,7 +63,7 @@ internal sealed class StationCoordinator
             if (File.Exists(JournalPath)) return "上次作业尚待对账，请先刷新输出机状态。";
             return input.Action switch
             {
-                "Bind" or "Release" => await ChangeBindingAsync(input, ct),
+                "Bind" or "Release" => await ChangeBindingAsync(input, ct, progress),
                 "CancelPreparation" => await CancelPreparationAsync(input.Token, ct),
                 "Export" when input.RequestId is Guid request && !string.IsNullOrEmpty(input.Token) =>
                     await ExportAsync(request, input.Token, ct),
@@ -304,12 +304,13 @@ internal sealed class StationCoordinator
         return response.IsSuccessStatusCode ? "未完成的介质配置已取消，原绑定保持不变。" : BindingError(response.StatusCode);
     }
 
-    private async Task<string> ChangeBindingAsync(StationCommand input, CancellationToken ct)
+    private async Task<string> ChangeBindingAsync(StationCommand input, CancellationToken ct, Action<int, string>? progress = null)
     {
         if (string.IsNullOrEmpty(input.Token)) return "请重新登录管理员账号。";
         string stage = "查询当前绑定";
         try
         {
+        progress?.Invoke(0, "正在核对所选设备及绑定权限");
         var current = await CurrentAsync(ct);
         if (input.BindingId != current?.BindingId) return "绑定已变更，请刷新后重试。";
         if (input.Action == "Release" && current is null) return "当前没有绑定。";
@@ -343,17 +344,21 @@ internal sealed class StationCoordinator
                 throw new IOException("服务端介质配置编号无效。");
             // 失败时保留配置资格与旧绑定，不会让其他站点抢占该盘。相同确认可以重试。
             stage = "配置 WinUSB 驱动及设备权限";
+            progress?.Invoke(1, "正在配置 WinUSB 驱动及设备权限");
             logger.LogInformation("介质绑定：{Stage}", stage);
             disk = await bridge.ConfigureSelectedMediaAsync(disk, ct);
             stage = "初始化并验证文件系统";
             logger.LogInformation("介质绑定：{Stage}", stage);
-            bridge.InitializeSelectedMedia(disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem!, ct);
+            bridge.InitializeSelectedMedia(disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem!, ct, progress);
             request.Content = JsonContent.Create(new { bindingId = reservation.Id, previousBindingId = current?.BindingId,
                 disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem, verifiedInitializedEmptyDisk = true });
         }
         stage = "保存服务器绑定记录";
+        progress?.Invoke(5, "正在保存绑定记录");
         using var response = await api.SendAsync(request, ct);
-        return response.IsSuccessStatusCode ? "绑定设置已保存。" : $"{stage}失败：{BindingError(response.StatusCode)}";
+        if (!response.IsSuccessStatusCode) return $"{stage}失败：{BindingError(response.StatusCode)}";
+        progress?.Invoke(6, "介质绑定完成");
+        return "绑定设置已保存。";
         }
         catch (Exception error) when (!ct.IsCancellationRequested)
         {

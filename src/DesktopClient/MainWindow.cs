@@ -11,6 +11,8 @@ internal sealed partial class MainWindow : Window
     private readonly bool station;
     private readonly DockPanel root = new() { Margin = new Thickness(14) };
     private readonly DockPanel header = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, 16) };
+    private readonly ProgressBar bindingProgress = new() { Minimum = 0, Maximum = 6, Height = 7,
+        Visibility = Visibility.Collapsed, Margin = new Thickness(8, 0, 8, 0) };
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
     private FrameworkElement? page;
     private bool busy;
@@ -35,6 +37,8 @@ internal sealed partial class MainWindow : Window
         Content = root;
         DockPanel.SetDock(header, Dock.Top);
         var footer = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+        bindingProgress.Style = (Style)FindResource("BindingProgress");
+        footer.Children.Add(bindingProgress);
         footer.Children.Add(new Border { BorderBrush = Brush("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(8, 4, 8, 4), Child = status });
         DockPanel.SetDock(footer, Dock.Bottom);
         root.Children.Add(header);

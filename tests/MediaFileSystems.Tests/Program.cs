@@ -16,7 +16,10 @@ try
     foreach (var format in new[] { "NTFS", "exFAT", "FAT32" })
     {
         using var disk = new ImageDisk(Path.Combine(root, format + ".img"));
-        var expected = ExportVolume.Initialize(disk, format, CancellationToken.None);
+        var steps = new List<int>();
+        var expected = ExportVolume.Initialize(disk, format, CancellationToken.None, (step, _) => steps.Add(step));
+        Assert(steps.Count >= 3 && steps.First() == 2 && steps.Contains(3) && steps.Last() == 4 &&
+            steps.SequenceEqual(steps.OrderBy(step => step)), format + " 真实初始化阶段进度");
         var volume = new ExportVolume(disk);
         Assert(volume.InspectLayout() == expected && volume.IsEmpty(), format + " 初始化");
         var result = volume.Write([payload], CancellationToken.None);

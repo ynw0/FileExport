@@ -55,9 +55,8 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
                   (first.Id == endpoints.Out && second.Id == endpoints.In)))
                 throw new InvalidDataException("WinUSB 提供的批量端点与设备描述符不一致。");
             (bulkIn, bulkOut) = (endpoints.In, endpoints.Out);
-            // Flash writes can pause while the controller erases or reallocates blocks.
-            // This is a timeout per USB transfer, not for the complete formatting operation.
-            uint timeout = 30_000;
+            // Do not cancel a bulk transfer because of a software-imposed time limit.
+            uint timeout = 0;
             Require(WinUsb_SetPipePolicy(usb, bulkIn, 3, 4, ref timeout));
             Require(WinUsb_SetPipePolicy(usb, bulkOut, 3, 4, ref timeout));
             var lun = new byte[1];
@@ -243,7 +242,7 @@ internal sealed class BulkDisk : IDisposable, IBlockDisk
         if (!ok)
         {
             int error = Marshal.GetLastWin32Error();
-            throw new IOException(error == 121 ? "USB 传输超时（30 秒）。" : "Windows USB 操作未完成。",
+            throw new IOException(error == 121 ? "Windows 报告 USB 传输超时。" : "Windows USB 操作未完成。",
                 new Win32Exception(error));
         }
         if (length != bytes.Length) throw new IOException("USB 返回的传输长度与命令不符。");

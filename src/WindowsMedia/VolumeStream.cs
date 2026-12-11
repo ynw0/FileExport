@@ -8,7 +8,7 @@ internal interface IBlockDisk
     void Flush();
 }
 
-internal sealed class VolumeStream(IBlockDisk disk, uint firstSector, uint sectors, bool writable, CancellationToken cancellationToken)
+internal sealed class VolumeStream(IBlockDisk disk, uint firstSector, uint sectors, bool writable, CancellationToken cancellationToken, Action<int>? onWrite = null)
     : Stream
 {
     private const int Sector = BulkDisk.SectorSize;
@@ -81,6 +81,7 @@ internal sealed class VolumeStream(IBlockDisk disk, uint firstSector, uint secto
             if (begin != 0 || size != bytes.Length) disk.Transfer(block, bytes, true);
             source.Slice(processed, size).CopyTo(bytes.AsSpan(begin));
             disk.Transfer(block, bytes, false);
+            onWrite?.Invoke(bytes.Length);
             processed += size;
             offset += size;
         }

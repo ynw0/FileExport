@@ -35,7 +35,8 @@ internal sealed class MediaBridge(string stationData) : IDisposable
     }
 
     internal BindingCandidate InitializeSelectedMedia(string instance, string serial, long capacityBytes,
-        string format, CancellationToken ct) => media.InitializeSelectedMedia(instance, serial, capacityBytes, format, ct);
+        string format, CancellationToken ct, Action<int, string>? progress = null) =>
+        media.InitializeSelectedMedia(instance, serial, capacityBytes, format, ct, progress);
 
     internal Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct)
     {

@@ -39,7 +39,7 @@ internal sealed class ExportVolume
 
     // 调用方必须已取得服务端排他配置资格，并持有核验过的目标设备独占句柄。
     // 不读取原文件系统；所有新绑定采用标准单 MBR 数据分区。
-    internal static VolumeLayout Initialize(IBlockDisk disk, string format, CancellationToken ct)
+    internal static VolumeLayout Initialize(IBlockDisk disk, string format, CancellationToken ct, Action<int, string>? progress = null)
     {
         if (format is not ("NTFS" or "exFAT" or "FAT32"))
             throw new ArgumentException("不支持的文件系统。", nameof(format));
@@ -50,6 +50,7 @@ internal sealed class ExportVolume
         byte type = format == "FAT32" ? (byte)0x0c : (byte)0x07;
         // 逻辑初始化同时移除旧 GPT 主表和备份表。不是物理介质净化。
         ct.ThrowIfCancellationRequested();
+        progress?.Invoke(2, "正在建立数据分区");
         disk.Transfer(1, new byte[33 * BulkDisk.SectorSize], false);
         disk.Transfer(disk.Sectors - 33, new byte[33 * BulkDisk.SectorSize], false);
         var mbr = new byte[BulkDisk.SectorSize];
@@ -64,7 +65,7 @@ internal sealed class ExportVolume
         disk.Transfer(0, mbr, false);
         disk.Flush();
         var layout = new VolumeLayout(first, count, type, format);
-        new ExportVolume(disk).Clean(layout, ct);
+        new ExportVolume(disk).Clean(layout, ct, progress);
         return layout;
     }
 
@@ -152,12 +153,22 @@ internal sealed class ExportVolume
         return new(true, verified.ToArray());
     }
 
-    internal void Clean(VolumeLayout expected, CancellationToken cancellationToken)
+    internal void Clean(VolumeLayout expected, CancellationToken cancellationToken, Action<int, string>? progress = null)
     {
         // 归还盘内容不可信。不解析归还时的文件系统；只允许清理借出时记录的同一数据区。
         if (expected.Start != start || expected.Length != length || expected.PartitionType != partitionType)
             throw new InvalidDataException("归还盘分区与借出时不同，停止清理。");
-        using (var volume = new VolumeStream(disk, start, length, true, cancellationToken))
+        long written = 0;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        progress?.Invoke(3, $"正在格式化 {expected.FileSystem}，已写入 0 MiB");
+        Action<int>? onWrite = progress is null ? null : bytes =>
+        {
+            written += bytes;
+            if (clock.ElapsedMilliseconds < 1000) return;
+            progress(3, $"正在格式化 {expected.FileSystem}，已写入 {written / 1048576d:0.0} MiB");
+            clock.Restart();
+        };
+        using (var volume = new VolumeStream(disk, start, length, true, cancellationToken, onWrite))
         {
             var geometry = Geometry.FromCapacity((long)disk.Sectors * BulkDisk.SectorSize);
             switch (expected.FileSystem)
@@ -181,6 +192,7 @@ internal sealed class ExportVolume
             }
         }
         disk.Flush();
+        progress?.Invoke(4, $"正在验证文件系统，累计写入 {written / 1048576d:0.0} MiB");
         if (InspectLayout() != expected || !IsEmpty())
             throw new IOException("清理后未核验到原格式的空数据区。");
     }

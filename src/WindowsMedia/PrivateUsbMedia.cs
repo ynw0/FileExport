@@ -73,7 +73,7 @@ public sealed class PrivateUsbMedia : IDisposable
     }
 
     public BindingCandidate InitializeSelectedMedia(string instanceId, string serial, long capacityBytes,
-        string format, CancellationToken ct)
+        string format, CancellationToken ct, Action<int, string>? progress = null)
     {
         // 只接受现有私有接口，并重新核对实际物理设备；不使用盘符、任意路径或磁盘编号。
         var device = DeviceDiscovery.FindPrivate(instanceId, serviceSid)
@@ -85,7 +85,7 @@ public sealed class PrivateUsbMedia : IDisposable
             candidate.CapacityBytes != capacityBytes || !disk.CheckHandle() ||
             DeviceDiscovery.FindPrivate(instanceId, serviceSid) != device)
             throw new IOException("目标设备身份或容量已变化，停止格式化。");
-        ExportVolume.Initialize(disk, format, ct);
+        ExportVolume.Initialize(disk, format, ct, progress);
         return candidate;
     }
 

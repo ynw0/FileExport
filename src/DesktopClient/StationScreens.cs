@@ -90,12 +90,23 @@ internal sealed partial class MainWindow
             status.Text = "请选择要绑定的 U 盘。";
             var selection = SelectBindingCandidate();
             if (selection is null) { status.Text = "已取消介质绑定。"; return; }
-            status.Text = "正在配置 WinUSB 驱动、格式化并验证介质，请勿拔出 U 盘。";
-            var result = await Gateway.StationAsync(new {
-                action = "Bind", token = api.Token, bindingId = binding,
-                selection.Device.DeviceInstanceId, selection.Device.HardwareSerial,
-                selection.Device.CapacityBytes, fileSystem = selection.FileSystem, confirmFormat = true
-            });
+            bindingProgress.Value = 0;
+            bindingProgress.Visibility = Visibility.Visible;
+            status.Text = "正在核对所选设备，请勿拔出 U 盘。";
+            string result;
+            try
+            {
+                result = await Gateway.StationAsync(new {
+                    action = "Bind", token = api.Token, bindingId = binding,
+                    selection.Device.DeviceInstanceId, selection.Device.HardwareSerial,
+                    selection.Device.CapacityBytes, fileSystem = selection.FileSystem, confirmFormat = true, reportProgress = true
+                }, (completed, message) =>
+                {
+                    bindingProgress.Value = completed;
+                    status.Text = $"{message}（已完成 {completed}/6 个步骤）";
+                });
+            }
+            finally { bindingProgress.Visibility = Visibility.Collapsed; }
             status.Text = result;
             if (result != "绑定设置已保存。")
             {

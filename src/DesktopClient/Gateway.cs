@@ -68,7 +68,7 @@ internal sealed class Gateway(Uri address) : IDisposable
         using var response = await SendAsync(message, streamingUpload: true);
     }
 
-    internal static async Task<string> StationAsync(object request)
+    internal static async Task<string> StationAsync(object request, Action<int, string>? progress = null)
     {
         using var pipe = new NamedPipeClientStream(".", "FileExportStation",
             PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
@@ -81,15 +81,26 @@ internal sealed class Gateway(Uri address) : IDisposable
         pipe.ReadMode = PipeTransmissionMode.Message;
         await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(request, Json));
         var bytes = new byte[8192];
-        using var response = new MemoryStream();
-        do
+        while (true)
         {
-            int length = await pipe.ReadAsync(bytes);
-            if (length == 0) throw new IOException("输出服务未返回完整结果。");
-            response.Write(bytes, 0, length);
-        } while (!pipe.IsMessageComplete);
-        ClientDiagnostics.Write("输出服务响应", $"{response.Length} bytes");
-        return Encoding.UTF8.GetString(response.ToArray());
+            using var response = new MemoryStream();
+            do
+            {
+                int length = await pipe.ReadAsync(bytes);
+                if (length == 0) throw new IOException("输出服务未返回完整结果。");
+                response.Write(bytes, 0, length);
+            } while (!pipe.IsMessageComplete);
+            var result = Encoding.UTF8.GetString(response.ToArray());
+            if (progress is not null && result.StartsWith('\u001e'))
+            {
+                using var frame = JsonDocument.Parse(result[1..]);
+                progress(frame.RootElement.GetProperty("completed").GetInt32(),
+                    frame.RootElement.GetProperty("message").GetString() ?? "");
+                continue;
+            }
+            ClientDiagnostics.Write("输出服务响应", $"{response.Length} bytes");
+            return result;
+        }
     }
 
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content = null)

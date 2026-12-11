@@ -109,4 +109,15 @@
             </ControlTemplate></Setter.Value>
         </Setter>
     </Style>
+    <Style x:Key="BindingProgress" TargetType="ProgressBar">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ProgressBar">
+                    <Grid x:Name="PART_Track" Background="#DDE5E0" ClipToBounds="True">
+                        <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{StaticResource Accent}"/>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>
