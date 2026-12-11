@@ -54,19 +54,28 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
             ["ScanTools:Ocr"] = Path.Combine(toolsRoot,"Tesseract","tesseract.exe")
         });
     var tools = new DocumentTools(configuration.Build());
-    foreach (var extension in new[] { ".docx", ".xlsx", ".pptx", ".pdf", ".png", ".jpg", ".jpeg" })
+    foreach (var name in new[] { "preview.docx", "preview.xlsx", "preview.pptx", "preview.pdf", "preview.png", "preview.jpg", "preview.jpeg",
+        "embedded.docx", "embedded.xlsx", "embedded.pptx", "annotated.pdf" })
     {
-        var source = Path.Combine(fixtureRoot, "preview" + extension);
-        var preview = Path.Combine(fixtureRoot, "rendered-" + extension[1..]);
+        var extension = Path.GetExtension(name);
+        var source = Path.Combine(fixtureRoot, name);
+        var preview = Path.Combine(fixtureRoot, "rendered-" + name);
         Directory.CreateDirectory(preview);
         var inspection = await ContentInspection.ScanAsync(source, Path.GetFileName(source), preview, tools, CancellationToken.None);
-        if (inspection.IncompleteReason is not null || inspection.Pages < 1 ||
-            !File.Exists(Path.Combine(preview,"1.image")))
-            throw new Exception($"Bundled preview {extension}: {inspection.IncompleteReason ?? "no page"}");
+        if (inspection.Pages < 1 || !File.Exists(Path.Combine(preview,"1.image")))
+            throw new Exception($"Bundled preview {name}: {inspection.IncompleteReason ?? "no page"}");
+        if (inspection.IncompleteReason is not null && !inspection.IncompleteReason.Contains("文字识别置信度不足"))
+            throw new Exception($"Bundled detection {name}: {inspection.IncompleteReason}");
+        if (name.StartsWith("embedded.") && !inspection.Preview.Contains("Office 内嵌图片："))
+            throw new Exception("Embedded image OCR did not produce text: " + name);
+        if (name == "annotated.pdf" && (!inspection.Findings.Any(f => f.Marker == "工作秘密" && f.Location.Contains("批注")) ||
+            !inspection.Findings.Any(f => f.Marker == "机密" && f.Location.Contains("表单")) ||
+            !inspection.Preview.Contains("FORM VALUE 123")))
+            throw new Exception("PDF comment or form content missing.");
         if (extension is ".docx" or ".xlsx" or ".pptx" &&
             !inspection.Findings.Any(f => f.Marker == "内部"))
             throw new Exception("Missing keyword from Office document: " + extension);
-        Console.WriteLine($"Bundled preview {extension}: PASS ({inspection.Pages} pages)");
+        Console.WriteLine($"Bundled preview {name}: PASS ({inspection.Pages} pages; detection: {inspection.IncompleteReason ?? "complete"})");
     }
 }
 

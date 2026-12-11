@@ -270,7 +270,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         await using var command = connection.Command(null, """
             SELECT f.preview_key,f.preview_pages,f.file_name,r.purge_started_at FROM request_file f
               JOIN export_request r ON r.id=f.request_id
-            WHERE r.id=$1 AND f.id=$2 AND r.reviewer_id=$3 AND f.scan_status='Complete'
+            WHERE r.id=$1 AND f.id=$2 AND r.reviewer_id=$3 AND f.scan_status IN ('Complete','Incomplete')
               AND r.status IN ('Review','ScanBlocked','Approved','Rejected','Exporting','Delivered','NeedsReview')
             """, id, fileId, actor.Id);
         await using var reader = await command.ExecuteReaderAsync(ct);

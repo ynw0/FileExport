@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          python -m pip install python-docx openpyxl python-pptx pillow
+          python -m pip install python-docx openpyxl python-pptx pillow pymupdf
           if ($LASTEXITCODE -ne 0) { throw 'Fixture generation dependency install failed' }
           python tests/fixtures/document-preview.py ./document-fixtures
           if ($LASTEXITCODE -ne 0) { throw 'Fixture generation failed' }

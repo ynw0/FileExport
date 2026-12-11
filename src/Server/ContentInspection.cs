@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
+using UglyToad.PdfPig.Tokens;
 
 namespace FileExport.Server;
 
@@ -26,6 +27,8 @@ internal static class ContentInspection
             AddMatches(name, "文件名", evidence);
             string extension = Path.GetExtension(name).ToLowerInvariant();
             int pages = 0;
+            string? incomplete = null;
+            void MarkIncomplete(string reason) => incomplete ??= reason;
             switch (extension)
             {
                 case ".html":
@@ -58,21 +61,35 @@ internal static class ContentInspection
                     {
                         if (document.NumberOfPages is < 1 or > 128) throw new InvalidDataException("PDF 页数超限。");
                         var keys = document.Structure.Catalog.CatalogDictionary.Data;
-                        if (document.IsEncrypted || new[] { "Names", "OpenAction", "AA", "AF", "AcroForm", "OCProperties" }
+                        if (document.IsEncrypted || new[] { "Names", "OpenAction", "AA", "AF", "OCProperties" }
                             .Any(keys.ContainsKey))
                             throw new InvalidDataException("PDF 含加密、活动内容、附件或可选图层。");
                         var info = document.Information;
                         var metadata = string.Join("\n", info.Title, info.Author, info.Subject, info.Keywords, info.Creator, info.Producer);
                         if (!string.IsNullOrWhiteSpace(metadata)) Append(metadata, "PDF 文档属性", preview, evidence);
+                        InspectPdfForm(document, (text, location) => Append(text, location, preview, evidence));
                         foreach (var page in document.GetPages())
                         {
                             if (page.Width is <= 0 or > 1500 || page.Height is <= 0 or > 1500 ||
-                                page.Dictionary.Data.ContainsKey("AF") || page.Dictionary.Data.ContainsKey("AA") ||
-                                page.GetAnnotations().Any())
+                                page.Dictionary.Data.ContainsKey("AF") || page.Dictionary.Data.ContainsKey("AA"))
                                 throw new InvalidDataException("PDF 含未覆盖的页面内容或尺寸超限。");
                             var content = ContentOrderTextExtractor.GetText(page);
                             if (!string.IsNullOrWhiteSpace(content))
                                 Append(content, $"第 {page.Number} 页（原文）", preview, evidence);
+                            int index = 0;
+                            foreach (var annotation in page.GetAnnotations())
+                            {
+                                var dictionary = annotation.AnnotationDictionary;
+                                var subtype = dictionary.Data.TryGetValue("Subtype", out var type)
+                                    ? ResolvePdf(document, type) as NameToken : null;
+                                if (subtype?.Data is not ("Text" or "FreeText" or "Highlight" or "Underline" or "Squiggly" or
+                                    "StrikeOut" or "Stamp" or "Ink" or "Line" or "Square" or "Circle" or "Polygon" or
+                                    "PolyLine" or "Popup" or "Caret" or "Widget" or "Link"))
+                                    throw new InvalidDataException("PDF 含当前不支持的批注类型或嵌入对象。");
+                                CheckPdfActions(dictionary);
+                                AppendPdfValues(document, dictionary, ["T","Subj","Contents","RC","NM","V","DV","TU"],
+                                    $"第 {page.Number} 页批注 {++index}", (text, location) => Append(text, location, preview, evidence));
+                            }
                         }
                     }
                     goto default;
@@ -80,17 +97,83 @@ internal static class ContentInspection
                     if (!tools.CanRender(extension))
                         return new("", evidence, "当前部署缺少该格式的完整扫描和预览能力。");
                     pages = await tools.RenderAsync(source, extension, previewDirectory,
-                        (content, location) => Append(content, location, preview, evidence), ct);
+                        (content, location) => Append(content, location, preview, evidence), MarkIncomplete, ct);
                     break;
             }
 
-            return new(preview.ToString(), evidence, null, pages);
+            return new(preview.ToString(), evidence, incomplete, pages);
         }
         catch (InvalidDataException error) { return new("", evidence, error.Message); }
         catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
         {
             return new("", evidence, "文件无法完整读取，可能已加密、损坏或编码不受支持。");
         }
+    }
+
+    private static void InspectPdfForm(PdfDocument document, Action<string,string> evidence)
+    {
+        if (!document.Structure.Catalog.CatalogDictionary.Data.TryGetValue("AcroForm", out var token)) return;
+        if (ResolvePdf(document, token) is not DictionaryToken form || form.Data.ContainsKey("XFA"))
+            throw new InvalidDataException("暂不支持动态 XFA 表单。");
+        CheckPdfActions(form);
+        if (!form.Data.TryGetValue("Fields", out var fields) || ResolvePdf(document, fields) is not ArrayToken array)
+            throw new InvalidDataException("PDF 表单字段无法读取。");
+        void Visit(IToken field, int depth)
+        {
+            if (depth > 32 || ResolvePdf(document, field) is not DictionaryToken dictionary)
+                throw new InvalidDataException("PDF 表单字段结构无法读取。");
+            CheckPdfActions(dictionary);
+            AppendPdfValues(document, dictionary, ["T","TU","TM","V","DV","Opt","RV"], "PDF 表单字段", evidence);
+            if (!dictionary.Data.TryGetValue("Kids", out var children)) return;
+            if (ResolvePdf(document, children) is not ArrayToken kids)
+                throw new InvalidDataException("PDF 子表单字段无法读取。");
+            foreach (var child in kids.Data) Visit(child, depth + 1);
+        }
+        foreach (var field in array.Data) Visit(field, 0);
+    }
+
+    private static void CheckPdfActions(DictionaryToken dictionary)
+    {
+        if (new[] { "A", "AA", "JS", "AF", "FS", "RichMediaContent" }.Any(dictionary.Data.ContainsKey))
+            throw new InvalidDataException("PDF 含交互动作、附件或活动内容。");
+    }
+
+    private static IToken ResolvePdf(PdfDocument document, IToken token)
+    {
+        for (int i = 0; token is IndirectReferenceToken reference; i++)
+        {
+            if (i >= 32) throw new InvalidDataException("PDF 对象引用无法读取。");
+            token = document.Structure.GetObject(reference.Data).Data;
+        }
+        return token;
+    }
+
+    private static void AppendPdfValues(PdfDocument document, DictionaryToken dictionary, string[] keys,
+        string location, Action<string,string> evidence)
+    {
+        void Visit(IToken token, string label, int depth)
+        {
+            if (depth > 32) throw new InvalidDataException("PDF 字段内容无法读取。");
+            switch (ResolvePdf(document, token))
+            {
+                case StringToken text: evidence(text.Data, label); break;
+                case HexToken hex: evidence(hex.Data, label); break;
+                case NameToken name: evidence(name.Data, label); break;
+                case ArrayToken array:
+                    foreach (var item in array.Data) Visit(item, label, depth + 1);
+                    break;
+                case NumericToken:
+                case BooleanToken:
+                case NullToken:
+                    break;
+                default: throw new InvalidDataException("PDF 含当前无法读取的复杂批注或表单字段。");
+            }
+        }
+        foreach (var key in keys)
+            if (dictionary.Data.TryGetValue(key, out var token)) Visit(token, $"{location}（{key switch {
+                "T" => "名称或作者", "Subj" => "主题", "Contents" => "内容", "RC" or "RV" => "富文本",
+                "V" => "当前值", "DV" => "默认值", "TU" => "说明", "TM" => "映射名称", "Opt" => "可选值",
+                _ => "标识" }}）", 0);
     }
 
     private static void InspectHtml(string source, StringBuilder preview, List<Finding> evidence)

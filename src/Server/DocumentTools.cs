@@ -18,7 +18,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
     };
 
     internal async Task<int> RenderAsync(string original, string extension, string previewDirectory,
-        Action<string,string> evidence, CancellationToken ct)
+        Action<string,string> evidence, Action<string> incomplete, CancellationToken ct)
     {
         string work = Path.Combine(previewDirectory, "work");
         Directory.CreateDirectory(work);
@@ -26,9 +26,10 @@ internal sealed class DocumentTools(IConfiguration configuration)
         {
             string source = Path.Combine(work, "source" + extension);
             File.Copy(original, source);
+            var embeddedImages = new List<(string Path, string Location)>();
             if (extension is ".docx" or ".xlsx" or ".pptx")
             {
-                InspectOffice(source, evidence);
+                InspectOffice(source, work, evidence, incomplete, embeddedImages);
                 var profile = new Uri(Path.Combine(work, "profile") + Path.DirectorySeparatorChar).AbsoluteUri;
                 await RunAsync("OfficeConvert", [
                     "-env:UserInstallation=" + profile, "--headless", "--norestore",
@@ -50,16 +51,36 @@ internal sealed class DocumentTools(IConfiguration configuration)
                 images = [source];
             }
             if (images.Length is 0 or > 128) throw new InvalidDataException("预览页数为空或超过上限。");
+            // Preserve rendered pages if OCR cannot complete, without granting approval.
             for (int page = 0; page < images.Length; page++)
             {
-                var output = Path.Combine(work, $"ocr-{page}");
-                await RunAsync("Ocr", [images[page], output, "-l", "chi_sim+eng", "tsv"], ct);
-                string recognized = ReadOcr(output + ".tsv");
-                if (string.IsNullOrWhiteSpace(recognized) && extension is (".png" or ".jpg" or ".jpeg"))
-                    throw new InvalidDataException("图像中未取得可供核验的 OCR 文本。");
-                evidence(recognized, $"第 {page + 1} 页 OCR");
-                File.Move(images[page], Path.Combine(previewDirectory, $"{page + 1}.image"));
+                var target = Path.Combine(previewDirectory, $"{page + 1}.image");
+                File.Move(images[page], target);
+                images[page] = target;
             }
+            int sequence = 0;
+            async Task InspectImage(string path, string location, bool requireText)
+            {
+                var output = Path.Combine(work, $"ocr-{sequence++}");
+                try
+                {
+                    await RunAsync("Ocr", [path, output, "-l", "chi_sim+eng", "tsv"], ct);
+                    string recognized = ReadOcr(output + ".tsv", out bool uncertain);
+                    if (uncertain) incomplete($"{location}：部分文字识别置信度不足。");
+                    if (requireText && string.IsNullOrWhiteSpace(recognized))
+                        incomplete($"{location}：未取得可供核验的 OCR 文本。");
+                    if (!string.IsNullOrWhiteSpace(recognized)) evidence(recognized, location);
+                }
+                catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
+                {
+                    incomplete($"{location}：OCR 检测未完成。");
+                }
+            }
+            for (int page = 0; page < images.Length; page++)
+                await InspectImage(images[page], $"第 {page + 1} 页 OCR", extension is ".png" or ".jpg" or ".jpeg");
+            // Also inspect original images, including those cropped or hidden in the printed view.
+            foreach (var item in embeddedImages)
+                await InspectImage(item.Path, $"Office 内嵌图片：{item.Location}", false);
             return images.Length;
         }
         finally { Directory.Delete(work, recursive: true); }
@@ -129,8 +150,9 @@ internal sealed class DocumentTools(IConfiguration configuration)
             throw new InvalidDataException("图像内容与支持的文件类型不符。");
     }
 
-    private static string ReadOcr(string path)
+    private static string ReadOcr(string path, out bool uncertain)
     {
+        uncertain = false;
         if (new FileInfo(path).Length > 4 * 1024 * 1024) throw new InvalidDataException("OCR 结果超限。");
         var text = new StringBuilder();
         foreach (var line in File.ReadLines(path, Encoding.UTF8).Skip(1))
@@ -139,14 +161,15 @@ internal sealed class DocumentTools(IConfiguration configuration)
             if (fields.Length != 12 || fields[11].Length == 0) continue;
             if (!double.TryParse(fields[10], NumberStyles.Float, CultureInfo.InvariantCulture, out var confidence) ||
                 confidence < 55)
-                throw new InvalidDataException("存在无法可靠识别的图像内容。");
+                uncertain = true;
             // OCR 会将相邻中文拆分成多个词，连续拼接以覆盖跨词的密级标记。
             text.Append(fields[11]);
         }
         return text.ToString();
     }
 
-    private static void InspectOffice(string source, Action<string,string> evidence)
+    private static void InspectOffice(string source, string work, Action<string,string> evidence,
+        Action<string> incomplete, List<(string Path, string Location)> images)
     {
         using var zip = ZipFile.OpenRead(source);
         if (zip.Entries.Count is 0 or > 1500 || zip.Entries.Sum(entry => entry.Length) > 80 * 1024 * 1024)
@@ -164,8 +187,20 @@ internal sealed class DocumentTools(IConfiguration configuration)
             if (!name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) &&
                 !name.EndsWith(".rels", StringComparison.OrdinalIgnoreCase))
             {
-                if (name.Contains("/media/", StringComparison.OrdinalIgnoreCase) ||
-                    !name.StartsWith("docProps/", StringComparison.Ordinal))
+                if (name.Contains("/media/", StringComparison.OrdinalIgnoreCase))
+                {
+                    var extension = Path.GetExtension(name).ToLowerInvariant();
+                    if (extension is ".png" or ".jpg" or ".jpeg")
+                    {
+                        var image = Path.Combine(work, $"embedded-{images.Count}{extension}");
+                        entry.ExtractToFile(image);
+                        ValidateImage(image, extension);
+                        images.Add((image, name));
+                    }
+                    else incomplete($"Office 内嵌图片 {name} 尚不能独立检测。");
+                    continue;
+                }
+                if (!name.StartsWith("docProps/", StringComparison.Ordinal))
                     throw new InvalidDataException("文档含不能逐项核实的内嵌资源。");
                 continue;
             }

@@ -54,11 +54,11 @@ try {
     # No system-wide runtime installation or PATH modification on the target machine.
     $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     $vs= & $vswhere -latest -products '*' -property installationPath
-    $crt=Get-ChildItem (Join-Path $vs 'VC\Redist\MSVC') -Directory |
-        Sort-Object {[version]$_.Name} -Descending |
-        ForEach-Object { Join-Path $_.FullName 'x64\Microsoft.VC143.CRT' } |
-        Where-Object {Test-Path $_} | Select-Object -First 1
-    if (!$crt) { throw '制包机缺少 Microsoft VC143 x64 可再发行运行库' }
+    $crt=Get-ChildItem (Join-Path $vs 'VC\Redist\MSVC') -Directory -Recurse -Filter 'Microsoft.VC*.CRT' |
+        Where-Object {$_.Parent.Name -eq 'x64' -and (Test-Path (Join-Path $_.FullName 'vcruntime140.dll'))} |
+        Sort-Object {(Get-Item (Join-Path $_.FullName 'vcruntime140.dll')).VersionInfo.FileVersionRaw} -Descending |
+        Select-Object -ExpandProperty FullName -First 1
+    if (!$crt) { throw '制包机缺少 x64 Visual C++ 可再发行运行库' }
     foreach($bin in @((Join-Path $officeDest 'program'),(Join-Path $dest 'Poppler\Library\bin'),$ocrDest)) {
         Get-ChildItem $crt -Filter '*.dll' | ForEach-Object {
             if (!(Test-Path (Join-Path $bin $_.Name))) { Copy-Item $_.FullName $bin }

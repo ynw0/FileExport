@@ -198,7 +198,7 @@ internal sealed partial class MainWindow
         var count = Hint("");
         var summary = Hint("请选择一项申请。");
         int page = 0;
-        Button? approveButton = null, rejectButton = null, previewButton = null, previousButton = null, nextButton = null;
+        Button? approveButton = null, rejectButton = null, previewButton = null, previousButton = null, nextButton = null, textButton = null, imageButton = null;
         var opened = new HashSet<(Guid Request, Guid File)>();
 
         void Update()
@@ -207,7 +207,9 @@ internal sealed partial class MainWindow
             var file = files.SelectedItem as FileRow;
             if (approveButton is not null) approveButton.IsEnabled = row?.Status == "Review";
             if (rejectButton is not null) rejectButton.IsEnabled = row?.Status is "Review" or "ScanBlocked";
-            if (previewButton is not null) previewButton.IsEnabled = file?.ScanStatus == "Complete";
+            if (previewButton is not null) previewButton.IsEnabled = file is not null && (file.ScanStatus == "Complete" || file.PreviewPages > 0);
+            if (textButton is not null) textButton.IsEnabled = page > 0;
+            if (imageButton is not null) imageButton.IsEnabled = page > 0;
             if (previousButton is not null) previousButton.IsEnabled = page > 1;
             if (nextButton is not null) nextButton.IsEnabled = page > 0 && page < (file?.PreviewPages ?? 0);
             summary.Text = row is null ? "请选择一项申请。" : row.Status == "ScanBlocked" ?
@@ -254,9 +256,23 @@ internal sealed partial class MainWindow
         }
         previewButton = Button("查看文件", async () =>
         {
-            if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow { ScanStatus: "Complete" } selected) return;
+            if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow selected ||
+                (selected.ScanStatus != "Complete" && selected.PreviewPages == 0)) return;
             preview.Text = await api.GetTextAsync($"reviews/{row.Id:D}/files/{selected.Id:D}/preview");
             await OpenPage(1); opened.Add((row.Id, selected.Id));
+        });
+        textButton = Button("查看文字与批注", () =>
+        {
+            image.Visibility = Visibility.Collapsed; preview.Visibility = Visibility.Visible;
+            return Task.CompletedTask;
+        });
+        imageButton = Button("查看页面", () =>
+        {
+            if (page > 0 && image.Source is not null)
+            {
+                image.Visibility = Visibility.Visible; preview.Visibility = Visibility.Collapsed;
+            }
+            return Task.CompletedTask;
         });
         previousButton = Button("上一页", () => OpenPage(page - 1));
         nextButton = Button("下一页", () => OpenPage(page + 1));
@@ -281,7 +297,8 @@ internal sealed partial class MainWindow
         var split = new GridSplitter { Width = 5, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch, Background = Brush("Line"), ResizeBehavior = GridResizeBehavior.PreviousAndNext };
         Grid.SetColumn(split,1); lower.Children.Add(split);
         var previewArea = new DockPanel { Margin = new Thickness(8,0,0,0) };
-        var tools = Form(Label("文件预览与检测结果"), evidenceScroll, Row(previousButton, pageIndicator, nextButton));
+        var tools = Form(Label("文件预览与检测结果"), evidenceScroll,
+            Row(imageButton, textButton), Row(previousButton, pageIndicator, nextButton));
         tools.Margin = new Thickness(0); DockPanel.SetDock(tools,Dock.Top); previewArea.Children.Add(tools);
         var content = new Grid(); content.Children.Add(preview); content.Children.Add(Scroll(image));
         // The image viewport must not cover the text preview when no image is loaded.
