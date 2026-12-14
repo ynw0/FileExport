@@ -9,11 +9,11 @@ using FileExport.Diagnostics;
 
 namespace FileExport.StationService;
 
-internal sealed record UsbProvisioningRequest(string Action, string DeviceInstanceId);
+internal sealed record UsbProvisioningRequest(string Action, string DeviceInstanceId, uint? DeviceNode = null);
 internal sealed record UsbProvisioningReply(bool Ok, string? Error = null);
 internal sealed class UsbProvisioningException(string message) : IOException(message);
 
-// 系统特权仅限选中 USB 存储设备的驱动配置；不具备业务文件读取或格式化接口。
+// 由设备服务执行需要系统权限的驱动配置和安全弹出。
 internal sealed class UsbProvisioningWorker(ILogger<UsbProvisioningWorker> logger) : BackgroundService
 {
     internal const string ServiceName = "FileExportUsbProvisioner";
@@ -58,13 +58,15 @@ internal sealed class UsbProvisioningWorker(ILogger<UsbProvisioningWorker> logge
                 {
                     if (request?.Action == "Configure") UsbProvisioning.Configure(request.DeviceInstanceId);
                     else if (request?.Action == "Quarantine") UsbProvisioning.Quarantine(request.DeviceInstanceId);
+                    else if (request is { Action: "Eject", DeviceNode: uint node })
+                        UsbProvisioning.Eject(request.DeviceInstanceId, node, station);
                     else throw new InvalidOperationException("无效的设备配置操作。");
                     result = new(true);
                 }
                 catch (Exception error)
                 {
                     logger.LogWarning("USB 设备配置未完成：{Diagnostic}", DiagnosticLogProvider.DescribeException(error));
-                    result = new(false, error is UsbConfigurationException ? error.Message :
+                    result = new(false, error is IOException ? error.Message :
                         error is System.ComponentModel.Win32Exception native ? $"Windows 错误 {native.NativeErrorCode}" :
                         $"{error.GetType().Name} (0x{error.HResult:X8})");
                 }
@@ -83,7 +85,9 @@ internal static class UsbProvisioningClient
     internal static Task ConfigureAsync(string instance, CancellationToken ct) => SendAsync("Configure", instance, ct);
     internal static Task QuarantineAsync(string instance, CancellationToken ct) => SendAsync("Quarantine", instance, ct);
 
-    private static async Task SendAsync(string action, string instance, CancellationToken ct)
+    internal static Task EjectAsync(string instance, uint node, CancellationToken ct) => SendAsync("Eject", instance, ct, node);
+
+    private static async Task SendAsync(string action, string instance, CancellationToken ct, uint? node = null)
     {
         using var pipe = new NamedPipeClientStream(".", UsbProvisioningWorker.PipeName,
             PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
@@ -93,7 +97,7 @@ internal static class UsbProvisioningClient
         if (owner is not SecurityIdentifier sid || !sid.IsWellKnown(WellKnownSidType.LocalSystemSid))
             throw new IOException("无法验证设备配置服务身份。");
         pipe.ReadMode = PipeTransmissionMode.Message;
-        await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new UsbProvisioningRequest(action, instance)), ct);
+        await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new UsbProvisioningRequest(action, instance, node)), ct);
         var buffer = new byte[8192];
         var length = await pipe.ReadAsync(buffer, ct);
         if (length == 0 || !pipe.IsMessageComplete) throw new IOException("设备配置服务未返回完整结果。");

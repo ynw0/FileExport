@@ -43,6 +43,8 @@ internal static class RequestApi
         var reviews = UserRoutes(app, "/reviews");
         reviews.MapGet("/", (HttpContext http, RequestStore store, CancellationToken ct) =>
             store.ListAsync(User(http), true, ct));
+        reviews.MapGet("/{id:guid}/files/{fileId:guid}/download", (HttpContext http, Guid id, Guid fileId,
+            RequestStore store, CancellationToken ct) => store.DownloadAsync(User(http), id, fileId, ct));
         reviews.MapGet("/{id:guid}/files/{fileId:guid}/preview", (HttpContext http, Guid id, Guid fileId,
             RequestStore store, CancellationToken ct, string? member, bool? catalog, bool? sheets) =>
                 store.PreviewAsync(User(http), id, fileId, null, ct, member, catalog == true, sheets == true));

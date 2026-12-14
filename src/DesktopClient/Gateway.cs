@@ -133,7 +133,24 @@ internal sealed class Gateway(Uri address) : IDisposable
         return await SendAsync(message);
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, bool streamingUpload = false)
+    internal async Task DownloadAsync(Guid request, FileRow file, string target)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Get, $"reviews/{request:D}/files/{file.Id:D}/download");
+        using var response = await SendAsync(message, streamResponse: true);
+        var temporary = Path.Combine(Path.GetDirectoryName(target)!, Guid.NewGuid().ToString("N") + ".part");
+        try
+        {
+            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await response.Content.CopyToAsync(output);
+                if (output.Length != file.Length) throw new IOException("下载不完整，请重试。");
+            }
+            File.Move(temporary, target, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, bool streamingUpload = false, bool streamResponse = false)
     {
         if (Token is not null) message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
         using var deadline = streamingUpload ? null : new CancellationTokenSource(TimeSpan.FromMinutes(5));
@@ -141,7 +158,8 @@ internal sealed class Gateway(Uri address) : IDisposable
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            response = await http.SendAsync(message, deadline?.Token ?? CancellationToken.None);
+            var completion = streamResponse ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead;
+            response = await http.SendAsync(message, completion, deadline?.Token ?? CancellationToken.None);
             ClientDiagnostics.Write("API 响应", $"{message.Method} {message.RequestUri?.OriginalString.Split('?')[0]} {(int)response.StatusCode}，{clock.ElapsedMilliseconds} ms");
         }
         catch (Exception error) { ClientDiagnostics.Write("API 连接失败", error.GetType().Name); throw; }
@@ -212,6 +230,7 @@ internal sealed record AuditRow(DateTime Time, string Action, Guid? Request, str
     public string FileNames => string.Join("、", Files);
     public string Description => Action switch
     {
+        "ReviewDownload" => "审批人请求下载原件",
         "Bind" => "绑定专用盘", "Release" => "解除绑定", "ReportLost" => "挂失",
         "Quarantine" => "隔离退役", "FileContentPurged" => "清理到期内容", _ => Action
     };

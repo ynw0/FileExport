@@ -55,7 +55,7 @@ internal sealed class StationCoordinator
                 if (current.Binding.State != MediaState.Available) return "当前 U 盘有未完成的任务，不能弹出。";
                 try
                 {
-                    bridge.EjectIdle(current.Binding.DeviceInstanceId, current.Binding.HardwareSerial, ct);
+                    await bridge.EjectIdleAsync(current.Binding.DeviceInstanceId, current.Binding.HardwareSerial, ct);
                     return "已安全弹出 U 盘，可以拔出。";
                 }
                 catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -326,7 +326,7 @@ internal sealed class StationCoordinator
             case "Ejected":
                 await SendDeliveryAsync(pending.Id, "Ejected", null, ct);
                 Finish(pending);
-                return "文件外发已完成，请使用完成后及时归还该 U 盘。";
+                return "文件外发已完成，U 盘已安全弹出。请使用完成后及时归还该 U 盘。";
             case "PartialReported":
                 await SendDeliveryAsync(pending.Id, "Uncertain", null, ct);
                 Finish(pending);

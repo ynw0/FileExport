@@ -89,6 +89,7 @@ internal sealed partial class MainWindow
                     transferMessage.Text = status.Text;
                 }
                 finally { finished=true;progressWindow.Close();transferProgress.Visibility = Visibility.Collapsed; }
+                ShowEjectResult(status.Text);
                 await Refresh();
             });
         table.SelectionChanged += (_, _) => UpdateExport();
@@ -96,8 +97,14 @@ internal sealed partial class MainWindow
         {
             status.Text = await Gateway.StationAsync(new { action = "Eject" });
             transferMessage.Text = status.Text;
+            ShowEjectResult(status.Text);
             await Refresh();
         });
+        void ShowEjectResult(string result)
+        {
+            if (result.StartsWith("文件外发已完成", StringComparison.Ordinal))
+                MessageBox.Show(this, result, "外发完成", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
         UpdateExport();
         var view = ListPage(Form(Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", () => CheckMedia(true)), ejectButton),
             transferProgress, transferMessage, Label("可领取申请")), table, Row(exportButton,empty));

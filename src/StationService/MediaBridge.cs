@@ -38,13 +38,14 @@ internal sealed class MediaBridge(string stationData) : IDisposable
         string format, CancellationToken ct, Action<int, string>? progress = null) =>
         media.InitializeSelectedMedia(instance, serial, capacityBytes, format, ct, progress);
 
-    internal void EjectIdle(string instance, string serial,CancellationToken ct) => media.EjectIdle(instance, serial,ct);
+    internal Task EjectIdleAsync(string instance, string serial, CancellationToken ct) =>
+        media.EjectIdleAsync(instance, serial, UsbProvisioningClient.EjectAsync, ct);
     internal void ReleaseIdleHandle() => media.ReleaseIdleHandle();
     internal bool SamplePhysicalRemoval() => media.SamplePhysicalRemoval();
     internal bool EjectWasConfirmed(Guid job,string instance,string serial,string attachment) => media.EjectWasConfirmed(job,instance,serial,attachment);
     internal bool EjectDevicePresent(Guid job,string instance,string serial,string attachment) => media.EjectDevicePresent(job,instance,serial,attachment);
 
-    internal Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct, Action<int,string>? progress = null)
+    internal async Task<BridgeReply> ExecuteAsync(BridgeOperation operation, CancellationToken ct, Action<int,string>? progress = null)
     {
         // 底层 USB 命令有独立的传输超时；不因整个大文件操作持续超过固定时长而中断。
         if (operation.Action == "Observe")
@@ -52,8 +53,8 @@ internal sealed class MediaBridge(string stationData) : IDisposable
             if (string.IsNullOrEmpty(operation.DeviceInstanceId))
                 throw new InvalidDataException("缺少已绑定盘的设备实例。");
             var observation = media.Observe(operation.DeviceInstanceId, operation.Job,ct);
-            return Task.FromResult(new BridgeReply(true, observation.Attachment, observation.Media,
-                observation.InitializedEmpty, null, observation.FileSystem));
+            return new BridgeReply(true, observation.Attachment, observation.Media,
+                observation.InitializedEmpty, null, observation.FileSystem);
         }
 
         if (operation.Job is not Guid job || operation.DeviceInstanceId is not { Length: > 0 } instance ||
@@ -66,9 +67,9 @@ internal sealed class MediaBridge(string stationData) : IDisposable
                     file.Length, file.Sha256)).ToArray()
                     ?? throw new InvalidDataException("缺少服务器批准的写入清单。");
                 var written = media.Write(job, instance, serial, attachment, files, ct, progress);
-                return Task.FromResult(new BridgeReply(written.Complete, null, null, false, written.VerifiedFiles));
+                return new BridgeReply(written.Complete, null, null, false, written.VerifiedFiles);
             case "Eject":
-                media.Eject(job, instance, serial, attachment, ct);
+                await media.EjectAsync(job, instance, serial, attachment, UsbProvisioningClient.EjectAsync, ct);
                 break;
             case "Clean":
                 media.Clean(job, instance, serial, attachment, ct);
@@ -76,7 +77,7 @@ internal sealed class MediaBridge(string stationData) : IDisposable
             default:
                 throw new InvalidDataException("无效的受控介质操作。");
         }
-        return Task.FromResult(new BridgeReply(true, null, null, false, null));
+        return new BridgeReply(true, null, null, false, null);
     }
 
     public void Dispose() => media.Dispose();

@@ -21,6 +21,15 @@ public static class UsbProvisioning
     private const int NoMoreItems = 259;
     private static readonly string[] InterfaceIds = ["{6F4E4C50-1A60-4C67-A5EB-40FE2143CB40}"];
 
+    public static void Eject(string instance, uint node, System.Security.Principal.SecurityIdentifier station)
+    {
+        // 输出服务关闭句柄后，重新确认同一设备仍处于本次连接。
+        var device = DeviceDiscovery.FindPrivate(instance, station);
+        if (device is null || device.DevNode != node)
+            throw new IOException("专用盘已断开或连接已变化，请核对原设备。");
+        DeviceDiscovery.Eject(device.DevNode);
+    }
+
     public static IReadOnlyList<BindingCandidate> ListCandidates(Action<string>? diagnostic = null)
     {
         DeviceDiscovery.EnsureStandardStorageDisabled();

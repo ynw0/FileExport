@@ -239,7 +239,8 @@ public sealed class PrivateUsbMedia : IDisposable
     // Status probes do not need to retain an exclusive handle on an available disk.
     public void ReleaseIdleHandle() => CloseAttachment();
 
-    public void EjectIdle(string instance, string serial,CancellationToken ct)
+    public async Task EjectIdleAsync(string instance, string serial,
+        Func<string, uint, CancellationToken, Task> eject, CancellationToken ct)
     {
         var device = DeviceDiscovery.FindPrivate(instance, serviceSid)
             ?? throw new IOException("未检测到已绑定的 U 盘，或设备已经弹出。");
@@ -252,10 +253,11 @@ public sealed class PrivateUsbMedia : IDisposable
                 throw new IOException("U 盘身份与绑定记录不一致。");
             disk.Flush();
         }
-        DeviceDiscovery.Eject(device.DevNode);
+        await eject(instance, device.DevNode, ct);
     }
 
-    public void Eject(Guid job, string instance, string serial, string attachment, CancellationToken ct)
+    public async Task EjectAsync(Guid job, string instance, string serial, string attachment,
+        Func<string, uint, CancellationToken, Task> eject, CancellationToken ct)
     {
         var existing = ReadLedger();
         if (existing is { Ejected: true } && existing.Job == job &&
@@ -305,7 +307,7 @@ public sealed class PrivateUsbMedia : IDisposable
 
         // Do not reopen the device after a Windows veto. Retry revalidates the
         // durable write record, and leaves the device free for Windows eject.
-        DeviceDiscovery.Eject(node);
+        await eject(instance, node, ct);
         pending=pending with {Ejected=true,ConnectedAfterEject=false};
         SaveLedger(pending);
         // The independent monitor may also sample this ledger. Never overwrite

@@ -327,7 +327,35 @@ internal sealed partial class MainWindow
                 selected.Name, selected.PreviewPages, selected.ScanMessage, matchedKeywords: Markers(selected));
         }
         previewButton = Button("查看文件", PreviewFile);
-        files.MouseDoubleClick += async (_, _) => { if (previewButton.IsEnabled) await RunAsync(PreviewFile); };
+        // 文件名单击预览，下载单独操作，读取点击行而非上一次选中的行。
+        var download = new FrameworkElementFactory(typeof(Button));
+        download.SetValue(ContentControl.ContentProperty, "下载");
+        download.AddHandler(System.Windows.Controls.Button.ClickEvent, new RoutedEventHandler(async (sender, e) =>
+        {
+            e.Handled = true;
+            if (sender is not Button { DataContext: FileRow file } || reviews.SelectedItem is not RequestRow row) return;
+            files.SelectedItem = file;
+            var save = new SaveFileDialog { FileName = file.Name, OverwritePrompt = true };
+            if (save.ShowDialog(this) != true) return;
+            await RunAsync(async () =>
+            {
+                await api.DownloadAsync(row.Id, file, save.FileName);
+                status.Text = $"已下载到 {save.FileName}";
+            });
+        }));
+        files.Columns.Add(new DataGridTemplateColumn { Header = "操作", Width = 90,
+            CellTemplate = new DataTemplate { VisualTree = download } });
+        var fileNameStyle = new Style(typeof(DataGridCell));
+        fileNameStyle.Setters.Add(new Setter(CursorProperty, System.Windows.Input.Cursors.Hand));
+        fileNameStyle.Setters.Add(new EventSetter(MouseLeftButtonUpEvent, new System.Windows.Input.MouseButtonEventHandler(
+            async (sender, _) =>
+            {
+                if (sender is not DataGridCell { DataContext: FileRow file }) return;
+                files.SelectedItem = file;
+                if (previewButton.IsEnabled) await RunAsync(PreviewFile);
+                else status.Text = file.ScanMessage ?? "该文件没有可用预览。";
+            })));
+        files.Columns[0].CellStyle = fileNameStyle;
         async Task Decide(bool approve)
         {
             if (reviews.SelectedItem is not RequestRow row) return;

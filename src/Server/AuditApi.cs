@@ -18,12 +18,12 @@ internal static class AuditApi
         await using var command = connection.Command(null, """
             WITH events AS (
                 SELECT e.id,0 source,e.occurred_at,e.action,e.request_id,e.actor_id,d.station_id,b.asset_tag,
-                       e.delivery_id,NULL::text reason
+                       e.delivery_id,NULL::text reason,e.file_id
                 FROM workflow_audit e LEFT JOIN delivery d ON d.id=e.delivery_id
                     LEFT JOIN media_binding b ON b.id=d.binding_id
                 WHERE e.occurred_at >= $1
                 UNION ALL
-                SELECT a.id,1,a.occurred_at,a.action,d.request_id,a.operator_id,b.station_id,b.asset_tag,d.id,a.reason
+                SELECT a.id,1,a.occurred_at,a.action,d.request_id,a.operator_id,b.station_id,b.asset_tag,d.id,a.reason,NULL::uuid
                 FROM binding_audit a JOIN media_binding b ON b.id=a.binding_id
                 LEFT JOIN LATERAL (
                     SELECT id,request_id FROM delivery WHERE binding_id=b.id AND started_at<=a.occurred_at
@@ -35,7 +35,8 @@ internal static class AuditApi
             FROM events e LEFT JOIN app_user u ON u.id=e.actor_id
             CROSS JOIN LATERAL (
                 SELECT ARRAY(SELECT f.file_name FROM delivery_item i JOIN request_file f ON f.id=i.file_id
-                    WHERE i.delivery_id=e.delivery_id AND i.verified_at<=e.occurred_at ORDER BY f.file_name) names
+                    WHERE i.delivery_id=e.delivery_id AND i.verified_at<=e.occurred_at
+                    UNION ALL SELECT file_name FROM request_file WHERE id=e.file_id ORDER BY 1) names
             ) items
             WHERE ($2='' OR u.login=$2) AND ($3='' OR e.asset_tag=$3)
               AND ($4='' OR $4=ANY(items.names))

@@ -297,6 +297,44 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             extension switch { ".jpg" or ".jpeg" => "image/jpeg", ".bmp" => "image/bmp", _ => "image/png" });
     }
 
+    internal async Task<IResult> DownloadAsync(Actor actor, Guid id, Guid fileId, CancellationToken ct)
+    {
+        if (!actor.Has("Approver")) return Results.StatusCode(403);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using var query = connection.Command(tx, """
+            SELECT f.storage_id, f.file_name, f.length
+            FROM export_request r JOIN request_file f ON f.request_id=r.id
+            WHERE r.id=$1 AND f.id=$2 AND r.reviewer_id=$3 AND r.status='Review'
+              AND r.purge_started_at IS NULL FOR SHARE OF r
+            """, id, fileId, actor.Id);
+        await using var reader = await query.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return Results.NotFound();
+        var path = files.Original(reader.GetGuid(0));
+        var name = reader.GetString(1);
+        var length = reader.GetInt64(2);
+        await reader.DisposeAsync();
+        FileStream stream;
+        try { stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete); }
+        catch (FileNotFoundException) { return Results.NotFound(); }
+        try
+        {
+            if (stream.Length != length) throw new InvalidDataException("原件长度与申请记录不符。");
+            // 记录下载授权，传输交给 HTTP 响应流，避免大文件占用数据库事务。
+            await using var audit = connection.Command(tx, """
+                INSERT INTO workflow_audit(request_id,actor_id,action,file_id) VALUES($1,$2,'ReviewDownload',$3)
+                """, id, actor.Id, fileId);
+            await audit.ExecuteNonQueryAsync(ct);
+            await tx.CommitAsync(ct);
+            return Results.File(stream, "application/octet-stream", name);
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
+    }
+
     private static IResult OpenPreview(string path, string contentType)
     {
         // 已打开的预览可正常读完，同时允许留存任务移除过期路径。

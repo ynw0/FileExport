@@ -90,7 +90,7 @@ function retireDialog(row,action){
  d.append(form);document.body.append(d);d.onclose=()=>d.remove();
  form.onsubmit=async e=>{e.preventDefault();if(!reason.value.trim()){err.textContent="请填写处置原因。";return}save.disabled=true;try{await api("/media-management/"+row.stationId+"/"+row.bindingId+"/retire","POST",{operationId,action,expectedState:row.state,reason:reason.value.trim()});d.close();await navigate("media");notice("介质处置已完成。")}catch(e){err.textContent=e.message}finally{save.disabled=false}};d.showModal();
 }
-const auditLabels={Submit:"提交申请",Review:"进入审批",ScanBlocked:"检测未完成",Approve:"批准",Reject:"驳回",Cancel:"撤销",CancelRequested:"请求撤销",Writing:"写入文件",ReadyToEject:"等待弹出",Delivered:"已交付",NeedsReview:"待核对",Bind:"绑定",Release:"解除绑定",ReportLost:"挂失",Quarantine:"隔离退役",FileContentPurged:"清理到期文件"};
+const auditLabels={ReviewDownload:"审批人请求下载原件",Submit:"提交申请",Review:"进入审批",ScanBlocked:"检测未完成",Approve:"批准",Reject:"驳回",Cancel:"撤销",CancelRequested:"请求撤销",Writing:"写入文件",ReadyToEject:"等待弹出",Delivered:"已交付",NeedsReview:"待核对",Bind:"绑定",Release:"解除绑定",ReportLost:"挂失",Quarantine:"隔离退役",FileContentPurged:"清理到期文件"};
 async function audit(root){
  const date=el("input"),person=el("input"),asset=el("input"),file=el("input"),results=el("div");
  date.type="date";for(const [input,label] of [[date,"起始日期"],[person,"人员账号"],[asset,"介质编号"],[file,"文件名"]]){input.placeholder=label;input.setAttribute("aria-label",label)}
