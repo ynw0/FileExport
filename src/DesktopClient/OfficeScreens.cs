@@ -108,7 +108,7 @@ internal sealed partial class MainWindow
                 scanOnline == false ? "检测任务可能无法继续，请联系管理员检查服务。" : "请刷新申请列表重新获取服务状态。";
             var selected = requests.SelectedItem as RequestRow;
             selectedWorkflow.Text = selected is null ? "选择一项申请查看当前进度。" :
-                $"{selected.Number}\n当前状态：{selected.State}\\n接收方：{selected.Recipient}\\n文件数量：{selected.FileCount}";
+                $"{selected.Number}\n当前状态：{selected.State}\n接收方：{selected.Recipient}\n文件数量：{selected.FileCount}";
             recentRequests.Children.Clear();
             foreach (var item in all.OrderByDescending(r => r.CreatedAt).Take(4))
             {
