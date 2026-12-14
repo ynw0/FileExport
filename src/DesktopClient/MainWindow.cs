@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Diagnostics;
+using System.Windows.Shapes;
 
 namespace FileExport.DesktopClient;
 
@@ -9,8 +10,13 @@ internal sealed partial class MainWindow : Window
 {
     private readonly Gateway api;
     private readonly bool station;
-    private readonly DockPanel root = new() { Margin = new Thickness(14) };
-    private readonly DockPanel header = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, 10) };
+    private readonly Grid root = new();
+    private readonly Grid body = new();
+    private readonly DockPanel header = new() { LastChildFill = true, Background = Brushes.White };
+    private readonly StackPanel sidebar = new() { Background = Brush("Sidebar"), Padding = new Thickness(12, 16, 12, 14) };
+    private readonly Grid contentHost = new() { Background = Brush("Canvas") };
+    private readonly List<Button> navigationButtons = [];
+    private Button? notificationNavButton;
     private readonly ProgressBar bindingProgress = new() { Minimum = 0, Maximum = 6, Height = 7,
         Visibility = Visibility.Collapsed, Margin = new Thickness(8, 0, 8, 0) };
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
@@ -25,33 +31,65 @@ internal sealed partial class MainWindow : Window
     {
         this.api = api;
         this.station = station;
-        Title = station ? "文件外发 · 输出端" : "文件外发 · 办公端";
-        Width = 1200;
-        Height = 800;
-        MinWidth = 900;
-        MinHeight = 600;
+        Title = station ? "文件外发管控系统 · 输出终端" : "文件外发管控系统 · 办公终端";
+        Width = 1480;
+        Height = 920;
+        MinWidth = 1180;
+        MinHeight = 760;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = new FontFamily("Microsoft YaHei UI");
-        FontSize = 15;
+        FontSize = 14;
         Foreground = Brush("Ink");
-        Background = new SolidColorBrush(Color.FromRgb(244, 246, 248));
-        Content = root;
-        DockPanel.SetDock(header, Dock.Top);
-        var footer = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+        Background = Brush("Canvas");
+
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(58) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        header.Margin = new Thickness(0);
+        header.Padding = new Thickness(22, 0, 20, 0);
+        header.BorderBrush = Brush("Line");
+        header.BorderThickness = new Thickness(0, 0, 0, 1);
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(184) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        sidebar.VerticalAlignment = VerticalAlignment.Stretch;
+        Grid.SetColumn(sidebar, 0);
+        Grid.SetColumn(contentHost, 1);
+        body.Children.Add(sidebar);
+        body.Children.Add(contentHost);
+
+        var footer = new Border
+        {
+            Background = Brushes.White,
+            BorderBrush = Brush("Line"),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(18, 5, 18, 5)
+        };
+        var footerGrid = new Grid();
+        footerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        footerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         bindingProgress.Style = (Style)FindResource("BindingProgress");
-        footer.Children.Add(bindingProgress);
-        footer.Children.Add(new Border { BorderBrush = Brush("Line"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(8, 4, 8, 4), Child = status });
-        DockPanel.SetDock(footer, Dock.Bottom);
+        bindingProgress.Margin = new Thickness(0, 0, 0, 5);
+        status.Margin = new Thickness(0);
+        status.FontSize = 12;
+        status.Foreground = Brush("Muted");
+        Grid.SetRow(bindingProgress, 0);
+        Grid.SetRow(status, 1);
+        footerGrid.Children.Add(bindingProgress);
+        footerGrid.Children.Add(status);
+        footer.Child = footerGrid;
+        Grid.SetRow(header, 0);
+        Grid.SetRow(body, 1);
+        Grid.SetRow(footer, 2);
         root.Children.Add(header);
+        root.Children.Add(body);
         root.Children.Add(footer);
+        Content = root;
+
         alerts.Tick += async (_, _) =>
         {
             if (busy || polling || notificationTab is not { } tab || api.Token is null) return;
             polling = true;
-            try
-            {
-                await RefreshNotificationCountAsync(tab);
-            }
+            try { await RefreshNotificationCountAsync(tab); }
             catch (System.IO.IOException) { }
             catch (System.Net.Http.HttpRequestException) { }
             catch (TaskCanceledException) { }
@@ -65,17 +103,42 @@ internal sealed partial class MainWindow : Window
     {
         alerts.Stop();
         notificationTab = null;
+        notificationNavButton = null;
         tray?.Dispose();
         tray = null;
         lastAlert = default;
         updateNotifications = null;
-        header.Children.Clear();
+        sidebar.Children.Clear();
+        sidebar.Visibility = Visibility.Collapsed;
+        body.ColumnDefinitions[0].Width = new GridLength(0);
         status.Text = "";
-        var login = new TextBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42, MaxLength = 120 };
-        var password = new PasswordBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42, MaxLength = 256 };
-        var panel = Form(PageHeading(station ? "登录输出端" : "登录办公端",
-                station ? "领取已审批文件，或管理本机外发专用 U 盘。" : "提交外发申请、处理审批和查看通知。"),
-            Label("账号"), login, Label("密码"), password);
+        header.Children.Clear();
+
+        var brand = BrandBlock();
+        header.Children.Add(brand);
+        var context = new TextBlock
+        {
+            Text = "企业数据安全  ·  文件合规外发",
+            Foreground = Brush("Muted"),
+            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 13
+        };
+        DockPanel.SetDock(context, Dock.Right);
+        header.Children.Add(context);
+
+        var login = new TextBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 120 };
+        var password = new PasswordBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 256 };
+        var form = new StackPanel { Margin = new Thickness(0) };
+        form.Children.Add(new TextBlock { Text = station ? "输出终端登录" : "办公终端登录", FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
+        form.Children.Add(new TextBlock
+        {
+            Text = station ? "登录后领取已审批文件，管理本机专用 U 盘。" : "登录后提交外发申请、处理审批并查看检测结果。",
+            Foreground = Brush("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 24)
+        });
+        form.Children.Add(Label("账号"));
+        form.Children.Add(login);
+        form.Children.Add(Label("密码"));
+        form.Children.Add(password);
         var submit = Button("登录", async () =>
         {
             var credentials = password.Password;
@@ -87,12 +150,71 @@ internal sealed partial class MainWindow : Window
         });
         submit.IsDefault = true;
         submit.HorizontalAlignment = HorizontalAlignment.Stretch;
-        submit.Margin = new Thickness(0, 18, 0, 6);
-        submit.MinHeight = 42;
-        panel.Children.Add(submit);
-        panel.Children.Add(Button("打开诊断日志", OpenClientLogs));
-        var card = new Border { Background = Brushes.White, BorderBrush = Brush("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(2), Padding = new Thickness(22), Width = 430, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = panel };
-        SetPage(card);
+        submit.Margin = new Thickness(0, 18, 0, 8);
+        submit.MinHeight = 44;
+        form.Children.Add(submit);
+        form.Children.Add(Button("打开诊断日志", OpenClientLogs));
+        var loginCard = Card(form, new Thickness(30), new Thickness(0));
+        loginCard.Width = 440;
+        loginCard.VerticalAlignment = VerticalAlignment.Center;
+        loginCard.Effect = (System.Windows.Media.Effects.DropShadowEffect)FindResource("CardShadow");
+
+        var introContent = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        introContent.Children.Add(new TextBlock { Text = "安全外发，流程清晰", FontSize = 31, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White });
+        introContent.Children.Add(new TextBlock
+        {
+            Text = "从文件申请、内容检测到审批、专用介质输出与归还，全流程留痕。",
+            FontSize = 16, Foreground = new SolidColorBrush(Color.FromRgb(218, 233, 250)),
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 28), MaxWidth = 520
+        });
+        var featureRow = new WrapPanel { Orientation = Orientation.Horizontal };
+        foreach (var item in new[] { "文件内容检测", "分级审批", "专用介质管控", "全程审计" })
+        {
+            featureRow.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(72, 255, 255, 255)),
+                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 8, 8),
+                Child = new TextBlock { Text = item, Foreground = Brushes.White, FontSize = 12 }
+            });
+        }
+        introContent.Children.Add(featureRow);
+        var illustration = new Grid { Height = 190, Margin = new Thickness(0, 34, 0, 0) };
+        illustration.Children.Add(new Border
+        {
+            Width = 270, Height = 150, CornerRadius = new CornerRadius(16),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        illustration.Children.Add(new Border
+        {
+            Width = 150, Height = 118, CornerRadius = new CornerRadius(14),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(120, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Background = new SolidColorBrush(Color.FromArgb(48, 255, 255, 255)),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 145, 0),
+            Child = new TextBlock { Text = "✓", FontSize = 54, FontWeight = FontWeights.Light, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        });
+        introContent.Children.Add(illustration);
+        var intro = new Border
+        {
+            Background = new LinearGradientBrush(Color.FromRgb(20, 58, 108), Color.FromRgb(42, 119, 207), 20),
+            CornerRadius = new CornerRadius(14), Padding = new Thickness(38), Child = introContent,
+            Margin = new Thickness(0, 0, 28, 0)
+        };
+        var loginLayout = new Grid { Margin = new Thickness(36, 28, 36, 28) };
+        loginLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
+        loginLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(loginCard, 1);
+        loginLayout.Children.Add(intro);
+        loginLayout.Children.Add(loginCard);
+        SetPage(loginLayout);
         login.Focus();
     }
 
@@ -100,68 +222,120 @@ internal sealed partial class MainWindow : Window
     {
         signedInLogin = session.Login;
         header.Children.Clear();
-        var account = Row(new TextBlock { Text = session.Login + "  ·  " + string.Join(" / ", session.Roles.Select(RoleName)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) },
-            Button("诊断日志", OpenClientLogs), Button("退出登录", async () =>
-            {
-                try { await api.LogoutAsync(); }
-                finally { ClientDiagnostics.Write("退出登录"); ShowLogin(); }
-            }));
+        var brand = BrandBlock();
+        header.Children.Add(brand);
+
+        var account = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        account.Children.Add(StatusChip(station ? "输出终端" : "办公终端", "AccentSoft", "Accent"));
+        account.Children.Add(new TextBlock
+        {
+            Text = "本机：" + Environment.MachineName,
+            Foreground = Brush("Muted"), VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(16, 0, 18, 0), FontSize = 12
+        });
+        account.Children.Add(new Border { Width = 1, Height = 25, Background = Brush("Line"), Margin = new Thickness(0, 0, 16, 0) });
+        var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        identity.Children.Add(new TextBlock { Text = session.Login, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
+        identity.Children.Add(new TextBlock { Text = string.Join(" / ", session.Roles.Select(RoleName)), FontSize = 11, Foreground = Brush("Muted") });
+        account.Children.Add(identity);
+        account.Children.Add(Button("诊断日志", OpenClientLogs));
+        account.Children.Add(Button("退出登录", async () =>
+        {
+            try { await api.LogoutAsync(); }
+            finally { ClientDiagnostics.Write("退出登录"); ShowLogin(); }
+        }));
         DockPanel.SetDock(account, Dock.Right);
         header.Children.Add(account);
-        header.Children.Add(new TextBlock { Text = Title, FontSize = 21, Foreground = Brush("Ink"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
 
-        var tabs = new TabControl();
-        var loads = new List<Func<Task>>();
-        void Add(string label, (FrameworkElement View, Func<Task> Load) screen)
+        sidebar.Children.Clear();
+        sidebar.Visibility = Visibility.Visible;
+        body.ColumnDefinitions[0].Width = new GridLength(184);
+        navigationButtons.Clear();
+        notificationNavButton = null;
+        notificationTab = new TabItem { Header = "通知" };
+        var sectionTitle = new TextBlock
         {
-            screen.View.SetValue(System.Windows.Documents.TextElement.FontWeightProperty, FontWeights.Normal);
-            tabs.Items.Add(new TabItem { Header = label, Content = screen.View });
-            loads.Add(screen.Load);
-        }
-        if (session.Roles.Contains("Applicant"))
+            Text = "业务导航", Foreground = new SolidColorBrush(Color.FromRgb(168, 194, 224)),
+            FontSize = 11, FontWeight = FontWeights.SemiBold, Margin = new Thickness(10, 4, 0, 12)
+        };
+        sidebar.Children.Add(sectionTitle);
+
+        var screens = new List<(string Key, string Label, string Glyph, (FrameworkElement View, Func<Task> Load) Screen)>();
+        void Add(string key, string label, string glyph, Func<(FrameworkElement View, Func<Task> Load)> factory)
         {
-            if (station) Add("输出领取", OutputScreen());
-            else Add("我的申请", RequestScreen());
+            screens.Add((key, label, glyph, factory()));
         }
-        if (!station && session.Roles.Contains("Approver")) Add("待我审批", ReviewScreen());
-        if (!station && session.Roles.Contains("Auditor")) Add("审计", AuditScreen());
-        if (!station && session.Roles.Contains("Admin"))
+        if (station)
         {
-            Add("账号管理", AccountScreen());
-            Add("介质处置", MediaAdministrationScreen());
+            if (session.Roles.Contains("Applicant")) Add("output", "输出工作台", "\uE8B7", OutputScreen);
+            if (session.Roles.Contains("Admin")) Add("media", "专用 U 盘", "\uE88E", BindingScreen);
+            if (session.Roles.Contains("Auditor")) Add("audit", "审计日志", "\uE9D9", AuditScreen);
         }
-        if (station && session.Roles.Contains("Admin")) Add("设置", BindingScreen());
-        if (!station && (session.Roles.Contains("Applicant") || session.Roles.Contains("Approver")))
+        else
         {
-            var tab = new TabItem { Header = "通知" };
-            var screen = NotificationsScreen(tab);
-            screen.Item1.SetValue(System.Windows.Documents.TextElement.FontWeightProperty, FontWeights.Normal);
-            tab.Content = screen.Item1;
-            tabs.Items.Add(tab);
-            loads.Add(screen.Item2);
-            notificationTab = tab;
-            alerts.Start();
-            await RefreshNotificationCountAsync(tab);
+            if (session.Roles.Contains("Applicant")) Add("workbench", "工作台", "\uE80F", RequestScreen);
+            if (session.Roles.Contains("Approver")) Add("reviews", "审批中心", "\uE73E", ReviewScreen);
+            if (session.Roles.Contains("Auditor")) Add("audit", "审计日志", "\uE9D9", AuditScreen);
+            if (session.Roles.Contains("Admin"))
+            {
+                Add("accounts", "账号管理", "\uE77B", AccountScreen);
+                Add("media-admin", "介质管理", "\uE8B7", MediaAdministrationScreen);
+            }
+            if (session.Roles.Contains("Applicant") || session.Roles.Contains("Approver"))
+            {
+                var screen = NotificationsScreen(notificationTab);
+                Add("notifications", "通知", "\uE715", () => screen);
+                alerts.Start();
+            }
         }
-        if (loads.Count == 0)
+
+        foreach (var item in screens)
+        {
+            var nav = NavigationButton(item.Label, item.Glyph);
+            if (item.Key == "notifications") notificationNavButton = nav;
+            navigationButtons.Add(nav);
+            sidebar.Children.Add(nav);
+            nav.Click += async (_, _) =>
+            {
+                if (busy) return;
+                if (notificationTab is not null) notificationTab.IsSelected = item.Key == "notifications";
+                SetNavigationSelection(nav);
+                SetPage(item.Screen.View);
+                await RunAsync(item.Screen.Load);
+            };
+        }
+
+        sidebar.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(55, 220, 235, 252)), Margin = new Thickness(8, 18, 8, 12) });
+        var terminalInfo = new StackPanel { Margin = new Thickness(10, 0, 8, 0) };
+        terminalInfo.Children.Add(new TextBlock { Text = station ? "输出终端" : "办公终端", Foreground = Brushes.White, FontWeight = FontWeights.SemiBold });
+        terminalInfo.Children.Add(new TextBlock { Text = Environment.MachineName, Foreground = new SolidColorBrush(Color.FromRgb(180, 204, 230)), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+        sidebar.Children.Add(terminalInfo);
+
+        if (screens.Count == 0)
         {
             SetPage(Scroll(Form(PageHeading("当前账号没有可用功能", "请联系管理员分配适用于此客户端的角色，或退出后使用其他账号登录。"))));
             return;
         }
-        SetPage(tabs);
-        tabs.SelectionChanged += async (_, args) =>
+        var first = screens[0];
+        var firstButton = navigationButtons[0];
+        if (notificationTab is not null) notificationTab.IsSelected = first.Key == "notifications";
+        SetNavigationSelection(firstButton);
+        SetPage(first.Screen.View);
+        await RunAsync(first.Screen.Load);
+        if (notificationTab is not null)
         {
-            if (args.Source == tabs && tabs.SelectedIndex >= 0) await RunAsync(loads[tabs.SelectedIndex]);
-        };
-        tabs.SelectedIndex = 0;
-        await loads[0]();
+            try { await RefreshNotificationCountAsync(notificationTab); }
+            catch (Exception error) when (error is IOException or HttpRequestException or TaskCanceledException)
+            { ClientDiagnostics.Write("通知计数刷新失败", error.GetType().Name); }
+        }
     }
 
     private void SetPage(FrameworkElement element)
     {
-        if (page is not null) root.Children.Remove(page);
+        if (page is not null) contentHost.Children.Remove(page);
         page = element;
-        root.Children.Add(element);
+        page.Margin = new Thickness(18);
+        contentHost.Children.Add(element);
         element.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, Brush("Ink"));
     }
 
@@ -169,17 +343,105 @@ internal sealed partial class MainWindow : Window
     {
         if (busy) return;
         busy = true;
-        status.Text = "正在处理，请勿重复操作…";
+        status.Text = "正在处理…";
         status.Foreground = Brush("Muted");
         header.IsEnabled = false;
+        sidebar.IsEnabled = false;
         if (page is not null) page.IsEnabled = false;
         try
         {
             await action();
-            if (status.Text == "正在处理，请勿重复操作…") status.Text = "操作完成。";
+            if (status.Text == "正在处理…") status.Text = "操作完成。";
         }
-        catch (Exception error) { ClientDiagnostics.Write("界面操作失败", error.GetType().Name); status.Foreground = Brushes.Firebrick; status.Text = error.Message; }
-        finally { busy = false; header.IsEnabled = true; if (page is not null) page.IsEnabled = true; }
+        catch (Exception error)
+        {
+            ClientDiagnostics.Write("界面操作失败", error.GetType().Name);
+            status.Foreground = Brush("Danger");
+            status.Text = error.Message;
+        }
+        finally
+        {
+            busy = false;
+            header.IsEnabled = true;
+            sidebar.IsEnabled = true;
+            if (page is not null) page.IsEnabled = true;
+        }
+    }
+
+    private static Border Card(UIElement child, Thickness padding, Thickness margin)
+    {
+        return new Border
+        {
+            Background = Brush("Surface"),
+            BorderBrush = Brush("Line"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = padding,
+            Margin = margin,
+            Effect = (System.Windows.Media.Effects.DropShadowEffect)Application.Current.FindResource("CardShadow"),
+            Child = child
+        };
+    }
+
+    private static StackPanel BrandBlock()
+    {
+        var mark = new Border
+        {
+            Width = 36, Height = 36, CornerRadius = new CornerRadius(10),
+            Background = new LinearGradientBrush(Color.FromRgb(28, 123, 236), Color.FromRgb(20, 79, 176), 45),
+            Child = new TextBlock { Text = "◆", FontSize = 22, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        };
+        var copy = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+        copy.Children.Add(new TextBlock { Text = "文件外发管控系统", FontSize = 18, FontWeight = FontWeights.Bold, Foreground = Brush("Ink") });
+        copy.Children.Add(new TextBlock { Text = "企业数据安全 · 全流程可追溯", FontSize = 10, Foreground = Brush("Muted"), Margin = new Thickness(1, 2, 0, 0) });
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(mark);
+        row.Children.Add(copy);
+        return row;
+    }
+
+    private static Border StatusChip(string label, string backgroundKey, string foregroundKey)
+    {
+        return new Border
+        {
+            Background = Brush(backgroundKey),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(10, 5, 10, 5),
+            Child = new TextBlock { Text = label, Foreground = Brush(foregroundKey), FontSize = 12, FontWeight = FontWeights.SemiBold }
+        };
+    }
+
+    private Button NavigationButton(string label, string glyph)
+    {
+        var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        content.Children.Add(new TextBlock
+        {
+            Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 17,
+            Width = 26, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center
+        });
+        content.Children.Add(new TextBlock { Text = label, FontSize = 14, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center });
+        return new Button
+        {
+            Content = content,
+            Style = (Style)FindResource("NavButton"),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            ToolTip = label
+        };
+    }
+
+    private void SetNavigationSelection(Button selected)
+    {
+        foreach (var button in navigationButtons)
+        {
+            button.Background = Brushes.Transparent;
+            button.Foreground = new SolidColorBrush(Color.FromRgb(234, 243, 255));
+            if (button.Content is StackPanel stack)
+                foreach (var child in stack.Children.OfType<TextBlock>()) child.Foreground = new SolidColorBrush(Color.FromRgb(234, 243, 255));
+        }
+        selected.Background = new SolidColorBrush(Color.FromRgb(34, 119, 231));
+        selected.Foreground = Brushes.White;
+        if (selected.Content is StackPanel selectedStack)
+            foreach (var child in selectedStack.Children.OfType<TextBlock>()) child.Foreground = Brushes.White;
     }
 
     private Button Button(string caption, Func<Task> action)
