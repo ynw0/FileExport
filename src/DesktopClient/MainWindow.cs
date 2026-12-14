@@ -15,7 +15,7 @@ internal sealed partial class MainWindow : Window
     private readonly StackPanel sidebar = new() { Background = Brush("Sidebar"), Margin = new Thickness(0) };
     private readonly Grid contentHost = new() { Background = Brush("Canvas") };
     private readonly List<Button> navigationButtons = [];
-    private readonly Dictionary<FrameworkElement, FrameworkElement> pageWrappers = [];
+    private readonly Dictionary<FrameworkElement, FrameworkElement> pageWrappers = new();
     private Button? notificationNavButton;
     private readonly ProgressBar bindingProgress = new() { Minimum = 0, Maximum = 6, Height = 7,
         Visibility = Visibility.Collapsed, Margin = new Thickness(8, 0, 8, 0) };
@@ -222,6 +222,7 @@ internal sealed partial class MainWindow : Window
         signedInLogin = session.Login;
         header.Children.Clear();
         var brand = BrandBlock();
+        brand.Margin = new Thickness(22, 0, 0, 0);
         header.Children.Add(brand);
 
         var account = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
