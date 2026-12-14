@@ -9,7 +9,7 @@ namespace FileExport.DesktopClient;
 internal sealed partial class MainWindow
 {
     private sealed record PreviewMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
-        bool IsArchive, int Pages, string? IncompleteReason)
+        bool IsArchive, int Pages, string? IncompleteReason, string[]? Markers)
     {
         public string Size => IsDirectory ? "目录" : Length.ToString("N0") + " B";
         public string Result => IsDirectory ? "" : IncompleteReason ?? "已检测";
@@ -23,7 +23,7 @@ internal sealed partial class MainWindow
     private static bool IsArchive(string name) => Path.GetExtension(name).ToLowerInvariant()
         is ".zip" or ".rar" or ".7z" or ".tar" or ".gz" or ".tgz" or ".bz2" or ".tbz" or ".tbz2" or ".xz" or ".txz";
 
-    private async Task<bool> ShowFilePreviewAsync(Window owner, string route, string name, int pages, string? warning, string? member = null)
+    private async Task<bool> ShowFilePreviewAsync(Window owner, string route, string name, int pages, string? warning, string[] markers, string? member = null)
     {
         string query = member is null ? "" : "?member=" + Uri.EscapeDataString(member);
         var dialog = new Window { Owner = owner, Title = name + " — 文件预览", Width = Math.Min(1080, SystemParameters.WorkArea.Width), Height = Math.Min(760, SystemParameters.WorkArea.Height),
@@ -98,7 +98,7 @@ internal sealed partial class MainWindow
                 if (node.Tag is not PreviewMember row) { node.IsExpanded = !node.IsExpanded; return; }
                 if (!row.HasPreview) { footer.Text = row.IncompleteReason ?? "当前格式无法预览。"; return; }
                 var child = (member is null ? "" : member + ".") + row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.IncompleteReason, child);
+                await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.IncompleteReason, row.Markers ?? markers, child);
             }
             var open = ActionButton("打开", OpenSelected);
             open.IsEnabled = false;
@@ -123,9 +123,7 @@ internal sealed partial class MainWindow
         }
         else
         {
-            var text = new TextBox { Text = await api.GetTextAsync(route + query), IsReadOnly = true, AcceptsReturn = true,
-                TextWrapping = TextWrapping.Wrap, VerticalContentAlignment = VerticalAlignment.Top,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            var text = new MarkedText(await api.GetTextAsync(route + query), markers);
             var content = new Grid();
             panel.Children.Add(content);
             content.Children.Add(text);
@@ -153,6 +151,18 @@ internal sealed partial class MainWindow
                     grid.ItemsSource=table.DefaultView;
                     footer.Text=sheet.Truncated?"工作表较大，仅显示部分单元格。"+(warning??""):warning??"";
                 }
+                grid.AutoGeneratingColumn += (_, e) =>
+                {
+                    if (e.Column is not DataGridTextColumn column) return;
+                    var style = new Style(typeof(TextBlock));
+                    var binding = new System.Windows.Data.Binding("Text")
+                    {
+                        RelativeSource = System.Windows.Data.RelativeSource.Self,
+                        Converter = new HitBackground(markers)
+                    };
+                    style.Setters.Add(new Setter(TextBlock.BackgroundProperty, binding));
+                    column.ElementStyle = style;
+                };
                 chooser.SelectionChanged+=(_,_)=>LoadSheet();
                 ActionButton("工作表",async()=>
                 {
@@ -169,11 +179,8 @@ internal sealed partial class MainWindow
             Task Find()
             {
                 if (find.Text.Length == 0) return Task.CompletedTask;
-                int start = text.SelectionStart + text.SelectionLength;
-                int index = text.Text.IndexOf(find.Text, Math.Min(start,text.Text.Length), StringComparison.OrdinalIgnoreCase);
-                if (index < 0) index = text.Text.IndexOf(find.Text, StringComparison.OrdinalIgnoreCase);
-                if (index < 0) footer.Text = "未找到文字。";
-                else { Show(text); text.Focus(); text.Select(index,find.Text.Length); text.ScrollToLine(text.GetLineIndexFromCharacterIndex(index)); }
+                Show(text);
+                if (!text.FindNext(find.Text)) footer.Text = "未找到文字。";
                 return Task.CompletedTask;
             }
             ActionButton("查找", Find);

@@ -51,7 +51,6 @@ internal sealed partial class MainWindow
             "Approved" when RequestState == "Delivered" => "审批通过，文件已导出",
             "Approved" => "审批通过，详情见申请状态",
             "Rejected" => "审批驳回",
-            "ScanBlocked" => "文件检测不完整",
             _ => Kind
         };
     }

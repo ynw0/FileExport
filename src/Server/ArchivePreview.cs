@@ -7,7 +7,7 @@ using SharpCompress.Archives.Tar;
 namespace FileExport.Server;
 
 internal sealed record ArchiveMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
-    bool IsArchive, int Pages, string? IncompleteReason);
+    bool IsArchive, int Pages, string? IncompleteReason, string[]? Markers = null);
 
 internal sealed class ArchiveBudget(ScanOptions options)
 {
@@ -85,7 +85,8 @@ internal static class ArchivePreview
                         if (evidence.Count >= 20_000) throw new InvalidDataException("命中数量超过检测预算。");
                         evidence.Add(finding with { Location = entryName + " / " + finding.Location });
                     }
-                    members.Add(new(0, entryName, length, false, hasPreview, result.HasArchive, result.Pages, result.IncompleteReason));
+                    members.Add(new(0, entryName, length, false, hasPreview, result.HasArchive, result.Pages, result.IncompleteReason,
+                        result.Findings.Where(f => f.Location != "文件名").Select(f => f.Marker).Distinct().ToArray()));
                     if (result.IncompleteReason is not null) incomplete = $"{entryName}：{result.IncompleteReason}";
                     await File.WriteAllTextAsync(CatalogPath(directory), JsonSerializer.Serialize(members), ct);
                     return new(entryName, evidence, incomplete, 0, true);
@@ -148,7 +149,8 @@ internal static class ArchivePreview
                 if (result.IncompleteReason is not null) incomplete ??= $"{entryName}：{result.IncompleteReason}";
                 members.Add(new(id, entryName, entry.Size, false,
                     result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0,
-                    result.HasArchive, result.Pages, result.IncompleteReason));
+                    result.HasArchive, result.Pages, result.IncompleteReason,
+                        result.Findings.Where(f => f.Location != "文件名").Select(f => f.Marker).Distinct().ToArray()));
             }
         }
         catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)

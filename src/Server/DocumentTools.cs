@@ -5,6 +5,7 @@ using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using ImageMagick;
+using ImageMagick.Drawing;
 
 namespace FileExport.Server;
 
@@ -133,17 +134,21 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
                 return images.Length;
             }
             int sequence = 0;
-            async Task InspectImage(string path, string location, bool requireText)
+            async Task InspectImage(string path, string location, bool requireText, bool markPage = false)
             {
                 var output = Path.Combine(work, $"ocr-{sequence++}");
                 try
                 {
                     await RunAsync("Ocr", [path, output, "-l", "chi_sim+eng", "tsv"], ct);
-                    string recognized = ReadOcr(output + ".tsv", out bool uncertain);
+                    string recognized = ReadOcr(output + ".tsv", out bool uncertain, out var words);
                     if (uncertain) incomplete($"{location}：部分文字识别置信度不足。");
                     if (requireText && string.IsNullOrWhiteSpace(recognized))
                         incomplete($"{location}：未取得可供核验的 OCR 文本。");
-                    if (!string.IsNullOrWhiteSpace(recognized)) evidence(recognized, location);
+                    if (!string.IsNullOrWhiteSpace(recognized))
+                    {
+                        evidence(recognized, location);
+                        if (markPage) MarkPage(path, recognized, words);
+                    }
                 }
                 catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
                 {
@@ -151,7 +156,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
                 }
             }
             for (int page = 0; page < images.Length; page++)
-                await InspectImage(images[page], $"第 {page + 1} 页 OCR", IsImage(extension));
+                await InspectImage(images[page], $"第 {page + 1} 页 OCR", IsImage(extension), markPage: true);
             // Also inspect original images, including those cropped or hidden in the printed view.
             foreach (var item in embeddedImages)
                 await InspectImage(item.Path, $"Office 内嵌图片：{item.Location}", false);
@@ -325,9 +330,40 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
         _ => false
     };
 
-    private static string ReadOcr(string path, out bool uncertain)
+    private sealed record WordBox(int Start, int End, int X, int Y, int Width, int Height);
+
+    private void MarkPage(string path, string recognized, List<WordBox> words)
+    {
+        var hits = new FindingCollector(Options.Keywords);
+        ContentInspection.AddMatches(recognized, "OCR", hits);
+        if (hits.Count == 0) return;
+        using var image = new MagickImage(path);
+        var marks = new Drawables().StrokeColor(MagickColors.Red).StrokeWidth(2).FillColor(MagickColors.Transparent);
+        int first = 0;
+        foreach (var hit in hits)
+        {
+            while (first < words.Count && words[first].End <= hit.Offset) first++;
+            for (int i = first; i < words.Count && words[i].Start < hit.Offset + hit.Marker.Length; i++)
+            {
+                var word = words[i];
+                marks.Rectangle(word.X, word.Y, word.X + word.Width, word.Y + word.Height);
+            }
+        }
+        // 只标记发布的预览副本，原件和用于检测的内嵌图片保持原样。
+        marks.Draw(image);
+        var marked = path + ".marked";
+        try
+        {
+            image.Write(marked, image.Format);
+            File.Move(marked, path, overwrite: true);
+        }
+        finally { File.Delete(marked); }
+    }
+
+    private static string ReadOcr(string path, out bool uncertain, out List<WordBox> words)
     {
         uncertain = false;
+        words = [];
         if (new FileInfo(path).Length > 4 * 1024 * 1024) throw new InvalidDataException("OCR 结果超限。");
         var text = new StringBuilder();
         foreach (var line in File.ReadLines(path, Encoding.UTF8).Skip(1))
@@ -338,7 +374,11 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
                 confidence < 55)
                 uncertain = true;
             // OCR 会将相邻中文拆分成多个词，连续拼接以覆盖跨词的密级标记。
-            text.Append(fields[11]);
+            var token = fields[11].Normalize(NormalizationForm.FormKC);
+            if (int.TryParse(fields[6], out int x) && int.TryParse(fields[7], out int y) &&
+                int.TryParse(fields[8], out int width) && int.TryParse(fields[9], out int height))
+                words.Add(new(text.Length, text.Length + token.Length, x, y, width, height));
+            text.Append(token);
         }
         return text.ToString();
     }

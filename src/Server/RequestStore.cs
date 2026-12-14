@@ -55,7 +55,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             {
                 await using var retire = connection.Command(tx, """
                     UPDATE export_request SET status='Canceled' WHERE id=$1
-                        AND status IN ('Draft','Scanning','ScanBlocked','Review','Approved')
+                        AND status IN ('Draft','Scanning','Review','Approved')
                     """, replacedId);
                 if (await retire.ExecuteNonQueryAsync(ct) == 1)
                     await AuditAsync(connection, tx, replacedId, actor.Id, "Cancel", ct);
@@ -152,12 +152,12 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         string sql = action switch
         {
             "Submit" => """
-                UPDATE export_request SET status='Scanning' WHERE id=$1 AND requester_id=$2 AND status IN ('Draft','ScanBlocked')
+                UPDATE export_request SET status='Scanning' WHERE id=$1 AND requester_id=$2 AND status='Draft'
                   AND EXISTS (SELECT 1 FROM request_file WHERE request_id=$1)
                 """,
             _ => """
                 UPDATE export_request SET status=$3,decision_message=$4,decided_at=clock_timestamp()
-                WHERE id=$1 AND reviewer_id=$2 AND (status='Review' OR (status='ScanBlocked' AND $3='Rejected'))
+                WHERE id=$1 AND reviewer_id=$2 AND status='Review'
                 """
         };
         await using var connection = await database.OpenConnectionAsync(ct);
@@ -166,18 +166,6 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             ? connection.Command(transaction, sql, id, actor.Id, action == "Approve" ? "Approved" : "Rejected", message.Trim())
             : connection.Command(transaction, sql, id, actor.Id);
         if (await command.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("当前用户或状态不允许此操作。");
-        if (action == "Submit")
-        {
-            await using var reset = connection.Command(transaction, """
-                UPDATE request_file SET scan_status='Pending',scan_message=NULL
-                WHERE request_id=$1 AND scan_status='Incomplete'
-                """, id);
-            await reset.ExecuteNonQueryAsync(ct);
-            await using var clear = connection.Command(transaction, """
-                DELETE FROM approval_notification WHERE request_id=$1 AND kind='ScanBlocked'
-                """, id);
-            await clear.ExecuteNonQueryAsync(ct);
-        }
         await AuditAsync(connection, transaction, id, actor.Id, action, ct);
         if (reviewer)
         {
@@ -208,7 +196,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         var requested = reader.GetBoolean(1);
         await reader.DisposeAsync();
         if (state == "Canceled") return Results.NoContent();
-        if (state is not ("Draft" or "Scanning" or "ScanBlocked" or "Review" or "Approved" or "Exporting"))
+        if (state is not ("Draft" or "Scanning" or "Review" or "Approved" or "Exporting"))
             return Results.Conflict("申请已交付或进入异常核对。");
 
         if (!requested)
@@ -227,13 +215,13 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
     internal async Task<IResult> ListAsync(Actor actor, bool review, CancellationToken ct)
     {
         if (!actor.Has(review ? "Approver" : "Applicant")) return Results.StatusCode(403);
-        var predicate = review ? "r.reviewer_id=$1 AND r.status IN ('Review','ScanBlocked','Approved','Rejected','Exporting','Delivered','NeedsReview')"
+        var predicate = review ? "r.reviewer_id=$1 AND r.status IN ('Review','Approved','Rejected','Exporting','Delivered','NeedsReview')"
             : "r.requester_id=$1";
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var command = connection.Command(null, $"""
             WITH selected AS (
                 SELECT r.* FROM export_request r WHERE {predicate}
-                ORDER BY CASE WHEN r.status IN ('Review','ScanBlocked') AND {review.ToString().ToLowerInvariant()} THEN 0 ELSE 1 END,
+                ORDER BY CASE WHEN r.status='Review' AND {review.ToString().ToLowerInvariant()} THEN 0 ELSE 1 END,
                          r.created_at DESC, r.id LIMIT 100
             )
             SELECT r.id,owner.login,reviewer.login,r.recipient,r.purpose,r.status,r.decision_message,r.created_at,
@@ -271,7 +259,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             SELECT f.preview_key,f.preview_pages,f.file_name,r.purge_started_at FROM request_file f
               JOIN export_request r ON r.id=f.request_id
             WHERE r.id=$1 AND f.id=$2 AND r.reviewer_id=$3 AND f.scan_status IN ('Complete','Incomplete')
-              AND r.status IN ('Review','ScanBlocked','Approved','Rejected','Exporting','Delivered','NeedsReview')
+              AND r.status IN ('Review','Approved','Rejected','Exporting','Delivered','NeedsReview')
             """, id, fileId, actor.Id);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct) || reader.IsDBNull(0)) return Results.NotFound();

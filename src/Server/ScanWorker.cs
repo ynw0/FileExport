@@ -43,42 +43,47 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             var key = Guid.NewGuid();
             var directory = files.PreviewPages(file, key);
             Inspection scan;
-            if (!File.Exists(original))
-                scan = new("", [], "原件不存在，请联系管理员核对文件库。");
-            else
+            var names = new FindingCollector(options.Keywords);
+            ContentInspection.AddMatches(fileName, "文件名", names);
+            try
             {
                 await using var payload = File.OpenRead(original);
                 var actual = Convert.ToHexString(await SHA256.HashDataAsync(payload, ct));
                 scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, activeTools, ct)
-                    : new("", [], "原件完整性核验失败。");
+                    : new("", names, "原件完整性核验失败。");
             }
-            if (scan.IncompleteReason is null || scan.Pages > 0 || scan.HasArchive || scan.Preview.Length > 0)
-                await File.WriteAllTextAsync(files.Preview(file, key), scan.Preview, ct);
-            else if (Directory.Exists(directory))
-                Directory.Delete(directory, recursive: true);
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                scan = new("", names, "无法读取原件。");
+            }
+            bool hasPreview = scan.IncompleteReason is null || scan.Pages > 0 || scan.HasArchive || scan.Preview.Length > 0;
+            try
+            {
+                if (hasPreview) await File.WriteAllTextAsync(files.Preview(file, key), scan.Preview, ct);
+                else if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                hasPreview = false;
+                scan = scan with { Pages = 0, IncompleteReason = scan.IncompleteReason ?? "预览保存失败。" };
+            }
             await using var update = connection.Command(transaction, """
                 UPDATE request_file SET scan_status=$2, findings=$3::jsonb,
-                scan_message=NULLIF($4,''),preview_key=CASE WHEN $2='Complete' OR $6>0 OR $8 THEN $5 ELSE NULL END,
+                scan_message=NULLIF($4,''),preview_key=CASE WHEN $8 THEN $5 ELSE NULL END,
                 preview_pages=$6,rule_version=$7 WHERE id=$1
                 """, file, scan.IncompleteReason is null ? "Complete" : "Incomplete",
                 JsonSerializer.Serialize(scan.Findings), scan.IncompleteReason ?? "", key, scan.Pages,
-                options.RuleVersion, scan.HasArchive || scan.Preview.Length > 0);
+                options.RuleVersion, hasPreview);
             await update.ExecuteNonQueryAsync(ct);
         }
 
         await reader.DisposeAsync();
         await using var finish = connection.Command(transaction, """
             WITH changed AS (
-                UPDATE export_request r SET status=CASE WHEN EXISTS (
-                    SELECT 1 FROM request_file f WHERE f.request_id=r.id AND f.scan_status='Incomplete'
-                ) THEN 'ScanBlocked' ELSE 'Review' END
+                UPDATE export_request r SET status='Review'
                 WHERE r.id=$1 AND NOT EXISTS (
                     SELECT 1 FROM request_file f WHERE f.request_id=r.id AND f.scan_status='Pending')
-                RETURNING id,status,requester_id
-            ), notices AS (
-                INSERT INTO approval_notification(request_id,user_id,kind)
-                SELECT id,requester_id,status FROM changed WHERE status='ScanBlocked'
-                ON CONFLICT(request_id) DO UPDATE SET kind=EXCLUDED.kind,created_at=clock_timestamp(),read_at=NULL
+                RETURNING id,status
             )
             INSERT INTO workflow_audit(request_id,action) SELECT id,status FROM changed
             """, request);
