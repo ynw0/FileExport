@@ -17,7 +17,7 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet run --project tests/DesktopClient.Tests/DesktopClient.Tests.csproj -c Release
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch'
         with:
           name: FileExport-desktop-real-WPF
           path: ui-previews/*.png
