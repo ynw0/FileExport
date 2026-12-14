@@ -15,14 +15,18 @@ internal sealed class FileRetentionWorker(NpgsqlDataSource database, RequestFile
                 await MarkExpiredAsync(ct);
                 for (int count = 0; count < 20 && await PurgeOneAsync(ct); count++) { }
             }
-            catch (NpgsqlException error) when (error.IsTransient && !ct.IsCancellationRequested)
+            catch (PostgresException error) when (!ct.IsCancellationRequested)
             {
-                logger.LogWarning("清理任务暂时无法连接数据库。");
+                logger.LogError("到期文件清理数据库操作失败，将在下一轮重试。SQLSTATE：{SqlState}", error.SqlState);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
+            {
+                logger.LogWarning("到期文件清理未完成，将在下一轮重试。异常类型：{ErrorType}", error.GetType().Name);
             }
         } while (await timer.WaitForNextTickAsync(ct));
     }
 
-    private async Task MarkExpiredAsync(CancellationToken ct)
+    internal async Task MarkExpiredAsync(CancellationToken ct)
     {
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var settings = connection.Command(null, "SELECT retention_days FROM system_settings WHERE id=1");

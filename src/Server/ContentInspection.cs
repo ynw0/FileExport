@@ -19,7 +19,10 @@ internal static class ContentInspection
     {
         ".txt", ".csv", ".tsv", ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".json", ".xml",
         ".c", ".h", ".cpp", ".hpp", ".cs", ".java", ".py", ".js", ".ts", ".jsx", ".tsx", ".css",
-        ".go", ".rs", ".rb", ".php", ".sh", ".bat", ".cmd", ".ps1", ".vb", ".toml", ".properties", ".srt"
+        ".go", ".rs", ".rb", ".php", ".sh", ".bat", ".cmd", ".ps1", ".vb", ".toml", ".properties", ".srt",
+        ".kt", ".kts", ".swift", ".m", ".mm", ".lua", ".dart", ".scala", ".groovy", ".gradle",
+        ".pl", ".pm", ".tcl", ".asm", ".s", ".f", ".f90", ".f95", ".v", ".sv", ".vhd", ".vhdl",
+        ".cmake", ".mk", ".psm1", ".psd1", ".hlsl", ".glsl", ".cu", ".cuh", ".r", ".tex", ".rst"
     };
     private const int MaxText = 2_000_000;
     private const int MaxFindings = 20_000;
@@ -28,6 +31,7 @@ internal static class ContentInspection
     internal static async Task<Inspection> ScanAsync(string source, string name, string previewDirectory,
         DocumentTools tools, CancellationToken ct, ArchiveBudget? budget = null, int depth = 0)
     {
+        ct.ThrowIfCancellationRequested();
         var evidence = new FindingCollector(tools.Options.Keywords);
         var preview = new StringBuilder();
         try
@@ -71,6 +75,23 @@ internal static class ContentInspection
                 case ".txz":
                     return await ArchivePreview.ScanAsync(source, name, previewDirectory, tools, evidence,
                         budget ?? new ArchiveBudget(tools.Options), depth, ct);
+                case ".ofd":
+                    EngineeringPreview.InspectOfd(source, (content,location) => Append(content,location,preview,evidence),
+                        (content,location) => AddMatches(content,location,evidence), ct);
+                    MarkIncomplete("已提取 OFD 文档包中的 XML 文字，尚不能完整核验页面排版、图片、签章及其他嵌入资源。");
+                    break;
+                case ".step":
+                case ".stp":
+                case ".iges":
+                case ".igs":
+                    EngineeringPreview.InspectCadText(source,extension,(content,location) => Append(content,location,preview,evidence),ct);
+                    MarkIncomplete("已提取工程模型文本，尚不能完整核验几何结构及模型所包含的技术信息。");
+                    break;
+                case ".stl":
+                    pages = EngineeringPreview.RenderStl(source,previewDirectory,tools.Options.MaxPages,
+                        (content,location) => Append(content,location,preview,evidence),ct);
+                    MarkIncomplete("已提供 STL 模型的正交投影和坐标范围，尚不能完整核验模型所包含的技术信息。");
+                    break;
                 case ".pdf":
                     using (var document = PdfDocument.Open(source))
                     {
@@ -87,6 +108,7 @@ internal static class ContentInspection
                         InspectPdfForm(document, (text, location) => Append(text, location, preview, evidence));
                         foreach (var page in document.GetPages().Take(tools.Options.MaxPages))
                         {
+                            ct.ThrowIfCancellationRequested();
                             if (page.Width is <= 0 or > 1500 || page.Height is <= 0 or > 1500 ||
                                 page.Dictionary.Data.ContainsKey("AF") || page.Dictionary.Data.ContainsKey("AA"))
                                 throw new InvalidDataException("PDF 含未覆盖的页面内容或尺寸超限。");

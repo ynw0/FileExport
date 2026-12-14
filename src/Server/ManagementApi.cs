@@ -160,13 +160,14 @@ internal static class ManagementApi
 
     private static async Task<IResult> SettingsAsync(NpgsqlDataSource db,IConfiguration configuration,CancellationToken ct)
     {
-        await using var command=db.CreateCommand("SELECT system_name,retention_days,default_file_system,scan_timeout_seconds,preview_max_pages,archive_max_members,archive_max_mib,scan_keywords,rule_version FROM system_settings WHERE id=1");
+        await using var command=db.CreateCommand("SELECT system_name,retention_days,default_file_system,scan_timeout_seconds,preview_max_pages,archive_max_members,archive_max_mib,scan_keywords,rule_version,scan_file_timeout_seconds,archive_max_depth,ocr_min_confidence FROM system_settings WHERE id=1");
         await using var rows=await command.ExecuteReaderAsync(ct);
         await rows.ReadAsync(ct);
         return Results.Ok(new { systemName=rows.GetString(0), retentionDays=rows.IsDBNull(1)?(int?)null:rows.GetInt32(1),
             defaultFileSystem=rows.GetString(2), timeoutSeconds=rows.GetInt32(3), maxPages=rows.GetInt32(4),
             maxArchiveMembers=rows.GetInt32(5), maxArchiveMiB=rows.GetInt32(6), keywords=rows.GetFieldValue<string[]>(7),
-            ruleVersion=rows.GetInt32(8), components=new DocumentTools(configuration).ComponentStatus() });
+            ruleVersion=rows.GetInt32(8), fileTimeoutSeconds=rows.GetInt32(9), maxArchiveDepth=rows.GetInt32(10),
+            ocrMinConfidence=rows.GetInt32(11), components=new DocumentTools(configuration).ComponentStatus() });
     }
 
     private static async Task<IResult> SaveSettingsAsync(SystemSettings input,HttpContext http,NpgsqlDataSource db,CancellationToken ct)
@@ -176,6 +177,7 @@ internal static class ManagementApi
         if (input.DefaultFileSystem is not null && input.DefaultFileSystem is not ("NTFS" or "exFAT" or "FAT32") ||
             input.TimeoutSeconds is <5 or >1800 || input.MaxPages is <1 or >512 ||
             input.MaxArchiveMembers is <1 or >2000 || input.MaxArchiveMiB is <1 or >8192 ||
+            input.FileTimeoutSeconds is <60 or >7200 || input.MaxArchiveDepth is <1 or >8 || input.OcrMinConfidence is <55 or >95 ||
             input.Keywords is { } words && (words.Length>1000 || words.Any(w=>w is null || w.Length>120 || w.Any(char.IsControl))))
             return Results.BadRequest("文件检测设置不在允许范围内。");
         string[]? keywords=input.Keywords is null?null:ScanOptions.NormalizeKeywords(input.Keywords);
@@ -195,20 +197,27 @@ internal static class ManagementApi
                 archive_max_members=COALESCE($6::integer,archive_max_members),
                 archive_max_mib=COALESCE($7::integer,archive_max_mib),
                 scan_keywords=COALESCE($8::text[],scan_keywords),
+                scan_file_timeout_seconds=COALESCE($9::integer,scan_file_timeout_seconds),
+                archive_max_depth=COALESCE($10::integer,archive_max_depth),
+                ocr_min_confidence=COALESCE($11::integer,ocr_min_confidence),
                 rule_version=rule_version+CASE WHEN
                     COALESCE($4::integer,scan_timeout_seconds)<>scan_timeout_seconds OR
                     COALESCE($5::integer,preview_max_pages)<>preview_max_pages OR
                     COALESCE($6::integer,archive_max_members)<>archive_max_members OR
                     COALESCE($7::integer,archive_max_mib)<>archive_max_mib OR
-                    COALESCE($8::text[],scan_keywords)<>scan_keywords THEN 1 ELSE 0 END
+                    COALESCE($8::text[],scan_keywords)<>scan_keywords OR
+                    COALESCE($9::integer,scan_file_timeout_seconds)<>scan_file_timeout_seconds OR
+                    COALESCE($10::integer,archive_max_depth)<>archive_max_depth OR
+                    COALESCE($11::integer,ocr_min_confidence)<>ocr_min_confidence THEN 1 ELSE 0 END
             WHERE id=1
             """,input.SystemName.Trim(),input.RetentionDays is int days?(object)days:DBNull.Value,
             (object?)input.DefaultFileSystem??DBNull.Value,(object?)input.TimeoutSeconds??DBNull.Value,
             (object?)input.MaxPages??DBNull.Value,(object?)input.MaxArchiveMembers??DBNull.Value,
-            (object?)input.MaxArchiveMiB??DBNull.Value,(object?)keywords??DBNull.Value);
+            (object?)input.MaxArchiveMiB??DBNull.Value,(object?)keywords??DBNull.Value,
+            (object?)input.FileTimeoutSeconds??DBNull.Value,(object?)input.MaxArchiveDepth??DBNull.Value,(object?)input.OcrMinConfidence??DBNull.Value);
         await save.ExecuteNonQueryAsync(ct);
         await using var audit=connection.Command(tx,"INSERT INTO management_audit(actor_id,action,detail) VALUES($1,'Settings',$2)",
-            actor.Id,$"留存天数：{input.RetentionDays?.ToString()??"使用部署配置"}；默认文件系统：{input.DefaultFileSystem}；检测超时：{input.TimeoutSeconds}；最大页数：{input.MaxPages}；压缩包成员：{input.MaxArchiveMembers}；解压量 MiB：{input.MaxArchiveMiB}；关键词数量：{keywords?.Length}");
+            actor.Id,$"留存天数：{input.RetentionDays?.ToString()??"使用部署配置"}；默认文件系统：{input.DefaultFileSystem}；检测超时：{input.TimeoutSeconds}；最大页数：{input.MaxPages}；压缩包成员：{input.MaxArchiveMembers}；解压量 MiB：{input.MaxArchiveMiB}；关键词数量：{keywords?.Length}；整个文件检测时限：{input.FileTimeoutSeconds}；压缩包嵌套层数：{input.MaxArchiveDepth}；OCR 最低置信度：{input.OcrMinConfidence}");
         await audit.ExecuteNonQueryAsync(ct);
         await tx.CommitAsync(ct);
         return Results.NoContent();
@@ -216,7 +225,8 @@ internal static class ManagementApi
 
     private sealed record InitialPassword(string Password,string ConfirmPassword);
     private sealed record SystemSettings(string SystemName,int? RetentionDays,string? DefaultFileSystem=null,
-        int? TimeoutSeconds=null,int? MaxPages=null,int? MaxArchiveMembers=null,int? MaxArchiveMiB=null,string[]? Keywords=null);
+        int? TimeoutSeconds=null,int? MaxPages=null,int? MaxArchiveMembers=null,int? MaxArchiveMiB=null,string[]? Keywords=null,
+        int? FileTimeoutSeconds=null,int? MaxArchiveDepth=null,int? OcrMinConfidence=null);
 }
 
 internal sealed class ScanHeartbeat(NpgsqlDataSource database,ILogger<ScanHeartbeat> logger):BackgroundService

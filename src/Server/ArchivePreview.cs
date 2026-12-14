@@ -7,7 +7,7 @@ using SharpCompress.Archives.Tar;
 namespace FileExport.Server;
 
 internal sealed record ArchiveMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
-    bool IsArchive, int Pages, string? IncompleteReason, string[]? Markers = null);
+    bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null);
 
 internal sealed class ArchiveBudget(ScanOptions options)
 {
@@ -25,7 +25,7 @@ internal static class ArchivePreview
     internal static async Task<Inspection> ScanAsync(string source, string name, string directory,
         DocumentTools tools, FindingCollector evidence, ArchiveBudget budget, int depth, CancellationToken ct)
     {
-        if (depth >= 4) return new("", evidence, "嵌套压缩包超过当前检测层数。");
+        if (depth >= tools.Options.MaxArchiveDepth) return new("", evidence, $"嵌套压缩包超过 {tools.Options.MaxArchiveDepth} 层检测上限。");
         Directory.CreateDirectory(directory);
         var members = new List<ArchiveMember>();
         string? incomplete = null;
@@ -85,7 +85,7 @@ internal static class ArchivePreview
                         if (evidence.Count >= 20_000) throw new InvalidDataException("命中数量超过检测预算。");
                         evidence.Add(finding with { Location = entryName + " / " + finding.Location });
                     }
-                    members.Add(new(0, entryName, length, false, hasPreview, result.HasArchive, result.Pages, result.IncompleteReason,
+                    members.Add(new(0, entryName, length, false, hasPreview, result.HasArchive, result.Pages, result.IncompleteReason, result.Findings.Count,
                         result.Findings.Where(f => f.Location != "文件名").Select(f => f.Marker).Distinct().ToArray()));
                     if (result.IncompleteReason is not null) incomplete = $"{entryName}：{result.IncompleteReason}";
                     await File.WriteAllTextAsync(CatalogPath(directory), JsonSerializer.Serialize(members), ct);
@@ -149,7 +149,7 @@ internal static class ArchivePreview
                 if (result.IncompleteReason is not null) incomplete ??= $"{entryName}：{result.IncompleteReason}";
                 members.Add(new(id, entryName, entry.Size, false,
                     result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0,
-                    result.HasArchive, result.Pages, result.IncompleteReason,
+                    result.HasArchive, result.Pages, result.IncompleteReason, result.Findings.Count,
                         result.Findings.Where(f => f.Location != "文件名").Select(f => f.Marker).Distinct().ToArray()));
             }
         }
@@ -195,7 +195,7 @@ internal static class ArchivePreview
     internal static (string Directory, ArchiveMember Member)? Resolve(string directory, string member)
     {
         var parts = member.Split('.');
-        if (parts.Length > 4) return null;
+        if (parts.Length > 8) return null;
         ArchiveMember? selected = null;
         foreach (var part in parts)
         {

@@ -18,7 +18,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        Task.WhenAll(ListenAsync(stoppingToken), ListenAsync(stoppingToken,true), PollAsync(stoppingToken), HeartbeatAsync(stoppingToken));
+        Task.WhenAll(ListenAsync(stoppingToken), ListenAsync(stoppingToken,true), PollAsync(stoppingToken), HeartbeatAsync(stoppingToken), MonitorPhysicalRemovalAsync(stoppingToken));
 
     private async Task HeartbeatAsync(CancellationToken ct)
     {
@@ -67,6 +67,10 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                 if (count == 0 || !pipe.IsMessageComplete) continue;
                 var request = JsonSerializer.Deserialize<StationCommand>(bytes.AsSpan(0, count), Json);
                 if (request is null) continue;
+                string operation = request.Action is "Status" or "Binding" or "BindingCandidates" or "Bind" or "Release" or
+                    "Export" or "Eject" or "CancelPreparation" or "CancelExport" ? request.Action : "Unknown";
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                if (operation != "Status") logger.LogInformation("收到输出端命令：{Action}", operation);
                 if(cancelOnly)
                 {
                     string result=request.Action=="CancelExport"?station.CancelExport(request):"无效的取消操作。";
@@ -84,24 +88,61 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                         {
                             // Each pipe message is framed independently; older clients do not request progress.
                             var frame = Encoding.UTF8.GetBytes("\u001e" + JsonSerializer.Serialize(new { completed, message = description }, Json));
-                            pipe.Write(frame, 0, frame.Length);
+                            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            deadline.CancelAfter(TimeSpan.FromSeconds(2));
+                            pipe.WriteAsync(frame.AsMemory(), deadline.Token).AsTask().GetAwaiter().GetResult();
                         }
+                        catch (OperationCanceledException) { connected = false; }
                         catch (IOException) { connected = false; }
                         catch (ObjectDisposedException) { connected = false; }
                     };
                 }
                 var message = await station.HandleAsync(request, ct, progress);
-                await pipe.WriteAsync(Encoding.UTF8.GetBytes(message), ct);
+                if (operation != "Status") logger.LogInformation("输出端命令处理结束：{Action}，耗时 {Milliseconds} ms", operation, clock.ElapsedMilliseconds);
+                using var replyDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                replyDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+                await pipe.WriteAsync(Encoding.UTF8.GetBytes(message).AsMemory(), replyDeadline.Token);
             }
             catch (Exception error) when (!ct.IsCancellationRequested)
             {
                 logger.LogWarning("输出端命令未完成。异常类型 {Diagnostic}", DiagnosticLogProvider.DescribeException(error));
                 if (pipe.IsConnected)
                 {
-                    try { await pipe.WriteAsync(Encoding.UTF8.GetBytes("操作中断，请检查输出机与服务端状态。"), ct); }
+                    try
+                    {
+                        using var replyDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        replyDeadline.CancelAfter(TimeSpan.FromSeconds(2));
+                        await pipe.WriteAsync(Encoding.UTF8.GetBytes("操作中断，请检查输出机与服务端状态。").AsMemory(), replyDeadline.Token);
+                    }
                     catch (IOException) { }
+                    catch (OperationCanceledException) { }
                 }
             }
+        }
+    }
+
+    private async Task MonitorPhysicalRemovalAsync(CancellationToken ct)
+    {
+        // A second monitor samples only the recorded hub port. No database,
+        // station gate, file transfer, or private disk handle is needed.
+        using var wake = new FileExport.WindowsMedia.UsbChangeSignal(TimeSpan.FromMilliseconds(250));
+        DateTimeOffset nextWarning = DateTimeOffset.MinValue;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (station.SamplePhysicalRemoval())
+                    logger.LogInformation("已确认借出 U 盘物理拔出。");
+            }
+            catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
+            {
+                if (DateTimeOffset.UtcNow >= nextWarning)
+                {
+                    logger.LogWarning("未能确认 USB 物理端口状态：{Diagnostic}", DiagnosticLogProvider.DescribeException(error));
+                    nextWarning = DateTimeOffset.UtcNow.AddSeconds(30);
+                }
+            }
+            await wake.WaitAsync(ct);
         }
     }
 

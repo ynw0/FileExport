@@ -181,6 +181,10 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO fileexport_a
 GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO fileexport_api,fileexport_scan;
 GRANT SELECT,UPDATE ON export_request,request_file TO fileexport_scan;
 GRANT INSERT ON workflow_audit,approval_notification TO fileexport_scan;
+GRANT SELECT (request_id,occurred_at,action) ON workflow_audit TO fileexport_scan;
+GRANT SELECT (id,request_id,binding_id) ON delivery TO fileexport_scan;
+GRANT SELECT (id,released_at) ON media_binding TO fileexport_scan;
+GRANT SELECT (id,succeeded) ON media_return TO fileexport_scan;
 GRANT SELECT ON system_settings TO fileexport_scan;
 GRANT SELECT,INSERT,UPDATE ON service_heartbeat TO fileexport_scan;
 '@)
@@ -302,6 +306,13 @@ try {
 finally { $installerIdentity.Dispose() }
 
 Set-SetupPhase 'service-readiness'
+# Retry unexpected scanner exits even when the Windows service reports a
+# non-crash failure. Normal administrator-requested stops are not restarted.
+$sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
+& $sc failure $scanService 'reset=' '86400' 'actions=' 'restart/5000/restart/15000/restart/60000' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw '无法设置文件检测服务故障恢复。' }
+& $sc failureflag $scanService '1' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw '无法设置文件检测服务异常退出恢复。' }
 foreach ($service in @($apiService,$scanService,$stationService)) {
     Start-Service -Name $service
     Set-Service -Name $service -StartupType Automatic

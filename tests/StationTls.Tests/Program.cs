@@ -81,7 +81,7 @@ var textTest = Path.GetTempFileName();
 try
 {
     var tools = new DocumentTools(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
-    foreach (var extension in new[] { ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".tsv", ".json", ".xml", ".py", ".cs", ".cpp", ".sh", ".js" })
+    foreach (var extension in new[] { ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".tsv", ".json", ".xml", ".py", ".cs", ".cpp", ".sh", ".js", ".kt", ".swift", ".vhdl", ".cu", ".psm1", ".glsl" })
     {
         string content = extension switch
         {
@@ -104,6 +104,38 @@ foreach (var encoding in new[] { System.Text.Encoding.GetEncoding("GB18030"), Sy
     if (ContentInspection.ReadText(stream,4096)!="文件包含机密") throw new Exception("Text encoding failed: "+encoding.WebName);
 }
 Console.WriteLine("GB18030 and UTF-16 decoding: PASS");
+
+var engineeringDirectory=Path.Combine(Path.GetTempPath(),"fileexport-engineering-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(engineeringDirectory);
+try
+{
+    var tools=new DocumentTools(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+    var ofd=Path.Combine(engineeringDirectory,"test.ofd");
+    using(var zip=System.IO.Compression.ZipFile.Open(ofd,System.IO.Compression.ZipArchiveMode.Create))
+    {
+        using(var writer=new StreamWriter(zip.CreateEntry("OFD.xml").Open()))
+            writer.Write("<ofd:OFD xmlns:ofd='http://www.ofdspec.org/2016'><ofd:DocBody/></ofd:OFD>");
+        using(var writer=new StreamWriter(zip.CreateEntry("Doc_0/Pages/Page_0/Content.xml").Open()))
+            writer.Write("<Page><TextObject><TextCode>机</TextCode><TextCode>密</TextCode></TextObject></Page>");
+    }
+    var ofdScan=await ContentInspection.ScanAsync(ofd,"test.ofd",engineeringDirectory,tools,CancellationToken.None);
+    if(ofdScan.IncompleteReason is null || !ofdScan.Findings.Any(f=>f.Marker=="机密"))
+        throw new Exception("OFD split text inspection must retain incomplete result.");
+    var cad=Path.Combine(engineeringDirectory,"test.step");
+    await File.WriteAllTextAsync(cad, """ISO-10303-21; HEADER; FILE_DESCRIPTION(('\X2\673A5BC6\X0\'),'2;1'); ENDSEC; END-ISO-10303-21;""");
+    var cadScan=await ContentInspection.ScanAsync(cad,"test.step",engineeringDirectory,tools,CancellationToken.None);
+    if(cadScan.IncompleteReason is null || !cadScan.Findings.Any(f=>f.Marker=="机密"))
+        throw new Exception("STEP Unicode inspection failed.");
+    var stl=Path.Combine(engineeringDirectory,"test.stl");
+    await File.WriteAllTextAsync(stl,"solid 机密\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid 机密");
+    var stlDirectory=Path.Combine(engineeringDirectory,"stl-preview");
+    var stlScan=await ContentInspection.ScanAsync(stl,"test.stl",stlDirectory,tools,CancellationToken.None);
+    if(stlScan.IncompleteReason is null || stlScan.Pages!=3 ||
+        !stlScan.Findings.Any(f=>f.Marker=="机密") || !Enumerable.Range(1,3).All(i=>File.Exists(Path.Combine(stlDirectory,$"{i}.image"))))
+        throw new Exception("STL preview or fail-closed inspection failed: "+stlScan.IncompleteReason);
+    Console.WriteLine("OFD, STEP and STL limited inspection / preview: PASS");
+}
+finally {Directory.Delete(engineeringDirectory,true);}
 
 var archiveTest = Path.Combine(Path.GetTempPath(), "fileexport-archive-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(archiveTest);

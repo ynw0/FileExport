@@ -4,6 +4,16 @@ namespace FileExport.Server;
 
 internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files)
 {
+    internal async Task<IResult> ScanHealthAsync(Actor actor, CancellationToken ct)
+    {
+        if (!actor.Has("Applicant")) return Results.StatusCode(403);
+        await using var command = database.CreateCommand("""
+            SELECT EXISTS (SELECT 1 FROM service_heartbeat WHERE name='Scan'
+                AND seen_at > clock_timestamp()-interval '60 seconds')
+            """);
+        return Results.Ok(new { online = await command.ExecuteScalarAsync(ct) is true });
+    }
+
     internal async Task<IResult> ReviewersAsync(Actor actor, CancellationToken ct)
     {
         if (!actor.Has("Applicant")) return Results.StatusCode(403);

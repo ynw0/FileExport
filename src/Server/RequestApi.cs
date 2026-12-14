@@ -26,6 +26,8 @@ internal static class RequestApi
             .RequireRateLimiting("credentials");
         app.MapDelete("/session", (HttpContext http, Sessions sessions) => sessions.RevokeAsync(http));
         var requests = UserRoutes(app, "/requests");
+        requests.MapGet("/scan-health", (HttpContext http, RequestStore store, CancellationToken ct) =>
+            store.ScanHealthAsync(User(http), ct));
         requests.MapGet("/reviewers", (HttpContext http, RequestStore store, CancellationToken ct) =>
             store.ReviewersAsync(User(http), ct));
         requests.MapGet("/", (HttpContext http, RequestStore store, CancellationToken ct) =>

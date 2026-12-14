@@ -22,6 +22,7 @@ internal sealed class MarkedText : RichTextBox
     private readonly List<(int Start, Run Run)> runs = [];
     private readonly string content;
     private int next;
+    internal string Text => content;
 
     internal MarkedText(string source, string[] markers)
     {

@@ -1,0 +1,79 @@
+using System.IO.Compression;
+using System.Text;
+using FileExport.Server;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
+
+static string Required(string name) => Environment.GetEnvironmentVariable(name)
+    ?? throw new InvalidOperationException("Missing isolated test database configuration: " + name);
+static void Assert(bool ok, string description)
+{
+    if (!ok) throw new InvalidOperationException("Database regression: " + description);
+}
+await using var admin = NpgsqlDataSource.Create(Required("FILEEXPORT_TEST_DB_ADMIN"));
+await using var scanner = NpgsqlDataSource.Create(Required("FILEEXPORT_TEST_DB_SCAN"));
+await using var api = NpgsqlDataSource.Create(Required("FILEEXPORT_TEST_DB_API"));
+await using var db = await admin.OpenConnectionAsync();
+var ct = CancellationToken.None;
+async Task Execute(string sql, params object[] args)
+{
+    await using var cmd = db.Command(null, sql, args);
+    await cmd.ExecuteNonQueryAsync(ct);
+}
+async Task<object?> Scalar(string sql, params object[] args)
+{
+    await using var cmd = db.Command(null, sql, args);
+    return await cmd.ExecuteScalarAsync(ct);
+}
+var applicant = Guid.NewGuid();
+var reviewer = Guid.NewGuid();
+await Execute("INSERT INTO app_user(id,login,password_hash) VALUES($1,'test-applicant','test'),($2,'test-reviewer','test')",applicant,reviewer);
+await Execute("INSERT INTO user_role(user_id,role) VALUES($1,'Applicant'),($2,'Approver')",applicant,reviewer);
+var root = Path.Combine(Path.GetTempPath(), "fileexport-db-test-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+try
+{
+    var files = new RequestFiles(root);
+    var tools = new DocumentTools(new ConfigurationBuilder().Build());
+    var worker = new ScanWorker(scanner,files,tools,NullLogger<ScanWorker>.Instance);
+    var requests = new RequestStore(api,files);
+    var actor = new Actor(reviewer,"test-reviewer",["Approver"]);
+    async Task<Guid> Seed(string name, byte[] content)
+    {
+        var request = Guid.NewGuid();
+        var file = Guid.NewGuid();
+        var storage = Guid.NewGuid();
+        using var stream = new MemoryStream(content);
+        var saved = await files.SaveAsync(storage,stream,ct);
+        await Execute("INSERT INTO export_request(id,requester_id,reviewer_id,recipient,purpose,status) VALUES($1,$2,$3,'test','test','Scanning')",request,applicant,reviewer);
+        await Execute("INSERT INTO request_file(id,storage_id,request_id,file_name,length,sha256) VALUES($1,$2,$3,$4,$5,$6)",file,storage,request,name,saved.Length,saved.Digest);
+        return request;
+    }
+    var plain = await Seed("report.txt",Encoding.UTF8.GetBytes("普通测试文件"));
+    Assert(await worker.ProcessAsync(ct),"plain file picked");
+    Assert((string?)await Scalar("SELECT status FROM export_request WHERE id=$1",plain)=="Review","complete scan moves to review");
+    Assert((string?)await Scalar("SELECT scan_status FROM request_file WHERE request_id=$1",plain)=="Complete","complete result committed");
+    using var zipBuffer = new MemoryStream();
+    using (var zip = new ZipArchive(zipBuffer,ZipArchiveMode.Create,true))
+    {
+        using var text = new StreamWriter(zip.CreateEntry("unknown.bin").Open());
+        text.Write("测试不可完整检测的成员");
+    }
+    var archive = await Seed("sample.zip",zipBuffer.ToArray());
+    Assert(await worker.ProcessAsync(ct),"archive picked");
+    Assert((string?)await Scalar("SELECT status FROM export_request WHERE id=$1",archive)=="Review","incomplete archive reaches reviewer");
+    Assert((string?)await Scalar("SELECT scan_status FROM request_file WHERE request_id=$1",archive)=="Incomplete","incomplete evidence retained");
+    Assert((long?)await Scalar("SELECT count(*) FROM approval_notification WHERE request_id=$1",archive)==0,"no decision before review");
+    Assert((await requests.ChangeAsync(actor,archive,"Approve","",ct)) is Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode:204 },"reviewer can approve");
+    Assert((string?)await Scalar("SELECT kind FROM approval_notification WHERE request_id=$1",archive)=="Approved","approval notification");
+    Assert(await Scalar("SELECT has_table_privilege('fileexport_scan','approval_notification','UPDATE')") is false,"scanner still cannot update approval notifications");
+    await Execute("UPDATE system_settings SET retention_days=1 WHERE id=1");
+    await Execute("UPDATE export_request SET status='Canceled' WHERE id=$1",plain);
+    await Execute("INSERT INTO workflow_audit(request_id,action,occurred_at) VALUES($1,'Cancel',clock_timestamp()-interval '2 days')",plain);
+    var retention = new FileRetentionWorker(scanner,files,0,NullLogger<FileRetentionWorker>.Instance);
+    await retention.MarkExpiredAsync(ct);
+    Assert(await Scalar("SELECT purge_started_at IS NOT NULL FROM export_request WHERE id=$1",plain) is true,"retention works with column-level privileges");
+    Console.WriteLine("Scanner PostgreSQL permissions, complete scan, manual archive approval and retention: PASS");
+}
+finally { Directory.Delete(root,true); }

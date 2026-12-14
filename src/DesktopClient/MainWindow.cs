@@ -67,8 +67,8 @@ internal sealed partial class MainWindow : Window
         notificationTab = null;
         header.Children.Clear();
         status.Text = "";
-        var login = new TextBox { Width = 300, HorizontalAlignment = HorizontalAlignment.Left };
-        var password = new PasswordBox { Width = 300, HorizontalAlignment = HorizontalAlignment.Left };
+        var login = new TextBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42, MaxLength = 120 };
+        var password = new PasswordBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42, MaxLength = 256 };
         var panel = Form(PageHeading(station ? "登录输出端" : "登录办公端",
                 station ? "领取已审批文件，或管理本机外发专用 U 盘。" : "提交外发申请、处理审批和查看通知。"),
             Label("账号"), login, Label("密码"), password);
@@ -83,6 +83,8 @@ internal sealed partial class MainWindow : Window
         });
         submit.IsDefault = true;
         submit.HorizontalAlignment = HorizontalAlignment.Stretch;
+        submit.Margin = new Thickness(0, 18, 0, 6);
+        submit.MinHeight = 42;
         panel.Children.Add(submit);
         panel.Children.Add(Button("打开诊断日志", OpenClientLogs));
         var card = new Border { Background = Brushes.White, BorderBrush = Brush("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(2), Padding = new Thickness(22), Width = 430, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Child = panel };

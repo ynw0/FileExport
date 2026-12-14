@@ -143,6 +143,8 @@ internal sealed class StationCoordinator
         finally{lock(exportLock){activeExport=null;activeToken=null;activeRequest=Guid.Empty;}}
     }
 
+    internal bool SamplePhysicalRemoval() => bridge.SamplePhysicalRemoval();
+
     internal async Task HeartbeatAsync(CancellationToken ct)
     {
         using var response = await api.PostAsync($"{StationPath}/heartbeat", null, ct);
@@ -208,10 +210,13 @@ internal sealed class StationCoordinator
         if (files.Length == 0) throw new IOException("领取清单为空。");
         var staged = new List<StagedFile>();
         long downloaded = 0, total = files.Sum(file => file.Length);
+        var downloadClock = System.Diagnostics.Stopwatch.StartNew();
         foreach (var file in files)
         {
-            progress?.Invoke(0, $"正在下载 {file.Name}，已下载 {downloaded / 1048576d:0.0}/{total / 1048576d:0.0} MiB");
-            staged.Add(await DownloadAsync(pending.Id, file, ct));
+            void Report(long current) => progress?.Invoke(0,
+                $"正在下载 {file.Name}，已下载 {(downloaded + current) / 1048576d:0.0}/{total / 1048576d:0.0} MiB，平均速度 {(downloaded + current) / 1048576d / Math.Max(0.1, downloadClock.Elapsed.TotalSeconds):0.0} MiB/s");
+            Report(0);
+            staged.Add(await DownloadAsync(pending.Id, file, ct, Report));
             downloaded += file.Length;
         }
         if (!await SendDeliveryAsync(pending.Id, "BeginWrite", null, ct))
@@ -231,7 +236,7 @@ internal sealed class StationCoordinator
         return await RecoverAsync(ct) ?? "请刷新输出状态。";
     }
 
-    private async Task<StagedFile> DownloadAsync(Guid job, DeliveryFile file, CancellationToken ct)
+    private async Task<StagedFile> DownloadAsync(Guid job, DeliveryFile file, CancellationToken ct, Action<long>? progress = null)
     {
         string directory = Path.Combine(root, job.ToString("N"));
         Directory.CreateDirectory(directory);
@@ -245,13 +250,17 @@ internal sealed class StationCoordinator
         byte[] bytes = new byte[64 * 1024];
         long length = 0;
         int count;
+        var lastReport = System.Diagnostics.Stopwatch.StartNew();
         while ((count = await content.ReadAsync(bytes, ct)) != 0)
         {
             length += count;
             if (length > file.Length) throw new IOException("实际文件超出审批清单。");
             hash.AppendData(bytes, 0, count);
             await output.WriteAsync(bytes.AsMemory(0, count), ct);
+            if (lastReport.ElapsedMilliseconds >= 500)
+            { progress?.Invoke(length); lastReport.Restart(); }
         }
+        progress?.Invoke(length);
         if (length != file.Length || Convert.ToHexString(hash.GetHashAndReset()) != file.Sha256)
             throw new IOException("下载文件内容与审批清单不符。");
         output.Flush(flushToDisk: true);
@@ -284,7 +293,20 @@ internal sealed class StationCoordinator
                 Save(pending);
                 goto case "ReadyToEject";
             case "ReadyToEject":
-                if (!allowEject) return "文件已写入，等待安全弹出。请点击“安全弹出 U 盘”。";
+                if (bridge.EjectWasConfirmed(pending.Id, pending.Binding.Binding.DeviceInstanceId,
+                    pending.Binding.Binding.HardwareSerial, pending.Attachment))
+                {
+                    // Windows already confirmed eject before a service interruption.
+                    // Send the durable result, rather than asking for another eject.
+                    pending = pending with { Phase = "Ejected" };
+                    Save(pending);
+                    goto case "Ejected";
+                }
+                if (!allowEject)
+                    return bridge.EjectDevicePresent(pending.Id,pending.Binding.Binding.DeviceInstanceId,
+                        pending.Binding.Binding.HardwareSerial,pending.Attachment)
+                        ? "文件已写入，等待安全弹出。请点击“安全弹出 U 盘”。"
+                        : "文件已写入，但未确认原 U 盘仍连接。请连接原设备或联系管理员核对。";
                 await SendDeliveryAsync(pending.Id, "ReadyToEject", null, ct);
                 if (!await SendDeliveryAsync(pending.Id, "AuthorizeEject", null, ct))
                 {

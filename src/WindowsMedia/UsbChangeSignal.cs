@@ -9,8 +9,10 @@ public sealed class UsbChangeSignal : IDisposable
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly NotificationCallback callback;
     private readonly List<nint> registrations = [];
-    public UsbChangeSignal()
+    private readonly TimeSpan interval;
+    public UsbChangeSignal(TimeSpan? pollingInterval = null)
     {
+        interval = pollingInterval ?? TimeSpan.FromSeconds(1);
         callback = OnChange;
         foreach (var id in new[] { DeviceDiscovery.PrivateClass, new Guid("a5dcbf10-6530-11d2-901f-00c04fb951ed") })
         {
@@ -31,7 +33,7 @@ public sealed class UsbChangeSignal : IDisposable
         return 0;
     }
     public async Task WaitAsync(CancellationToken ct) =>
-        _ = await wake.WaitAsync(TimeSpan.FromSeconds(1), ct);
+        _ = await wake.WaitAsync(interval, ct);
     public void Dispose()
     {
         foreach (var registration in registrations) _ = CM_Unregister_Notification(registration);

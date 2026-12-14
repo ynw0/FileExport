@@ -17,6 +17,7 @@ internal sealed class Gateway(Uri address) : IDisposable
 
     internal string? Token { get; set; }
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly SemaphoreSlim StationGate = new(1, 1);
 
     internal async Task<T> GetAsync<T>(string path)
     {
@@ -79,6 +80,20 @@ internal sealed class Gateway(Uri address) : IDisposable
 
     internal static async Task<string> StationAsync(object request, Action<int, string>? progress = null,bool cancelChannel=false)
     {
+        if (!cancelChannel) await StationGate.WaitAsync();
+        try { return await SendStationAsync(request, progress, cancelChannel); }
+        finally { if (!cancelChannel) StationGate.Release(); }
+    }
+
+    private static async Task<string> SendStationAsync(object request, Action<int,string>? progress,bool cancelChannel)
+    {
+        var command = JsonSerializer.SerializeToUtf8Bytes(request, Json);
+        using var document = JsonDocument.Parse(command);
+        string action = document.RootElement.GetProperty("action").GetString() ?? "Unknown";
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        using var deadline = action is "Status" or "Binding" or "CancelExport"
+            ? new CancellationTokenSource(TimeSpan.FromSeconds(20)) : null;
+        CancellationToken ct = deadline?.Token ?? CancellationToken.None;
         using var pipe = new NamedPipeClientStream(".", cancelChannel?"FileExportStationCancel":"FileExportStation",
             PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
             PipeOptions.Asynchronous, TokenImpersonationLevel.Identification, HandleInheritability.None);
@@ -88,14 +103,14 @@ internal sealed class Gateway(Uri address) : IDisposable
         if (!expected.Equals(owner))
             throw new IOException("无法确认本机输出服务身份。");
         pipe.ReadMode = PipeTransmissionMode.Message;
-        await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(request, Json));
+        await pipe.WriteAsync(command.AsMemory(), ct);
         var bytes = new byte[8192];
         while (true)
         {
             using var response = new MemoryStream();
             do
             {
-                int length = await pipe.ReadAsync(bytes);
+                int length = await pipe.ReadAsync(bytes.AsMemory(), ct);
                 if (length == 0) throw new IOException("输出服务未返回完整结果。");
                 response.Write(bytes, 0, length);
             } while (!pipe.IsMessageComplete);
@@ -107,7 +122,7 @@ internal sealed class Gateway(Uri address) : IDisposable
                     frame.RootElement.GetProperty("message").GetString() ?? "");
                 continue;
             }
-            ClientDiagnostics.Write("输出服务响应", $"{response.Length} bytes");
+            ClientDiagnostics.Write("输出服务响应", $"{action}，{clock.ElapsedMilliseconds} ms，{response.Length} bytes");
             return result;
         }
     }
@@ -123,10 +138,11 @@ internal sealed class Gateway(Uri address) : IDisposable
         if (Token is not null) message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
         using var deadline = streamingUpload ? null : new CancellationTokenSource(TimeSpan.FromMinutes(5));
         HttpResponseMessage response;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             response = await http.SendAsync(message, deadline?.Token ?? CancellationToken.None);
-            ClientDiagnostics.Write("API 响应", $"{message.Method} {(int)response.StatusCode}");
+            ClientDiagnostics.Write("API 响应", $"{message.Method} {message.RequestUri?.OriginalString.Split('?')[0]} {(int)response.StatusCode}，{clock.ElapsedMilliseconds} ms");
         }
         catch (Exception error) { ClientDiagnostics.Write("API 连接失败", error.GetType().Name); throw; }
         if (response.IsSuccessStatusCode) return response;
