@@ -9,17 +9,18 @@ internal sealed partial class MainWindow
 {
     private static Grid WorkArea(UIElement tools, UIElement upper, UIElement lower, UIElement? footer = null)
     {
-        var grid = new Grid { Margin = new Thickness(8) };
+        var grid = new Grid { Margin = new Thickness(0) };
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2, GridUnitType.Star), MinHeight = 110 });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(5) });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3, GridUnitType.Star), MinHeight = 160 });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2, GridUnitType.Star), MinHeight = 120 });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(6) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3, GridUnitType.Star), MinHeight = 170 });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         void Place(UIElement element, int row) { Grid.SetRow(element, row); grid.Children.Add(element); }
-        Place(tools, 0); Place(upper, 1);
-        Place(new GridSplitter { Height = 5, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brush("Line"), ResizeBehavior = GridResizeBehavior.PreviousAndNext }, 2);
-        Place(lower, 3);
-        if (footer is not null) Place(footer, 4);
+        Place(Card(tools, new Thickness(10, 4, 10, 4), new Thickness(0, 0, 0, 10)), 0);
+        Place(Card(upper, new Thickness(10), new Thickness(0, 0, 0, 6)), 1);
+        Place(new GridSplitter { Height = 6, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent, ResizeBehavior = GridResizeBehavior.PreviousAndNext }, 2);
+        Place(Card(lower, new Thickness(10), new Thickness(0, 6, 0, 0)), 3);
+        if (footer is not null) Place(Card(footer, new Thickness(10), new Thickness(0, 8, 0, 0)), 4);
         return grid;
     }
 
