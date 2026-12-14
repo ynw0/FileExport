@@ -13,7 +13,7 @@ internal sealed partial class MainWindow : Window
     private readonly Grid root = new();
     private readonly Grid body = new();
     private readonly DockPanel header = new() { LastChildFill = true, Background = Brushes.White };
-    private readonly StackPanel sidebar = new() { Background = Brush("Sidebar"), Padding = new Thickness(12, 16, 12, 14) };
+    private readonly StackPanel sidebar = new() { Background = Brush("Sidebar"), Margin = new Thickness(0) };
     private readonly Grid contentHost = new() { Background = Brush("Canvas") };
     private readonly List<Button> navigationButtons = [];
     private Button? notificationNavButton;
@@ -46,12 +46,12 @@ internal sealed partial class MainWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         header.Margin = new Thickness(0);
-        header.Padding = new Thickness(22, 0, 20, 0);
         header.BorderBrush = Brush("Line");
         header.BorderThickness = new Thickness(0, 0, 0, 1);
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(184) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         sidebar.VerticalAlignment = VerticalAlignment.Stretch;
+        sidebar.Margin = new Thickness(0);
         Grid.SetColumn(sidebar, 0);
         Grid.SetColumn(contentHost, 1);
         body.Children.Add(sidebar);
@@ -115,6 +115,7 @@ internal sealed partial class MainWindow : Window
         header.Children.Clear();
 
         var brand = BrandBlock();
+        brand.Margin = new Thickness(22, 0, 0, 0);
         header.Children.Add(brand);
         var context = new TextBlock
         {
