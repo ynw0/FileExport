@@ -45,8 +45,6 @@ internal sealed partial class MainWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         header.Margin = new Thickness(0);
-        header.BorderBrush = Brush("Line");
-        header.BorderThickness = new Thickness(0, 0, 0, 1);
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(184) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         sidebar.VerticalAlignment = VerticalAlignment.Stretch;
