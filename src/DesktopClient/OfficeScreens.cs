@@ -60,6 +60,8 @@ internal sealed partial class MainWindow
         var metricValues = new Dictionary<string, TextBlock>();
         var scanServiceState = Hint("正在读取检测服务状态…");
         var scanServiceDetail = Hint("检测服务状态将随申请列表刷新。");
+        var scanProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 8, Margin = new Thickness(0, 4, 0, 5) };
+        var scanProgressLabel = Hint("选择申请查看文件检测进度。");
         var selectedWorkflow = Hint("选择一项申请查看当前进度。");
         var recentRequests = new StackPanel();
         var metricGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
@@ -107,8 +109,23 @@ internal sealed partial class MainWindow
             scanServiceDetail.Text = scanOnline == true ? "检测任务可以正常处理。" :
                 scanOnline == false ? "检测任务可能无法继续，请联系管理员检查服务。" : "请刷新申请列表重新获取服务状态。";
             var selected = requests.SelectedItem as RequestRow;
-            selectedWorkflow.Text = selected is null ? "选择一项申请查看当前进度。" :
-                $"{selected.Number}\n当前状态：{selected.State}\n接收方：{selected.Recipient}\n文件数量：{selected.FileCount}";
+            if (selected is null)
+            {
+                scanProgress.Value = 0;
+                scanProgressLabel.Text = "选择申请查看文件检测进度。";
+                selectedWorkflow.Text = "选择一项申请查看当前进度。";
+            }
+            else
+            {
+                int total = selected.Files.Length;
+                int finished = selected.Files.Count(file => file.ScanStatus is "Complete" or "Incomplete");
+                int incomplete = selected.Files.Count(file => file.ScanStatus == "Incomplete");
+                scanProgress.Value = total == 0 ? 0 : finished * 100d / total;
+                scanProgressLabel.Text = total == 0 ? "该申请尚未添加文件。" :
+                    $"{finished}/{total} 个文件已完成检测 · {scanProgress.Value:0}%" +
+                    (incomplete > 0 ? $" · {incomplete} 个文件检测不完整" : "");
+                selectedWorkflow.Text = $"{selected.Number}\n当前状态：{selected.State}\n接收方：{selected.Recipient}\n文件数量：{selected.FileCount}";
+            }
             recentRequests.Children.Clear();
             foreach (var item in all.OrderByDescending(r => r.CreatedAt).Take(4))
             {
@@ -373,6 +390,8 @@ internal sealed partial class MainWindow
         scanPanel.Children.Add(new TextBlock { Text = "检测进度与结果", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), Margin = new Thickness(0, 0, 0, 8) });
         scanPanel.Children.Add(scanServiceState);
         scanPanel.Children.Add(scanServiceDetail);
+        scanPanel.Children.Add(scanProgressLabel);
+        scanPanel.Children.Add(scanProgress);
         rightRail.Children.Add(Card(scanPanel, new Thickness(14), new Thickness(0, 0, 0, 10)));
         var currentPanel = new StackPanel();
         currentPanel.Children.Add(new TextBlock { Text = "当前申请", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), Margin = new Thickness(0, 0, 0, 8) });
