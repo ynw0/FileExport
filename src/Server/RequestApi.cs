@@ -49,6 +49,13 @@ internal static class RequestApi
         reviews.MapPost("/{id:guid}/decision", (HttpContext http, Guid id, ReviewDecision input,
             RequestStore store, CancellationToken ct) => store.ChangeAsync(User(http), id,
                 input.Approve ? "Approve" : "Reject", input.Message, ct));
+        var members = reviews.MapGroup("/{id:guid}/files/{fileId:guid}/members");
+        members.MapGet("/", (HttpContext http, Guid id, Guid fileId, RequestStore store, CancellationToken ct) =>
+            store.PreviewAsync(User(http), id, fileId, null, ct, listMembers: true));
+        members.MapGet("/{member:int:min(0)}/preview", (HttpContext http, Guid id, Guid fileId, int member, RequestStore store, CancellationToken ct) =>
+            store.PreviewAsync(User(http), id, fileId, null, ct, memberId: member));
+        members.MapGet("/{member:int:min(0)}/preview/{page:int}", (HttpContext http, Guid id, Guid fileId, int member, int page, RequestStore store, CancellationToken ct) =>
+            store.PreviewAsync(User(http), id, fileId, page, ct, memberId: member));
     }
 
     private static Task<IResult> UploadAsync(HttpContext http, Guid id, Guid fileId, RequestStore store)
@@ -70,4 +77,4 @@ internal sealed record RequestView(Guid Id, string Requester, string Reviewer, s
     string Status, string? Decision, DateTime CreatedAt, IReadOnlyList<RequestFileView> Files,
     Guid? SupersedesId, DateTime? CancelRequestedAt);
 internal sealed record RequestFileView(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage,
-    string? Findings, int PreviewPages, bool HasPreview, IReadOnlyList<Finding> FileNameFindings);
+    string? Findings, int PreviewPages, bool HasPreview, IReadOnlyList<Finding> FileNameFindings, bool HasMembers);

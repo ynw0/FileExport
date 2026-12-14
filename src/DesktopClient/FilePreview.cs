@@ -10,7 +10,13 @@ internal sealed partial class MainWindow
 {
     private async Task ShowFilePreviewAsync(Guid requestId, FileRow file)
     {
-        string path = $"reviews/{requestId:D}/files/{file.Id:D}/preview";
+        string path = $"reviews/{requestId:D}/files/{file.Id:D}";
+        if (file.HasMembers) await ShowArchiveAsync(path, file.Name);
+        else await ShowPreviewAsync(this, path + "/preview", file.Name, file.PreviewPages);
+    }
+
+    private async Task ShowPreviewAsync(Window owner, string path, string name, int pageCount)
+    {
         var text = new TextBox
         {
             Text = await api.GetTextAsync(path), IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
@@ -18,10 +24,10 @@ internal sealed partial class MainWindow
         };
         var window = new Window
         {
-            Owner = this, Title = file.Name, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = owner, Title = name, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Width = Math.Min(1000, SystemParameters.WorkArea.Width), Height = Math.Min(800, SystemParameters.WorkArea.Height)
         };
-        if (file.PreviewPages > 0)
+        if (pageCount > 0)
         {
             var image = new Image { Stretch = Stretch.Uniform };
             var scroll = new ScrollViewer { Content = image, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
@@ -52,13 +58,13 @@ internal sealed partial class MainWindow
                     image.Source = page;
                     scroll.ScrollToTop();
                     current = number;
-                    indicator.Text = $"{number} / {file.PreviewPages} 页";
+                    indicator.Text = $"{number} / {pageCount} 页";
                 }
                 catch (Exception error) { indicator.Text = error.Message; }
                 finally
                 {
                     previous.IsEnabled = current > 1;
-                    next.IsEnabled = current < file.PreviewPages;
+                    next.IsEnabled = current < pageCount;
                 }
             }
             previous.Click += async (_, _) => await LoadPageAsync(current - 1);

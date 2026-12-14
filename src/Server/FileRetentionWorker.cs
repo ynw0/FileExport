@@ -62,13 +62,13 @@ internal sealed class FileRetentionWorker(NpgsqlDataSource database, RequestFile
         if (await next.ExecuteScalarAsync(ct) is not Guid requestId) return false;
 
         await using var query = connection.Command(tx, """
-            SELECT id,storage_id,preview_key,preview_pages FROM request_file WHERE request_id=$1
+            SELECT id,storage_id,preview_key FROM request_file WHERE request_id=$1
             """, requestId);
         var payloads = new List<Payload>();
         await using (var reader = await query.ExecuteReaderAsync(ct))
             while (await reader.ReadAsync(ct))
                 payloads.Add(new(reader.GetGuid(0), reader.GetGuid(1),
-                    reader.IsDBNull(2) ? null : reader.GetGuid(2), reader.GetInt32(3)));
+                    reader.IsDBNull(2) ? null : reader.GetGuid(2)));
 
         // 清理按数据库记录的键逐件执行。部分成功后可重新执行，审计和文件摘要仍保留。
         try
@@ -81,9 +81,8 @@ internal sealed class FileRetentionWorker(NpgsqlDataSource database, RequestFile
                 File.Delete(files.Preview(file.FileId, preview));
                 var directory = files.PreviewPages(file.FileId, preview);
                 if (!Directory.Exists(directory)) continue;
-                for (int page = 1; page <= file.Pages; page++)
-                    File.Delete(Path.Combine(directory, $"{page}.image"));
-                Directory.Delete(directory);
+                // 目录由文件及预览版本的 GUID 构成，包含本版本所有成员的派生预览。
+                Directory.Delete(directory, recursive: true);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -110,5 +109,5 @@ internal sealed class FileRetentionWorker(NpgsqlDataSource database, RequestFile
         return true;
     }
 
-    private sealed record Payload(Guid FileId, Guid StorageId, Guid? PreviewId, int Pages);
+    private sealed record Payload(Guid FileId, Guid StorageId, Guid? PreviewId);
 }

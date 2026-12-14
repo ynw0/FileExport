@@ -54,7 +54,8 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             try
             {
                 if (!hasPreview) File.Delete(textPath);
-                if (scan.Pages == 0 && Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+                if (scan.Pages == 0 && (!scan.HasMembers || !hasPreview) && Directory.Exists(directory))
+                    Directory.Delete(directory, recursive: true);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {

@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
@@ -6,18 +5,18 @@ using System.Xml;
 namespace FileExport.Server;
 
 internal sealed record Finding(string Marker, string Location, int Offset);
-internal sealed record Inspection(string Preview, IReadOnlyList<Finding> Findings, string? IncompleteReason, int Pages = 0);
+internal sealed record Inspection(string Preview, IReadOnlyList<Finding> Findings, string? IncompleteReason, int Pages = 0, bool HasMembers = false);
 
 internal static class ContentInspection
 {
-    internal const int RuleVersion = 3;
+    internal const int RuleVersion = 4;
     private static readonly string[] Markers = ["绝密★", "机密★", "秘密★", "工作秘密", "绝密", "机密", "秘密", "内部"];
     private static readonly HashSet<string> TextFormats = new(StringComparer.OrdinalIgnoreCase)
     {
         ".txt", ".csv", ".tsv", ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".json", ".xml"
     };
     private const int MaxText = 2_000_000;
-    private const int MaxFindings = 20_000;
+    internal const int MaxFindings = 20_000;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static List<Finding> InspectFileName(string name)
@@ -28,7 +27,7 @@ internal static class ContentInspection
     }
 
     internal static async Task<Inspection> ScanAsync(string source, string name, string previewDirectory,
-        DocumentTools tools, CancellationToken ct)
+        DocumentTools tools, CancellationToken ct, int pageLimit = 128)
     {
         // 文件名取自申请记录，始终先于原件内容处理。
         var evidence = InspectFileName(name);
@@ -56,25 +55,9 @@ internal static class ContentInspection
                     using (var input = File.OpenRead(source)) InspectText(input, extension, "正文", preview, evidence);
                     break;
                 case ".zip":
-                    using (var input = File.OpenRead(source))
-                    using (var archive = new ZipArchive(input, ZipArchiveMode.Read))
-                    {
-                        if (archive.Entries.Count is 0 or > 200) throw new InvalidDataException("ZIP 条目数超限。");
-                        foreach (var entry in archive.Entries)
-                        {
-                            if (entry.Name.Length == 0) continue;
-                            var memberExtension = Path.GetExtension(entry.Name).ToLowerInvariant();
-                            AddMatches(entry.FullName, "压缩包成员名", evidence);
-                            if (!TextFormats.Contains(memberExtension))
-                            {
-                                incomplete = "ZIP 含尚未识别内容的成员。";
-                                continue;
-                            }
-                            using var member = entry.Open();
-                            InspectText(member, memberExtension, entry.FullName, preview, evidence);
-                        }
-                    }
-                    break;
+                case ".rar":
+                case ".7z":
+                    return await ArchivePreview.ScanAsync(source, extension, previewDirectory, tools, evidence, ct);
                 case ".pdf":
                     incomplete = PdfInspection.Read(source, CollectText, ct);
                     goto default;
@@ -84,8 +67,9 @@ internal static class ContentInspection
                     if (!tools.CanRender(extension))
                         return new(preview.ToString(), evidence, DocumentTools.Supports(extension)
                             ? "服务器缺少此格式所需的检测组件。" : "当前不支持检测此文件格式。");
+                    if (pageLimit <= 0) return new(preview.ToString(), evidence, "压缩包预览页数已达上限。");
                     var rendered = await tools.RenderAsync(source, extension, previewDirectory,
-                        CollectText, ct);
+                        CollectText, ct, pageLimit);
                     pages = rendered.Pages;
                     if (rendered.IncompleteReason is { } reason) incomplete = incomplete is null ? reason : incomplete + " " + reason;
                     break;
@@ -188,7 +172,7 @@ internal static class ContentInspection
         AddMatches(content, location, evidence);
     }
 
-    private static void AddMatches(string raw, string location, List<Finding> evidence)
+    internal static void AddMatches(string raw, string location, List<Finding> evidence)
     {
         var content = raw.Normalize(NormalizationForm.FormKC);
         for (int offset = 0; offset < content.Length;)

@@ -77,6 +77,20 @@ if (Environment.GetEnvironmentVariable("FILEEXPORT_TEST_DOCUMENT_TOOLS") is { Le
         if (name == "review.pdf" && (!scan.Preview.Contains("Review note") || !scan.Preview.Contains("Engineering")))
             throw new Exception("PDF preview missing note or saved field value.");
     }
+    var archiveRoot = Path.Combine(fixtureRoot, "rendered-archive");
+    var archiveScan = await ContentInspection.ScanAsync(Path.Combine(fixtureRoot, "members.zip"), "members.zip",
+        archiveRoot, tools, CancellationToken.None);
+    if (!archiveScan.HasMembers || archiveScan.IncompleteReason is null ||
+        !archiveScan.Findings.Any(f => f.Marker == "机密" && f.Location == "压缩包成员名") ||
+        !archiveScan.Findings.Any(f => f.Marker == "工作秘密" && f.Location.Contains("机密.txt")))
+        throw new Exception("Archive scan did not preserve member names, findings or incomplete status.");
+    var members = System.Text.Json.JsonSerializer.Deserialize<ArchiveMember[]>(
+        await File.ReadAllTextAsync(Path.Combine(archiveRoot, ArchivePreview.Manifest)))!;
+    var pdf = members.Single(m => m.Name == "材料/表单.pdf");
+    if (!pdf.HasPreview || pdf.Pages == 0 ||
+        !File.Exists(Path.Combine(ArchivePreview.MemberDirectory(archiveRoot, pdf.Id), "1.image")) ||
+        members.Single(m => m.Name.EndsWith(".bin")).HasPreview)
+        throw new Exception("Archive member preview did not match the original document type.");
 }
 
 

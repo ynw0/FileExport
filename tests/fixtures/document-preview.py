@@ -1,5 +1,6 @@
 """Generate offline, synthetic document fixtures for the bundled-tool test."""
 import sys
+import zipfile
 from pathlib import Path
 from docx import Document
 from docx.shared import Pt
@@ -53,3 +54,8 @@ pdf.textAnnotation("Review note", Rect=(60, 600, 90, 630))
 pdf.acroForm.textfield(name="Department", value="Engineering", x=60, y=650, width=180, height=25)
 pdf.showPage()
 pdf.save()
+
+with zipfile.ZipFile(out / "members.zip", "w", zipfile.ZIP_DEFLATED) as bundle:
+    bundle.writestr("材料/机密.txt", "工作秘密")
+    bundle.write(out / "review.pdf", "材料/表单.pdf")
+    bundle.writestr("材料/二进制.bin", b"\x00\x01")

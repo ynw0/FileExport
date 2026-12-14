@@ -32,7 +32,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
     };
 
     internal async Task<(int Pages, string? IncompleteReason)> RenderAsync(string original, string extension, string previewDirectory,
-        Action<string,string> evidence, CancellationToken ct)
+        Action<string,string> evidence, CancellationToken ct, int pageLimit)
     {
         string work = Path.Combine(previewDirectory, "work");
         Directory.CreateDirectory(work);
@@ -53,7 +53,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
             string[] images;
             if (Path.GetExtension(source) == ".pdf")
             {
-                await RunAsync("PdfRaster", ["-r", "160", "-scale-to", "2200", "-l", "129", "-png",
+                await RunAsync("PdfRaster", ["-r", "160", "-scale-to", "2200", "-l", (pageLimit + 1).ToString(CultureInfo.InvariantCulture), "-png",
                     source, Path.Combine(work, "page")], ct);
                 images = Directory.GetFiles(work, "page-*.png").OrderBy(PageNumber).ToArray();
             }
@@ -62,7 +62,7 @@ internal sealed class DocumentTools(IConfiguration configuration)
                 ValidateImage(source, extension);
                 images = [source];
             }
-            if (images.Length is 0 or > 128) throw new InvalidDataException("预览页数为空或超过上限。");
+            if (images.Length == 0 || images.Length > pageLimit) throw new InvalidDataException("预览页数为空或超过上限。");
             // 先发布可查看的页面，再识别文字。识别未完成时仍可打开已生成的页面。
             var previewPaths = new string[images.Length];
             for (int page = 0; page < images.Length; page++)

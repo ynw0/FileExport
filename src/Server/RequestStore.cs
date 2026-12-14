@@ -226,7 +226,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             )
             SELECT r.id,owner.login,reviewer.login,r.recipient,r.purpose,r.status,r.decision_message,r.created_at,
                    f.id,f.file_name,f.length,f.scan_status,f.scan_message,f.findings::text,f.preview_pages,
-                   r.supersedes_id,r.cancel_requested_at,f.preview_key IS NOT NULL AND r.purge_started_at IS NULL
+                   r.supersedes_id,r.cancel_requested_at,f.preview_key IS NOT NULL AND r.purge_started_at IS NULL,f.preview_key
             FROM selected r JOIN app_user owner ON owner.id=r.requester_id
               JOIN app_user reviewer ON reviewer.id=r.reviewer_id LEFT JOIN request_file f ON f.request_id=r.id
             ORDER BY r.created_at DESC,r.id,f.file_name
@@ -249,13 +249,16 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             {
                 var name = reader.GetString(9);
                 items!.Add(new(reader.GetGuid(8), name, reader.GetInt64(10), reader.GetString(11), OptionalText(reader, 12),
-                    OptionalText(reader, 13), reader.GetInt32(14), reader.GetBoolean(17), ContentInspection.InspectFileName(name)));
+                    OptionalText(reader, 13), reader.GetInt32(14), reader.GetBoolean(17), ContentInspection.InspectFileName(name),
+                    reader.GetBoolean(17) && ArchivePreview.Supports(name) &&
+                    File.Exists(Path.Combine(files.PreviewPages(reader.GetGuid(8), reader.GetGuid(18)), ArchivePreview.Manifest))));
             }
         }
         return Results.Ok(result);
     }
 
-    internal async Task<IResult> PreviewAsync(Actor actor, Guid id, Guid fileId, int? page, CancellationToken ct)
+    internal async Task<IResult> PreviewAsync(Actor actor, Guid id, Guid fileId, int? page, CancellationToken ct,
+        bool listMembers = false, int? memberId = null)
     {
         if (!actor.Has("Approver")) return Results.StatusCode(403);
         await using var connection = await database.OpenConnectionAsync(ct);
@@ -269,16 +272,34 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         if (!await reader.ReadAsync(ct) || reader.IsDBNull(0)) return Results.NotFound();
         if (!reader.IsDBNull(3)) return Results.StatusCode(410);
         var key = reader.GetGuid(0);
-        if (page is null) return OpenPreview(files.Preview(fileId, key), "text/plain; charset=utf-8");
-        if (page.Value < 1 || page.Value > reader.GetInt32(1)) return Results.NotFound();
-        var extension = Path.GetExtension(reader.GetString(2)).ToLowerInvariant();
+        var directory = files.PreviewPages(fileId, key);
+        var textPath = files.Preview(fileId, key);
+        var name = reader.GetString(2);
+        int pages = reader.GetInt32(1);
+        if (listMembers || memberId.HasValue)
+        {
+            if (!ArchivePreview.Supports(name)) return Results.NotFound();
+            var manifest = Path.Combine(directory, ArchivePreview.Manifest);
+            if (listMembers) return OpenPreview(manifest, "application/json");
+            if (!File.Exists(manifest)) return Results.NotFound();
+            var entries = System.Text.Json.JsonSerializer.Deserialize<ArchiveMember[]>(await File.ReadAllTextAsync(manifest, ct));
+            var member = entries?.FirstOrDefault(m => m.Id == memberId && m.HasPreview);
+            if (member is null) return Results.NotFound();
+            directory = ArchivePreview.MemberDirectory(directory, member.Id);
+            textPath = Path.Combine(directory, "text.txt");
+            name = member.Name;
+            pages = member.Pages;
+        }
+        if (page is null) return OpenPreview(textPath, "text/plain; charset=utf-8");
+        if (page.Value < 1 || page.Value > pages) return Results.NotFound();
+        var extension = Path.GetExtension(name).ToLowerInvariant();
         var contentType = extension switch
         {
             ".jpg" or ".jpeg" => "image/jpeg",
             ".bmp" => "image/bmp",
             _ => "image/png"
         };
-        return OpenPreview(Path.Combine(files.PreviewPages(fileId, key), $"{page.Value}.image"), contentType);
+        return OpenPreview(Path.Combine(directory, $"{page.Value}.image"), contentType);
     }
 
     private static IResult OpenPreview(string path, string contentType)
