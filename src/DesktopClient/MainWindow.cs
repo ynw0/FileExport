@@ -300,7 +300,7 @@ internal sealed partial class MainWindow : Window
                 if (busy) return;
                 if (notificationTab is not null) notificationTab.IsSelected = item.Key == "notifications";
                 SetNavigationSelection(nav);
-                SetPage(item.Screen.View);
+                SetPage(item.Screen.View, item.Label);
                 await RunAsync(item.Screen.Load);
             };
         }
@@ -320,7 +320,7 @@ internal sealed partial class MainWindow : Window
         var firstButton = navigationButtons[0];
         if (notificationTab is not null) notificationTab.IsSelected = first.Key == "notifications";
         SetNavigationSelection(firstButton);
-        SetPage(first.Screen.View);
+        SetPage(first.Screen.View, first.Label);
         await RunAsync(first.Screen.Load);
         if (notificationTab is not null)
         {
@@ -330,13 +330,36 @@ internal sealed partial class MainWindow : Window
         }
     }
 
-    private void SetPage(FrameworkElement element)
+    private void SetPage(FrameworkElement element, string? title = null)
     {
         if (page is not null) contentHost.Children.Remove(page);
-        page = element;
+        FrameworkElement displayed = element;
+        if (title is not null && title is not ("工作台" or "输出工作台" or "专用 U 盘"))
+        {
+            string description = title switch
+            {
+                "审批中心" => "核对申请资料与文件检测结果，记录审批意见。",
+                "审计日志" => "按人员、介质、文件和时间查询外发操作记录。",
+                "账号管理" => "维护用户身份、角色和账号状态。",
+                "介质管理" => "查看专用介质状态，处理挂失与退役。",
+                "通知" => "查看审批结果和需要处理的事项。",
+                _ => "管理当前终端的相关业务记录。"
+            };
+            var wrapper = new Grid();
+            wrapper.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            wrapper.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            var heading = Card(PageHeading(title, description), new Thickness(14, 10, 14, 10), new Thickness(0, 0, 0, 12));
+            Grid.SetRow(heading, 0);
+            element.Margin = new Thickness(0);
+            Grid.SetRow(element, 1);
+            wrapper.Children.Add(heading);
+            wrapper.Children.Add(element);
+            displayed = wrapper;
+        }
+        page = displayed;
         page.Margin = new Thickness(18);
-        contentHost.Children.Add(element);
-        element.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, Brush("Ink"));
+        contentHost.Children.Add(displayed);
+        displayed.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, Brush("Ink"));
     }
 
     private async Task RunAsync(Func<Task> action)
