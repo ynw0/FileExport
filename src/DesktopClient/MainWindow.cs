@@ -15,6 +15,7 @@ internal sealed partial class MainWindow : Window
     private readonly StackPanel sidebar = new() { Background = Brush("Sidebar"), Margin = new Thickness(0) };
     private readonly Grid contentHost = new() { Background = Brush("Canvas") };
     private readonly List<Button> navigationButtons = [];
+    private readonly Dictionary<FrameworkElement, FrameworkElement> pageWrappers = [];
     private Button? notificationNavButton;
     private readonly ProgressBar bindingProgress = new() { Minimum = 0, Maximum = 6, Height = 7,
         Visibility = Visibility.Collapsed, Margin = new Thickness(8, 0, 8, 0) };
@@ -249,6 +250,7 @@ internal sealed partial class MainWindow : Window
         sidebar.Visibility = Visibility.Visible;
         body.ColumnDefinitions[0].Width = new GridLength(184);
         navigationButtons.Clear();
+        pageWrappers.Clear();
         notificationNavButton = null;
         notificationTab = new TabItem { Header = "通知" };
         var sectionTitle = new TextBlock
@@ -331,8 +333,12 @@ internal sealed partial class MainWindow : Window
     private void SetPage(FrameworkElement element, string? title = null)
     {
         if (page is not null) contentHost.Children.Remove(page);
-        FrameworkElement displayed = element;
-        if (title is not null && title is not ("工作台" or "输出工作台" or "专用 U 盘"))
+        FrameworkElement displayed;
+        if (pageWrappers.TryGetValue(element, out var cached))
+        {
+            displayed = cached;
+        }
+        else if (title is not null && title is not ("工作台" or "输出工作台" or "专用 U 盘"))
         {
             string description = title switch
             {
@@ -352,7 +358,12 @@ internal sealed partial class MainWindow : Window
             Grid.SetRow(element, 1);
             wrapper.Children.Add(heading);
             wrapper.Children.Add(element);
+            pageWrappers[element] = wrapper;
             displayed = wrapper;
+        }
+        else
+        {
+            displayed = element;
         }
         page = displayed;
         page.Margin = new Thickness(18);
