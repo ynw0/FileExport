@@ -29,8 +29,10 @@ internal sealed class MarkedText : RichTextBox
         IsReadOnly = true;
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         content = source.ReplaceLineEndings("\n");
-        var paragraph = new Paragraph();
-        Document = new FlowDocument(paragraph);
+        FontSize = 16;
+        Padding = new Thickness(18, 12, 18, 12);
+        var paragraph = new Paragraph { LineHeight = 27 };
+        Document = new FlowDocument(paragraph) { PagePadding = new Thickness(10), FontFamily = new FontFamily("Microsoft YaHei UI"), FontSize = 16 };
         var words = markers.Where(m => m.Length > 0).OrderByDescending(m => m.Length).ToArray();
         int start = 0;
         for (int i = 0; words.Length > 0 && i < content.Length;)

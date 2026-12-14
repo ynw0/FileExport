@@ -11,6 +11,7 @@ namespace FileExport.Server;
 
 internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? options = null)
 {
+    private static readonly SemaphoreSlim OcrSlots = new(Math.Clamp(Environment.ProcessorCount, 1, 4));
     internal ScanOptions Options { get; } = options ?? ScanOptions.Default;
     internal DocumentTools WithOptions(ScanOptions value) => new(configuration,value);
     internal object ComponentStatus() => new { office=HasTool("OfficeConvert"), pdf=HasTool("PdfRaster"), ocr=HasTool("Ocr"), browser=BrowserExecutable() is not null };
@@ -102,7 +103,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             string[] images;
             if (Path.GetExtension(source) == ".pdf")
             {
-                await RunAsync("PdfRaster", ["-r", "160", "-scale-to", "2200", "-l", (Options.MaxPages+1).ToString(CultureInfo.InvariantCulture), "-png",
+                await RunAsync("PdfRaster", ["-r", "160", "-scale-to", "2600", "-l", (Options.MaxPages+1).ToString(CultureInfo.InvariantCulture), "-png",
                     source, Path.Combine(work, "page")], ct);
                 images = Directory.GetFiles(work, "page-*.png").OrderBy(PageNumber).ToArray();
             }
@@ -134,32 +135,36 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
                 return images.Length;
             }
             int sequence = 0;
+            var sync = new object();
             async Task InspectImage(string path, string location, bool requireText, bool markPage = false)
             {
-                var output = Path.Combine(work, $"ocr-{sequence++}");
+                var output = Path.Combine(work, $"ocr-{Interlocked.Increment(ref sequence)}");
                 try
                 {
-                    await RunAsync("Ocr", [path, output, "-l", "chi_sim+eng", "tsv"], ct);
+                    await OcrSlots.WaitAsync(ct);
+                    try { await RunAsync("Ocr", [path, output, "-l", "chi_sim+eng", "tsv"], ct); }
+                    finally { OcrSlots.Release(); }
                     string recognized = ReadOcr(output + ".tsv", Options.OcrMinConfidence, out bool uncertain, out var words);
-                    if (uncertain) incomplete($"{location}：部分文字识别置信度不足。");
+                    if (uncertain) lock (sync) incomplete($"{location}：部分文字识别置信度不足。");
                     if (requireText && string.IsNullOrWhiteSpace(recognized))
-                        incomplete($"{location}：未取得可供核验的 OCR 文本。");
+                        lock (sync) incomplete($"{location}：未取得可供核验的 OCR 文本。");
                     if (!string.IsNullOrWhiteSpace(recognized))
                     {
-                        evidence(recognized, location);
+                        lock (sync) evidence(recognized, location);
                         if (markPage) MarkPage(path, recognized, words);
                     }
                 }
                 catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
                 {
-                    incomplete($"{location}：OCR 检测未完成。");
+                    lock (sync) incomplete($"{location}：OCR 检测未完成。");
                 }
             }
-            for (int page = 0; page < images.Length; page++)
-                await InspectImage(images[page], $"第 {page + 1} 页 OCR", IsImage(extension), markPage: true);
-            // Also inspect original images, including those cropped or hidden in the printed view.
-            foreach (var item in embeddedImages)
-                await InspectImage(item.Path, $"Office 内嵌图片：{item.Location}", false);
+            // 页面与内嵌图片共用并发上限，避免大量 OCR 进程同时启动。
+            var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(2, Environment.ProcessorCount), CancellationToken = ct };
+            await Parallel.ForEachAsync(Enumerable.Range(0, images.Length), parallel, async (page, _) =>
+                await InspectImage(images[page], $"第 {page + 1} 页 OCR", IsImage(extension), markPage: true));
+            await Parallel.ForEachAsync(embeddedImages, parallel, async (item, _) =>
+                await InspectImage(item.Path, $"Office 内嵌图片：{item.Location}", false));
             return images.Length;
         }
         finally { Directory.Delete(work, recursive: true); }
@@ -234,6 +239,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             Directory.Exists(Path.Combine(directory, "tessdata")))
         {
             // Keep language lookup local to this deployment, independent of TESSDATA_PREFIX.
+            start.Environment["OMP_THREAD_LIMIT"] = "1";
             start.Environment["TESSDATA_PREFIX"] = Path.Combine(directory, "tessdata");
         }
         foreach (var item in args) start.ArgumentList.Add(item);

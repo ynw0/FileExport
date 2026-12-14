@@ -19,23 +19,23 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         if (!actor.Has("Applicant")) return Results.StatusCode(403);
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var command = connection.Command(null, """
-            SELECT u.id,u.login FROM app_user u JOIN user_role r ON r.user_id=u.id
-            WHERE u.enabled AND r.role='Approver' AND u.id<>$1 ORDER BY u.login
-            """, actor.Id);
+            SELECT u.id,u.login,COALESCE(u.full_name,u.login) FROM app_user u JOIN user_role r ON r.user_id=u.id
+            WHERE u.enabled AND r.role='Approver' ORDER BY u.login
+            """);
         var result = new List<Reviewer>();
         await using var reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct)) result.Add(new(reader.GetGuid(0), reader.GetString(1)));
+        while (await reader.ReadAsync(ct)) result.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2)));
         return Results.Ok(result);
     }
 
     internal async Task<IResult> CreateAsync(Actor actor, NewRequest input, CancellationToken ct)
     {
         if (!actor.Has("Applicant")) return Results.StatusCode(403);
-        if (input.Id == Guid.Empty || input.ReviewerId == actor.Id ||
+        if (input.Id == Guid.Empty || input.ReviewerId == Guid.Empty ||
             input.SupersedesId == input.Id || input.SupersedesId == Guid.Empty ||
             string.IsNullOrWhiteSpace(input.Recipient) || input.Recipient.Length > 256 ||
             string.IsNullOrWhiteSpace(input.Purpose) || input.Purpose.Length > 2000)
-            return Results.BadRequest("请填写接收方、用途和另一位审批人。");
+            return Results.BadRequest("请填写接收方、用途和审批人。");
 
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
@@ -156,8 +156,8 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
     {
         bool reviewer = action is "Approve" or "Reject";
         if (!actor.Has(reviewer ? "Approver" : "Applicant")) return Results.StatusCode(403);
-        if (message is null || message.Length > 2000 || (action == "Reject" && string.IsNullOrWhiteSpace(message)))
-            return Results.BadRequest("请填写驳回原因，意见限 2000 字。");
+        if (message?.Length > 2000)
+            return Results.BadRequest("审批意见限 2000 字。");
 
         string sql = action switch
         {
@@ -166,14 +166,15 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
                   AND EXISTS (SELECT 1 FROM request_file WHERE request_id=$1)
                 """,
             _ => """
-                UPDATE export_request SET status=$3,decision_message=$4,decided_at=clock_timestamp()
+                UPDATE export_request SET status=$3,decision_message=$4,decided_at=clock_timestamp(),
+                    signer_name=(SELECT COALESCE(full_name,login) FROM app_user WHERE id=$2)
                 WHERE id=$1 AND reviewer_id=$2 AND status='Review'
                 """
         };
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
         await using var command = reviewer
-            ? connection.Command(transaction, sql, id, actor.Id, action == "Approve" ? "Approved" : "Rejected", message.Trim())
+            ? connection.Command(transaction, sql, id, actor.Id, action == "Approve" ? "Approved" : "Rejected", string.IsNullOrWhiteSpace(message) ? (action == "Approve" ? "同意外发" : "驳回申请") : message.Trim())
             : connection.Command(transaction, sql, id, actor.Id);
         if (await command.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("当前用户或状态不允许此操作。");
         await AuditAsync(connection, transaction, id, actor.Id, action, ct);
@@ -183,7 +184,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             await using var notice = connection.Command(transaction, """
                 INSERT INTO approval_notification(request_id,user_id,kind)
                 SELECT id,requester_id,status FROM export_request WHERE id=$1
-                ON CONFLICT(request_id) DO UPDATE SET kind=EXCLUDED.kind,created_at=clock_timestamp(),read_at=NULL
+                ON CONFLICT(request_id) DO UPDATE SET user_id=EXCLUDED.user_id,kind=EXCLUDED.kind,created_at=clock_timestamp(),read_at=NULL
                 """, id);
             await notice.ExecuteNonQueryAsync(ct);
         }
@@ -236,7 +237,7 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             )
             SELECT r.id,owner.login,reviewer.login,r.recipient,r.purpose,r.status,r.decision_message,r.created_at,
                    f.id,f.file_name,f.length,f.scan_status,f.scan_message,f.findings::text,f.preview_pages,
-                   r.supersedes_id,r.cancel_requested_at,f.preview_key
+                   r.supersedes_id,r.cancel_requested_at,f.preview_key,r.request_number,r.signer_name,r.decided_at
             FROM selected r JOIN app_user owner ON owner.id=r.requester_id
               JOIN app_user reviewer ON reviewer.id=r.reviewer_id LEFT JOIN request_file f ON f.request_id=r.id
             ORDER BY r.created_at DESC,r.id,f.file_name
@@ -253,7 +254,8 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
                 result.Add(new(id, reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4),
                     reader.GetString(5), OptionalText(reader, 6), reader.GetDateTime(7), items,
                     reader.IsDBNull(15) ? null : reader.GetGuid(15),
-                    reader.IsDBNull(16) ? null : reader.GetDateTime(16)));
+                    reader.IsDBNull(16) ? null : reader.GetDateTime(16), reader.GetString(18), OptionalText(reader,19),
+                    reader.IsDBNull(20) ? null : reader.GetDateTime(20)));
             }
             if (!reader.IsDBNull(8)) items!.Add(new(reader.GetGuid(8), reader.GetString(9), reader.GetInt64(10),
                 reader.GetString(11), OptionalText(reader, 12), OptionalText(reader, 13), reader.GetInt32(14), !reader.IsDBNull(17)));

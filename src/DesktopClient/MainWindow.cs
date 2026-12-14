@@ -10,7 +10,7 @@ internal sealed partial class MainWindow : Window
     private readonly Gateway api;
     private readonly bool station;
     private readonly DockPanel root = new() { Margin = new Thickness(14) };
-    private readonly DockPanel header = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, 16) };
+    private readonly DockPanel header = new() { LastChildFill = true, Margin = new Thickness(0, 0, 0, 10) };
     private readonly ProgressBar bindingProgress = new() { Minimum = 0, Maximum = 6, Height = 7,
         Visibility = Visibility.Collapsed, Margin = new Thickness(8, 0, 8, 0) };
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
@@ -34,7 +34,7 @@ internal sealed partial class MainWindow : Window
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 15;
         Foreground = Brush("Ink");
-        Background = new SolidColorBrush(Color.FromRgb(240, 242, 239));
+        Background = new SolidColorBrush(Color.FromRgb(244, 246, 248));
         Content = root;
         DockPanel.SetDock(header, Dock.Top);
         var footer = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
@@ -57,7 +57,7 @@ internal sealed partial class MainWindow : Window
             catch (TaskCanceledException) { }
             finally { polling = false; }
         };
-        Closed += (_, _) => alerts.Stop();
+        Closed += (_, _) => { alerts.Stop(); tray?.Dispose(); };
         ShowLogin();
     }
 
@@ -65,6 +65,10 @@ internal sealed partial class MainWindow : Window
     {
         alerts.Stop();
         notificationTab = null;
+        tray?.Dispose();
+        tray = null;
+        lastAlert = default;
+        updateNotifications = null;
         header.Children.Clear();
         status.Text = "";
         var login = new TextBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 42, MaxLength = 120 };
@@ -127,7 +131,7 @@ internal sealed partial class MainWindow : Window
             Add("介质处置", MediaAdministrationScreen());
         }
         if (station && session.Roles.Contains("Admin")) Add("设置", BindingScreen());
-        if (!station && session.Roles.Contains("Applicant"))
+        if (!station && (session.Roles.Contains("Applicant") || session.Roles.Contains("Approver")))
         {
             var tab = new TabItem { Header = "通知" };
             var screen = NotificationsScreen(tab);
@@ -137,6 +141,7 @@ internal sealed partial class MainWindow : Window
             loads.Add(screen.Item2);
             notificationTab = tab;
             alerts.Start();
+            await RefreshNotificationCountAsync(tab);
         }
         if (loads.Count == 0)
         {
@@ -223,7 +228,15 @@ internal sealed partial class MainWindow : Window
     private static WrapPanel Row(params UIElement[] children)
     {
         var panel = new WrapPanel { Orientation = Orientation.Horizontal };
-        foreach (var child in children) panel.Children.Add(child);
+        foreach (var child in children)
+        {
+            if (child is FrameworkElement element)
+            {
+                element.VerticalAlignment = VerticalAlignment.Center;
+                if (element.Margin == new Thickness(0)) element.Margin = new Thickness(0, 4, 10, 4);
+            }
+            panel.Children.Add(child);
+        }
         return panel;
     }
 

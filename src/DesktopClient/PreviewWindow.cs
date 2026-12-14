@@ -82,7 +82,8 @@ internal sealed partial class MainWindow
         string query = member is null ? "" : "?member=" + Uri.EscapeDataString(member);
         var dialog = new Window { Owner = owner, Title = name + " — 文件预览", Width = Math.Min(1080, SystemParameters.WorkArea.Width), Height = Math.Min(760, SystemParameters.WorkArea.Height),
             MinWidth = 620, MinHeight = 420, WindowStartupLocation = WindowStartupLocation.CenterOwner };
-        var panel = new DockPanel { Margin = new Thickness(12) };
+        dialog.UseLayoutRounding = true;
+        var panel = new DockPanel { Margin = new Thickness(16) };
         dialog.Content = panel;
         var footer = Hint(warning ?? "");
         DockPanel.SetDock(footer, Dock.Bottom); panel.Children.Add(footer);
@@ -91,7 +92,7 @@ internal sealed partial class MainWindow
         bool busy = false;
         Button ActionButton(string caption, Func<Task> action)
         {
-            var button = new Button { Content = caption, Margin = new Thickness(0,3,8,3) };
+            var button = new Button { Content = caption, Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 3, 6, 3) };
             button.Click += async (_,_) =>
             {
                 if (busy) return;
@@ -274,8 +275,10 @@ internal sealed partial class MainWindow
                 int page = 1;
                 var indicator = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8,0,12,0) };
                 var image = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center };
+                RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+                image.Margin = new Thickness(10);
                 var scroll = new ScrollViewer { Content = image, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brushes.Gainsboro };
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = new SolidColorBrush(Color.FromRgb(229, 234, 239)) };
                 var layout = new DockPanel();
                 content.Children.Add(layout);
                 var thumbnails = new ListBox { Width = 125, Background = Brushes.WhiteSmoke, Visibility = Visibility.Collapsed };
@@ -325,8 +328,8 @@ internal sealed partial class MainWindow
                     Zoom(e.Delta>0?1.15:1/1.15); e.Handled = true;
                 };
                 ActionButton("原始大小", () => { Show(layout); if (image.Source is BitmapSource bitmap) image.Width = bitmap.PixelWidth; return Task.CompletedTask; });
-                ActionButton("适合窗口", () => { Show(layout); image.Width = Math.Max(100, scroll.ViewportWidth - 16); return Task.CompletedTask; });
-                dialog.Loaded += (_,_) => image.Width = Math.Max(100, scroll.ViewportWidth - 16);
+                ActionButton("适合窗口", () => { Show(layout); image.Width = Math.Max(100, scroll.ViewportWidth - 30); return Task.CompletedTask; });
+                dialog.Loaded += (_,_) => image.Width = Math.Max(100, scroll.ViewportWidth - 24);
                 if (pages > 1)
                 {
                     pageSelect = new ComboBox { Width = 72, ItemsSource = Enumerable.Range(1,pages), SelectedIndex = 0,
@@ -359,7 +362,7 @@ internal sealed partial class MainWindow
                         busy=true;try{await LoadPage(number);}catch(Exception error){footer.Text=error.Message;}finally{busy=false;}
                     };
                     // Virtualized continuous view loads only realized pages.
-                    var continuous=new ListBox { ItemsSource=Enumerable.Range(1,pages), Background=Brushes.Gainsboro,
+                    var continuous=new ListBox { ItemsSource=Enumerable.Range(1,pages), Background=new SolidColorBrush(Color.FromRgb(229, 234, 239)),
                         HorizontalContentAlignment=HorizontalAlignment.Center, SelectionMode=SelectionMode.Single };
                     ScrollViewer.SetCanContentScroll(continuous,true);
                     VirtualizingPanel.SetIsVirtualizing(continuous,true);
@@ -367,9 +370,10 @@ internal sealed partial class MainWindow
                     VirtualizingPanel.SetScrollUnit(continuous,ScrollUnit.Pixel);
                     var imageFactory=new FrameworkElementFactory(typeof(Image));
                     imageFactory.SetValue(Image.StretchProperty,Stretch.Uniform);
+                    imageFactory.SetValue(RenderOptions.BitmapScalingModeProperty, BitmapScalingMode.HighQuality);
                     imageFactory.SetValue(FrameworkElement.WidthProperty,Math.Max(300,dialog.Width-100));
                     imageFactory.SetValue(FrameworkElement.MinHeightProperty,100d);
-                    imageFactory.SetValue(FrameworkElement.MarginProperty,new Thickness(0,5,0,5));
+                    imageFactory.SetValue(FrameworkElement.MarginProperty,new Thickness(0,10,0,10));
                     imageFactory.AddHandler(FrameworkElement.LoadedEvent,new RoutedEventHandler(async (sender,_) =>
                     {
                         if (sender is not Image pageImage || pageImage.Source is not null || pageImage.DataContext is not int n) return;

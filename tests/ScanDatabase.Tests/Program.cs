@@ -64,10 +64,22 @@ try
     Assert(await worker.ProcessAsync(ct),"archive picked");
     Assert((string?)await Scalar("SELECT status FROM export_request WHERE id=$1",archive)=="Review","incomplete archive reaches reviewer");
     Assert((string?)await Scalar("SELECT scan_status FROM request_file WHERE request_id=$1",archive)=="Incomplete","incomplete evidence retained");
-    Assert((long?)await Scalar("SELECT count(*) FROM approval_notification WHERE request_id=$1",archive)==0,"no decision before review");
+    Assert((long?)await Scalar("SELECT count(*) FROM approval_notification WHERE request_id=$1 AND kind='Review' AND user_id=$2",archive,reviewer)==1,"reviewer notified");
     Assert((await requests.ChangeAsync(actor,archive,"Approve","",ct)) is Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode:204 },"reviewer can approve");
     Assert((string?)await Scalar("SELECT kind FROM approval_notification WHERE request_id=$1",archive)=="Approved","approval notification");
     Assert(await Scalar("SELECT has_table_privilege('fileexport_scan','approval_notification','UPDATE')") is false,"scanner still cannot update approval notifications");
+    // 同一人具备两种权限时，可收到待办并以本人姓名签署。
+    await Execute("UPDATE app_user SET full_name='张三' WHERE id=$1",applicant);
+    await Execute("INSERT INTO user_role(user_id,role) VALUES ($1,'Approver')",applicant);
+    var self = new Actor(applicant,"test-applicant",["Applicant","Approver"]);
+    var own = Guid.NewGuid();
+    await requests.CreateAsync(self,new(own,applicant,"接收方","用途",null),ct);
+    await using var sample = new MemoryStream(Encoding.UTF8.GetBytes("测试"));
+    await requests.UploadAsync(self,own,Guid.NewGuid(),"测试.txt",sample,ct);
+    await requests.ChangeAsync(self,own,"Submit","",ct);
+    Assert(await worker.ProcessAsync(ct),"self review scan");
+    await requests.ChangeAsync(self,own,"Reject","",ct);
+    Assert(await Scalar("SELECT signer_name='张三' AND decision_message='驳回申请' AND request_number LIKE '%-test-applicant-0003' FROM export_request WHERE id=$1",own) is true,"self review signature and daily number");
     await Execute("UPDATE system_settings SET retention_days=1 WHERE id=1");
     await Execute("UPDATE export_request SET status='Canceled' WHERE id=$1",plain);
     await Execute("INSERT INTO workflow_audit(request_id,action,occurred_at) VALUES($1,'Cancel',clock_timestamp()-interval '2 days')",plain);

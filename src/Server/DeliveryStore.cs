@@ -10,13 +10,13 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         if (!actor.Has("Applicant")) return Results.StatusCode(403);
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var command = connection.Command(null, """
-            SELECT id,recipient,purpose,created_at FROM export_request
+            SELECT id,recipient,purpose,created_at,request_number FROM export_request
             WHERE requester_id=$1 AND status='Approved' ORDER BY created_at DESC LIMIT 100
             """, actor.Id);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var items = new List<ExportSummary>();
         while (await reader.ReadAsync(ct))
-            items.Add(new(reader.GetGuid(0),reader.GetString(1),reader.GetString(2),reader.GetDateTime(3)));
+            items.Add(new(reader.GetGuid(0),reader.GetString(1),reader.GetString(2),reader.GetDateTime(3),reader.GetString(4)));
         return Results.Ok(items);
     }
 

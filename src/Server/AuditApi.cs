@@ -31,8 +31,8 @@ internal static class AuditApi
                 ) d ON true
                 WHERE a.occurred_at >= $1
             )
-            SELECT e.occurred_at,e.action,e.request_id,COALESCE(u.login,''),e.station_id,e.asset_tag,e.reason,items.names
-            FROM events e LEFT JOIN app_user u ON u.id=e.actor_id
+            SELECT e.occurred_at,e.action,e.request_id,COALESCE(u.login,''),e.station_id,e.asset_tag,e.reason,items.names,r.request_number
+            FROM events e LEFT JOIN export_request r ON r.id=e.request_id LEFT JOIN app_user u ON u.id=e.actor_id
             CROSS JOIN LATERAL (
                 SELECT ARRAY(SELECT f.file_name FROM delivery_item i JOIN request_file f ON f.id=i.file_id
                     WHERE i.delivery_id=e.delivery_id AND i.verified_at<=e.occurred_at
@@ -47,10 +47,10 @@ internal static class AuditApi
         while (await rows.ReadAsync(ct))
             events.Add(new(rows.GetDateTime(0), rows.GetString(1), rows.IsDBNull(2) ? null : rows.GetGuid(2), rows.GetString(3),
                 rows.IsDBNull(4) ? null : rows.GetGuid(4), rows.IsDBNull(5) ? null : rows.GetString(5),
-                rows.IsDBNull(6) ? null : rows.GetString(6), rows.GetFieldValue<string[]>(7)));
+                rows.IsDBNull(6) ? null : rows.GetString(6), rows.GetFieldValue<string[]>(7),rows.IsDBNull(8) ? null : rows.GetString(8)));
         return Results.Ok(events);
     }
 
     private sealed record AuditView(DateTime Time, string Action, Guid? Request, string User,
-        Guid? Station, string? Asset, string? Reason, string[] Files);
+        Guid? Station, string? Asset, string? Reason, string[] Files, string? Number);
 }

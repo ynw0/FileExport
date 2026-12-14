@@ -17,12 +17,13 @@ internal static class MediaAdministration
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var command = connection.Command(null, """
             SELECT b.station_id,b.id,b.asset_tag,b.state,b.released_at,
-                d.id,d.request_id,d.state,u.login,a.reason
-            FROM media_binding b
+                d.id,d.request_id,d.state,u.login,a.reason,r.request_number,s.station_number
+            FROM media_binding b JOIN station s ON s.id=b.station_id
             LEFT JOIN LATERAL (
                 SELECT id,request_id,state,actor_id FROM delivery WHERE binding_id=b.id
                 ORDER BY started_at DESC,id DESC LIMIT 1
             ) d ON true
+            LEFT JOIN export_request r ON r.id=d.request_id
             LEFT JOIN app_user u ON u.id=d.actor_id
             LEFT JOIN binding_audit a ON a.binding_id=b.id AND a.action IN ('ReportLost','Quarantine')
             WHERE b.released_at IS NULL OR b.state IN ('Lost','NeedsReview')
@@ -35,7 +36,7 @@ internal static class MediaAdministration
             result.Add(new MediaView(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
                 reader.IsDBNull(4) ? null : reader.GetDateTime(4), reader.IsDBNull(5) ? null : reader.GetGuid(5),
                 reader.IsDBNull(6) ? null : reader.GetGuid(6), reader.IsDBNull(7) ? null : reader.GetString(7),
-                reader.IsDBNull(8) ? null : reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9)));
+                reader.IsDBNull(8) ? null : reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9),reader.IsDBNull(10) ? null : reader.GetString(10), reader.GetString(11)));
         }
         return Results.Ok(result);
     }
@@ -97,5 +98,5 @@ internal static class MediaAdministration
 
     private sealed record RetireMedia(Guid OperationId, string Action, string ExpectedState, string Reason);
     private sealed record MediaView(Guid StationId, Guid BindingId, string AssetTag, string State, DateTime? ReleasedAt,
-        Guid? LastJob, Guid? LastRequest, string? DeliveryState, string? LastOperator, string? Reason);
+        Guid? LastJob, Guid? LastRequest, string? DeliveryState, string? LastOperator, string? Reason, string? Number, string StationNumber);
 }

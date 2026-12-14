@@ -19,6 +19,9 @@ internal sealed class ArchiveBudget(ScanOptions options)
 
 internal static class ArchivePreview
 {
+    internal static bool Supports(string extension) => extension is ".zip" or ".rar" or ".7z" or ".tar" or ".gz"
+        or ".tgz" or ".bz2" or ".tbz" or ".tbz2" or ".xz" or ".txz";
+
     internal static string CatalogPath(string directory) => Path.Combine(directory, "archive.json");
     internal static string MemberPath(string directory, int id) => Path.Combine(directory, "members", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
@@ -29,7 +32,46 @@ internal static class ArchivePreview
         Directory.CreateDirectory(directory);
         var members = new List<ArchiveMember>();
         string? incomplete = null;
-        var raw = Path.Combine(directory, "archive-input");
+        var pending = new List<Task<(int Id, Inspection Result)>>();
+        async Task FinishBatch()
+        {
+            if (pending.Count == 0) return;
+            var batch = pending.ToArray();
+            pending.Clear();
+            // 按目录顺序汇总证据，成员间独立写入预览。
+            foreach (var (id, result) in await Task.WhenAll(batch))
+            {
+                var member = members[id];
+                foreach (var finding in result.Findings)
+                {
+                    if (evidence.Count >= 20_000) throw new InvalidDataException("命中数量超过检测预算。");
+                    evidence.Add(finding with { Location = member.Name + " / " + finding.Location });
+                }
+                if (result.IncompleteReason is not null) incomplete ??= $"{member.Name}：{result.IncompleteReason}";
+                members[id] = member with
+                {
+                    HasPreview = result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0,
+                    IsArchive = result.HasArchive, Pages = result.Pages, IncompleteReason = result.IncompleteReason,
+                    FindingCount = result.Findings.Count,
+                    Markers = result.Findings.Where(f => f.Location != "文件名").Select(f => f.Marker).Distinct().ToArray()
+                };
+            }
+        }
+        async Task<(int, Inspection)> InspectMember(int id, string entryName, string child, string raw)
+        {
+            try
+            {
+                var result = await ContentInspection.ScanAsync(raw, entryName, child, tools, ct, budget, depth + 1);
+                if (result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0)
+                    await File.WriteAllTextAsync(Path.Combine(child, "text.txt"), result.Preview, ct);
+                return (id, result);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
+            {
+                return (id, new("", [], "成员预览生成失败。"));
+            }
+            finally { File.Delete(raw); }
+        }
         var unwrapped = Path.Combine(directory, "gzip-input");
         try
         {
@@ -108,7 +150,10 @@ internal static class ArchivePreview
                     continue;
                 }
                 string child = MemberPath(directory, id);
-                Inspection result;
+                var raw = Path.Combine(child, "member-input");
+                var nested = Supports(Path.GetExtension(entryName).ToLowerInvariant());
+                if (nested) await FinishBatch();
+                members.Add(new(id, entryName, entry.Size, false, false, false, 0, null));
                 try
                 {
                     if (entry.IsEncrypted || entry.LinkTarget is not null || !entry.IsComplete)
@@ -132,32 +177,29 @@ internal static class ArchivePreview
                         if (output.Length != entry.Size)
                             throw new InvalidDataException("压缩包成员长度不符。");
                     }
-                    result = await ContentInspection.ScanAsync(raw, entryName, child, tools, ct, budget, depth + 1);
-                    if (result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0)
-                        await File.WriteAllTextAsync(Path.Combine(child, "text.txt"), result.Preview, ct);
                 }
                 catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
                 {
-                    result = new("", [], error is InvalidDataException ? error.Message : "压缩包成员无法读取。");
+                    if (File.Exists(raw)) File.Delete(raw);
+                    var reason = error is InvalidDataException ? error.Message : "压缩包成员无法读取。";
+                    members[id] = members[id] with { IncompleteReason = reason };
+                    incomplete ??= $"{entryName}：{reason}";
+                    continue;
                 }
-                finally { if (File.Exists(raw)) File.Delete(raw); }
-                foreach (var finding in result.Findings)
-                {
-                    if (evidence.Count >= 20_000) throw new InvalidDataException("命中数量超过检测预算。");
-                    evidence.Add(finding with { Location = entryName + " / " + finding.Location });
-                }
-                if (result.IncompleteReason is not null) incomplete ??= $"{entryName}：{result.IncompleteReason}";
-                members.Add(new(id, entryName, entry.Size, false,
-                    result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0,
-                    result.HasArchive, result.Pages, result.IncompleteReason, result.Findings.Count,
-                        result.Findings.Where(f => f.Location != "文件名").Select(f => f.Marker).Distinct().ToArray()));
+                // 顺序读压缩流，最多两个普通成员同时转换。嵌套压缩包独占展开预算。
+                pending.Add(InspectMember(id, entryName, child, raw));
+                if (nested || pending.Count == 2) await FinishBatch();
             }
         }
         catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
         {
             incomplete ??= error is InvalidDataException ? error.Message : "压缩包目录无法完整读取。";
         }
-        finally { if (File.Exists(unwrapped)) File.Delete(unwrapped); }
+        finally
+        {
+            if (File.Exists(unwrapped)) File.Delete(unwrapped);
+            await FinishBatch();
+        }
         if (members.Count == 0 && incomplete is not null) return new("", evidence, incomplete);
         await File.WriteAllTextAsync(CatalogPath(directory), JsonSerializer.Serialize(members), ct);
         string summary = string.Join("\n", members.Select(m => m.Name + (m.IsDirectory ? "（目录）" : $"（{m.Length:N0} 字节）") +

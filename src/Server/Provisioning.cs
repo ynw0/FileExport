@@ -16,9 +16,10 @@ internal static class Provisioning
         {
             using var certificate = X509CertificateLoader.LoadCertificateFromFile(certificatePath);
             await using var command = database.CreateCommand(
-                "INSERT INTO station(id, certificate_sha256) VALUES ($1, $2)");
+                "INSERT INTO station(id, certificate_sha256, station_number) VALUES ($1, $2, to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD')||'-'||$3||'-'||to_char(nextval('station_serial'),'FM000000000'))");
             command.Parameters.Add(new NpgsqlParameter { Value = station });
             command.Parameters.Add(new NpgsqlParameter { Value = certificate.GetCertHashString(HashAlgorithmName.SHA256) });
+            command.Parameters.Add(new NpgsqlParameter { Value = Environment.UserName });
             await command.ExecuteNonQueryAsync();
             return;
         }

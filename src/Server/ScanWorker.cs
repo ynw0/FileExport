@@ -6,7 +6,10 @@ namespace FileExport.Server;
 
 internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, DocumentTools tools, ILogger<ScanWorker> logger) : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken ct)
+    protected override Task ExecuteAsync(CancellationToken ct) => Task.WhenAll(
+        Enumerable.Range(0, Math.Clamp(Environment.ProcessorCount / 2, 1, 3)).Select(_ => RunQueueAsync(ct)));
+
+    private async Task RunQueueAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -47,19 +50,18 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
     {
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
-        // 每次独占一个申请并扫描一个文件，进程退出时事务回滚，文件仍可重试。
-        await using var next = connection.Command(transaction, """
-            SELECT id FROM export_request WHERE status='Scanning' ORDER BY created_at
-            LIMIT 1 FOR UPDATE SKIP LOCKED
-            """);
-        if (await next.ExecuteScalarAsync(ct) is not Guid request) return false;
+        // 只锁定待检文件，同一申请可以由多个工作线程分担。
         (Guid File, Guid Version)? obsolete = null;
         await using var lookup = connection.Command(transaction, """
-            SELECT id,storage_id,file_name,sha256,preview_key FROM request_file
-            WHERE request_id=$1 AND scan_status='Pending' ORDER BY id LIMIT 1
-            """, request);
+            SELECT f.id,f.storage_id,f.file_name,f.sha256,f.preview_key,r.id
+            FROM request_file f JOIN export_request r ON f.request_id=r.id
+            WHERE r.status='Scanning' AND f.scan_status='Pending'
+            ORDER BY r.created_at,f.id LIMIT 1 FOR UPDATE OF f SKIP LOCKED
+            """);
+        Guid request;
         await using var reader = await lookup.ExecuteReaderAsync(ct);
-        if (await reader.ReadAsync(ct))
+        if (!await reader.ReadAsync(ct)) return false;
+        request = reader.GetGuid(5);
         {
             var file = reader.GetGuid(0);
             var original = files.Original(reader.GetGuid(1));
@@ -120,12 +122,19 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
         }
 
         await reader.DisposeAsync();
+        // 先串行取得申请锁，再用新快照判断是否为最后一个完成的文件。
+        await using var gate = connection.Command(transaction,
+            "SELECT id FROM export_request WHERE id=$1 FOR UPDATE", request);
+        await gate.ExecuteScalarAsync(ct);
         await using var finish = connection.Command(transaction, """
             WITH changed AS (
                 UPDATE export_request r SET status='Review'
-                WHERE r.id=$1 AND NOT EXISTS (
+                WHERE r.id=$1 AND r.status='Scanning' AND NOT EXISTS (
                     SELECT 1 FROM request_file f WHERE f.request_id=r.id AND f.scan_status='Pending')
-                RETURNING id,status
+                RETURNING id,status,reviewer_id
+            ), notices AS (
+                INSERT INTO approval_notification(request_id,user_id,kind)
+                SELECT id,reviewer_id,status FROM changed
             )
             INSERT INTO workflow_audit(request_id,action) SELECT id,status FROM changed
             """, request);

@@ -2,7 +2,7 @@ using ClosedXML.Excel;
 
 namespace FileExport.Server;
 
-internal sealed record ImportAccount(int Row, string Login, string Password, bool Enabled, string[] Roles, string? Error);
+internal sealed record ImportAccount(int Row, string Login, string Password, bool Enabled, string[] Roles, string? Error, string FullName);
 internal sealed record ImportAccountResult(int Row, string Login, string Status, string Message);
 
 internal static class AccountImport
@@ -17,13 +17,14 @@ internal static class AccountImport
     {
         using var book = new XLWorkbook();
         var sheet = book.Worksheets.Add("账号");
-        string[] headers = ["账号","角色","是否启用","密码"];
+        string[] headers = ["账号","角色","是否启用","密码","姓名"];
         for (int i = 0; i < headers.Length; i++) sheet.Cell(1, i + 1).Value = headers[i];
         sheet.Row(1).Style.Font.Bold = true;
         sheet.Row(1).Style.Fill.BackgroundColor = XLColor.FromHtml("#E3E9E5");
         sheet.Column(1).Width = 26;
         sheet.Column(2).Width = 30;
         sheet.Column(3).Width = 16;
+        sheet.Column(5).Width = 20;
         sheet.Column(4).Width = 24;
         sheet.Column(1).Style.NumberFormat.Format = "@";
         sheet.Column(4).Style.NumberFormat.Format = "@";
@@ -57,6 +58,7 @@ internal static class AccountImport
             string? key = header switch
             {
                 "账号" or "用户名" or "登录名" or "工号" or "login" or "username" => "login",
+                "姓名" or "fullname" => "name",
                 "角色" or "角色权限" or "role" or "roles" => "role",
                 "是否启用" or "启用" or "状态" or "enabled" => "enabled",
                 "密码" or "初始密码" or "password" => "password",
@@ -100,7 +102,9 @@ internal static class AccountImport
                 case "否": case "停用": case "已停用": case "false": case "0": case "no": active = false; break;
                 default: error ??= "是否启用请填写是或否。"; break;
             }
-            result.Add(new(row, login, password, active, roles, error));
+            var fullName = ReadCell("name").Trim();
+            if (fullName.Length > 80 || fullName.Any(char.IsControl)) error ??= "姓名格式无效。";
+            result.Add(new(row, login, password, active, roles, error, fullName));
         }
         if (result.Count == 0) throw new InvalidDataException("Excel 中没有待导入的账号。");
         return result;

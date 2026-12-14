@@ -191,7 +191,10 @@ internal sealed class Gateway(Uri address) : IDisposable
 }
 
 internal sealed record Session(string Token, string Login, string[] Roles);
-internal sealed record Reviewer(Guid Id, string Login);
+internal sealed record Reviewer(Guid Id, string Login, string FullName)
+{
+    public string DisplayName => Login == FullName ? Login : $"{FullName}（{Login}）";
+}
 internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages, bool HasPreview = false)
 {
     public string SizeText => Length < 1024 ? $"{Length} B" : Length < 1048576 ? $"{Length / 1024d:0.##} KiB" : Length < 1073741824 ? $"{Length / 1048576d:0.##} MiB" : $"{Length / 1073741824d:0.##} GiB";
@@ -201,17 +204,17 @@ internal sealed record FileRow(Guid Id, string Name, long Length, string ScanSta
         get
         {
             if (ScanStatus == "Pending") return "待检测";
-            var name = Matches.Any(hit => hit.Location == "文件名") ? "文件名命中" : "文件名未命中";
-            var content = Matches.Any(hit => hit.Location != "文件名") ? "内容命中" : "内容未命中";
-            if (ScanStatus == "Incomplete")
-                content = (content == "内容命中" ? "内容命中，检测不完整：" : "检测不完整：") + ScanMessage;
-            return $"{name}；{content}";
+            var summary = Matches.Length == 0 ? "未发现关键词" :
+                string.Join("、", Matches.Select(m => m.Marker).Distinct().Take(4)) + $" · {Matches.Length} 处";
+            if (Matches.Any(m => m.Location == "文件名")) summary = "文件名命中 · " + summary;
+            if (ScanStatus == "Incomplete") return Matches.Length == 0 ? "检测不完整" : summary + " · 检测不完整";
+            return summary;
         }
     }
 }
 internal sealed record Match(string Marker, string Location);
 internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
-    string Status, string? Decision, DateTime CreatedAt, FileRow[] Files, Guid? SupersedesId, DateTime? CancelRequestedAt)
+    string Status, string? Decision, DateTime CreatedAt, FileRow[] Files, Guid? SupersedesId, DateTime? CancelRequestedAt, string Number = "", string? Signer = null, DateTime? DecidedAt = null)
 {
     public string FileCount => $"{Files.Length} 个";
     public string State => Status switch
@@ -222,9 +225,9 @@ internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, st
         "Exporting" => "正在导出", "Delivered" => "已导出", "NeedsReview" => "待核对", _ => Status
     };
 }
-internal sealed record ExportRow(Guid Id, string Recipient, string Purpose, DateTime CreatedAt);
+internal sealed record ExportRow(Guid Id, string Recipient, string Purpose, DateTime CreatedAt, string Number = "");
 internal sealed record AuditRow(DateTime Time, string Action, Guid? Request, string User, Guid? Station, string? Asset,
-    string? Reason, string[] Files)
+    string? Reason, string[] Files, string? Number = null)
 {
     public DateTime LocalTime => Time.ToLocalTime();
     public string FileNames => string.Join("、", Files);

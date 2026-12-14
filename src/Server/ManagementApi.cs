@@ -95,7 +95,7 @@ internal static class ManagementApi
                 detail=seen?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "尚未收到心跳" }
         };
         await using var command = connection.Command(null, """
-            SELECT s.id,s.enabled,s.last_seen_at,b.asset_tag,b.file_system,b.state
+            SELECT s.id,s.enabled,s.last_seen_at,b.asset_tag,b.file_system,b.state,s.station_number
             FROM station s LEFT JOIN media_binding b ON b.station_id=s.id AND b.released_at IS NULL
             ORDER BY s.id
             """);
@@ -104,7 +104,7 @@ internal static class ManagementApi
         while(await rows.ReadAsync(ct))
         {
             var last=rows.IsDBNull(2)?(DateTime?)null:rows.GetDateTime(2);
-            stations.Add(new { id=rows.GetGuid(0), enabled=rows.GetBoolean(1), lastSeen=last,
+            stations.Add(new { id=rows.GetGuid(0), number=rows.GetString(6), enabled=rows.GetBoolean(1), lastSeen=last,
                 online=last is DateTime moment && DateTime.UtcNow-moment<TimeSpan.FromSeconds(60),
                 asset=rows.IsDBNull(3)?null:rows.GetString(3), fileSystem=rows.IsDBNull(4)?null:rows.GetString(4),
                 mediaState=rows.IsDBNull(5)?null:rows.GetString(5) });

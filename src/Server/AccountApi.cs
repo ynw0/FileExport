@@ -23,12 +23,12 @@ internal static class AccountApi
         if (!RequestApi.User(http).Has("Admin")) return Results.StatusCode(403);
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var command = connection.Command(null, """
-            SELECT u.login,u.enabled,ARRAY(SELECT role FROM user_role WHERE user_id=u.id ORDER BY role)
+            SELECT u.login,u.enabled,ARRAY(SELECT role FROM user_role WHERE user_id=u.id ORDER BY role),COALESCE(u.full_name,u.login)
             FROM app_user u ORDER BY u.login
             """);
         var result = new List<AccountView>();
         await using var rows = await command.ExecuteReaderAsync(ct);
-        while (await rows.ReadAsync(ct)) result.Add(new(rows.GetString(0), rows.GetBoolean(1), rows.GetFieldValue<string[]>(2)));
+        while (await rows.ReadAsync(ct)) result.Add(new(rows.GetString(0), rows.GetBoolean(1), rows.GetFieldValue<string[]>(2), rows.GetString(3)));
         return Results.Ok(result);
     }
 
@@ -37,10 +37,12 @@ internal static class AccountApi
     {
         var admin = RequestApi.User(http);
         if (!admin.Has("Admin")) return Results.StatusCode(403);
-        if (string.IsNullOrWhiteSpace(input.Login) || input.Login.Length > 120 || input.Login.Contains(':') ||
+        if (input.FullName is { Length: > 80 } || input.FullName?.Any(char.IsControl) == true ||
+            string.IsNullOrWhiteSpace(input.Login) || input.Login.Length > 120 || input.Login.Contains(':') ||
             input.Login.Any(char.IsControl) || input.Login.Trim() != input.Login ||
             (input.Login.Equals("admin", StringComparison.OrdinalIgnoreCase) && input.Login != "admin") ||
-            input.Login == admin.Login ||
+            (input.Login == admin.Login && (!input.Enabled || input.Password != "" || input.Roles is null ||
+                !input.Roles.ToHashSet().SetEquals(admin.Roles))) ||
             (input.Login == "admin" && (!input.Enabled || input.Roles is null || !input.Roles.Contains("Admin"))) ||
             !PasswordPolicy.IsValid(input.Password, allowEmpty: true) ||
             input.Roles is not { Length: >= 1 and <= 4 } ||
@@ -51,15 +53,23 @@ internal static class AccountApi
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
         if (!await AuthorizeChangeAsync(connection, tx, admin, ct)) return Results.StatusCode(403);
+        if (admin.Login == input.Login)
+        {
+            await using var rename = connection.Command(tx, "UPDATE app_user SET full_name=NULLIF($2, '') WHERE id=$1",
+                admin.Id, input.FullName?.Trim() ?? "");
+            await rename.ExecuteNonQueryAsync(ct);
+            await tx.CommitAsync(ct);
+            return Results.NoContent();
+        }
         // A blank password sets the initial default only when inserting a new account.
         // For an existing account the stored password hash is left unchanged.
         await using var save = connection.Command(tx, """
-            INSERT INTO app_user(id,login,password_hash,enabled) VALUES ($1,$2,$3,$4)
+            INSERT INTO app_user(id,login,password_hash,enabled,full_name) VALUES ($1,$2,$3,$4,NULLIF($5,''))
             ON CONFLICT(login) DO UPDATE SET
-                password_hash=CASE WHEN $5 THEN excluded.password_hash ELSE app_user.password_hash END,
+                full_name=excluded.full_name,password_hash=CASE WHEN $6 THEN excluded.password_hash ELSE app_user.password_hash END,
                 enabled=excluded.enabled
             RETURNING id
-            """, Guid.NewGuid(), input.Login, hash, input.Enabled, input.Password.Length > 0);
+            """, Guid.NewGuid(), input.Login, hash, input.Enabled, input.FullName?.Trim() ?? "", input.Password.Length > 0);
         var target = (Guid)(await save.ExecuteScalarAsync(ct))!;
         await AssignRolesAsync(connection, tx, target, input.Roles, admin.Id, input.Enabled, ct);
         await tx.CommitAsync(ct);
@@ -108,9 +118,9 @@ internal static class AccountApi
             }
             var hash = passwords.HashPassword(row.Login, PasswordPolicy.ForNewAccount(row.Password));
             await using var insert = connection.Command(tx, """
-                INSERT INTO app_user(id,login,password_hash,enabled) VALUES ($1,$2,$3,$4)
+                INSERT INTO app_user(id,login,password_hash,enabled,full_name) VALUES ($1,$2,$3,$4,NULLIF($5,''))
                 ON CONFLICT(login) DO NOTHING RETURNING id
-                """, Guid.NewGuid(), row.Login, hash, row.Enabled);
+                """, Guid.NewGuid(), row.Login, hash, row.Enabled, row.FullName);
             if (await insert.ExecuteScalarAsync(ct) is not Guid target)
             {
                 results.Add(new(row.Row, row.Login, "Skipped", "账号已存在，未修改。"));
@@ -153,6 +163,6 @@ internal static class AccountApi
         await finish.ExecuteNonQueryAsync(ct);
     }
 
-    private sealed record AccountView(string Login, bool Enabled, string[] Roles);
-    private sealed record ChangeAccount(string Login, bool Enabled, string Password, string[] Roles);
+    private sealed record AccountView(string Login, bool Enabled, string[] Roles,string? FullName = null);
+    private sealed record ChangeAccount(string Login, bool Enabled, string Password, string[] Roles,string? FullName = null);
 }

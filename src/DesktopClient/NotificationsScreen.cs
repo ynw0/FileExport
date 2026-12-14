@@ -5,21 +5,25 @@ namespace FileExport.DesktopClient;
 
 internal sealed partial class MainWindow
 {
+    private System.Windows.Forms.NotifyIcon? tray;
+    private DateTime lastAlert;
+    private Action<NotificationRow[]>? updateNotifications;
+
     private (FrameworkElement, Func<Task>) NotificationsScreen(TabItem tab)
     {
-        var table = Table(("时间", "LocalTime"), ("结果", "Message"), ("状态", "ReadState"), ("申请编号", "RequestId"));
+        var table = Table(("时间", "LocalTime"), ("结果", "Message"), ("状态", "ReadState"), ("申请编号", "Number"), ("审批意见", "Decision"), ("签名", "Signature"));
 
+        table.Columns[3].Width = 220;
         Button? mark = null;
         var count = Hint("");
-        async Task Refresh()
+        updateNotifications = items =>
         {
-            var items = await api.GetAsync<NotificationRow[]>("notifications");
             var id = (table.SelectedItem as NotificationRow)?.RequestId;
             table.ItemsSource = items;
             table.SelectedItem = items.FirstOrDefault(r => r.RequestId == id);
             count.Text = $"共 {items.Length} 条通知，未读 {items.Count(r=>r.ReadAt is null)} 条";
-            await RefreshNotificationCountAsync(tab);
-        }
+        };
+        Task Refresh() => RefreshNotificationCountAsync(tab);
 
         mark = Button("标为已读", async () =>
         {
@@ -35,17 +39,31 @@ internal sealed partial class MainWindow
     private async Task RefreshNotificationCountAsync(TabItem tab)
     {
         var token = api.Token;
-        var total = await api.GetAsync<long>("notifications/unread-count");
-        if (api.Token == token && notificationTab == tab)
-            tab.Header = total > 0 ? $"通知（{total}）" : "通知";
+        var unread = await api.GetAsync<NotificationRow[]>("notifications");
+        if (api.Token != token || notificationTab != tab) return;
+        if (tab.IsSelected) updateNotifications?.Invoke(unread);
+        var items = unread.Where(n => n.ReadAt is null).OrderByDescending(n => n.CreatedAt).ToArray();
+        tab.Header = items.Length > 0 ? $"通知（{items.Length}）" : "通知";
+        if (items.Length == 0) return;
+        var latest = items[0];
+        if (latest.CreatedAt <= lastAlert) return;
+        lastAlert = latest.CreatedAt;
+        tray ??= new System.Windows.Forms.NotifyIcon
+        {
+            Icon = System.Drawing.SystemIcons.Information, Text = "文件外发", Visible = true
+        };
+        tray.ShowBalloonTip(6000, latest.Message, $"{latest.Number}    共 {items.Length} 条未读通知",
+            System.Windows.Forms.ToolTipIcon.Info);
     }
 
-    private sealed record NotificationRow(Guid RequestId, string Kind, string RequestState, DateTime CreatedAt, DateTime? ReadAt)
+    private sealed record NotificationRow(Guid RequestId, string Kind, string RequestState, DateTime CreatedAt, DateTime? ReadAt, string Number, string? Decision, string? Signer)
     {
         public DateTime LocalTime => CreatedAt.ToLocalTime();
+        public string Signature => Signer is null ? "" : $"{Signer}  {CreatedAt.ToUniversalTime().AddHours(8):yyyy-MM-dd}";
         public string ReadState => ReadAt.HasValue ? "已读" : "未读";
         public string Message => Kind switch
         {
+            "Review" => "收到新的外发审批申请",
             "Approved" when RequestState == "Approved" => "审批通过，请前往输出机",
             "Approved" when RequestState == "Canceled" => "审批通过，申请后来已撤销",
             "Approved" when RequestState == "Delivered" => "审批通过，文件已导出",

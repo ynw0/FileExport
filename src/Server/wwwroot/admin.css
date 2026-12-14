@@ -13,29 +13,27 @@ button:active:not(:disabled){transform:translateY(1px)}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #1c685a;outline-offset:2px}
 h1,h2,h3,p{margin:0}h1{font-size:30px;line-height:1.4}h2{font-size:24px}h3{font-size:16px}
 .muted,.hint{color:var(--muted);line-height:1.65}.hint{font-size:13px}
-.wordmark{display:flex;align-items:center;gap:12px;font-size:19px;font-weight:700}
-.wordmark small{font-size:12px;display:block;font-weight:400;margin-top:3px}
-.brandmark{display:grid;place-items:center;background:#1c685a;color:white;width:34px;height:34px;border-radius:3px;font-size:22px;font-weight:700}
+.wordmark{display:flex;align-items:center;gap:16px;font-size:18px;font-weight:700}
+.wordmark small{font-size:12px;display:block;font-weight:400;margin-top:4px}
+.brandmark{position:relative;flex:none;width:30px;height:34px;border:2px solid currentColor;border-radius:4px}
+.brandmark::before{content:"";position:absolute;left:5px;top:7px;width:15px;height:2px;background:currentColor;box-shadow:0 6px currentColor}
+.brandmark::after{content:"";position:absolute;right:-5px;bottom:1px;width:10px;height:10px;border-top:3px solid currentColor;border-right:3px solid currentColor;transform:rotate(45deg)}
 .login-layout{min-height:100vh;display:grid;grid-template-columns:minmax(320px,1fr) minmax(340px,1fr);max-width:1060px;margin:auto;align-content:center;padding:24px}
 .intro{background:#203e35;color:white;padding:36px;display:flex;flex-direction:column;min-height:440px}
-.intro .brandmark{background:white;color:#203e35}
 .intro-copy{margin:auto 0;padding:40px 0}
 .intro-copy p{color:#d4e1da;line-height:1.8;margin:18px 0 32px}
-.flowline{display:flex;gap:0;flex-wrap:wrap;border-top:1px solid #6d8b80;padding-top:16px}
-.flowline span{padding-right:22px;font-size:13px;color:#e3ece7}
 .login-panel{background:white;border:1px solid var(--line);padding:38px}
 .login-panel h2{margin:10px 0}.login-panel form{display:grid;gap:12px;margin-top:24px}
 label{font-weight:600}
-input:not([type=checkbox]),select,textarea{min-width:0;width:100%;padding:9px 10px;border:1px solid #abbcb2;border-radius:3px;background:white;color:var(--ink)}
+input:not([type=checkbox]),select,textarea{min-width:0;width:100%;padding:8px 11px;min-height:38px;border:1px solid #abbcb2;border-radius:5px;background:white;color:var(--ink)}
 input[readonly]{background:#edf1ee}textarea{min-height:80px;resize:vertical}
-.primary,.secondary{border:1px solid var(--line);border-radius:3px;background:white;color:var(--ink);padding:8px 14px;min-height:36px;white-space:nowrap}
+.primary,.secondary{border:1px solid var(--line);border-radius:3px;background:white;color:var(--ink);padding:8px 14px;min-height:38px;white-space:nowrap}
 .primary{background:var(--accent);color:white;border-color:var(--accent);font-weight:600}
 .primary:hover:not(:disabled){background:#155044}.secondary:hover:not(:disabled){background:#eaf0ec;border-color:#819d8f}
 .danger{color:#9b292b}.error{color:#9b292b;line-height:1.6}
 .workspace{min-height:100vh;display:flex;flex-direction:column}
 .sidebar{background:#203e35;color:white;padding:12px 24px 0;display:flex;gap:24px;align-items:flex-end;flex-wrap:wrap}
-.sidebar .wordmark{padding-bottom:12px;white-space:nowrap}
-.sidebar .brandmark{background:#dcece4;color:#203e35}
+.sidebar .wordmark{padding:0 12px 12px 0;white-space:nowrap;line-height:1.2}
 .sidebar nav{display:flex;gap:2px;overflow:auto;flex:1;align-items:flex-end}
 .sidebar nav button{border:0;background:transparent;color:#e1ebe5;padding:13px 17px;border-bottom:3px solid transparent;white-space:nowrap}
 .sidebar nav button:hover{background:#315448}

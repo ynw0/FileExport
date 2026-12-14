@@ -9,7 +9,7 @@ internal sealed partial class MainWindow
 {
     private (FrameworkElement, Func<Task>) OutputScreen()
     {
-        var table = Table(("接收方", "Recipient"), ("用途", "Purpose"), ("申请时间", "CreatedAt"));
+        var table = Table(("申请编号", "Number"), ("接收方", "Recipient"), ("用途", "Purpose"), ("申请时间", "CreatedAt"));
         var readiness = Hint("正在检查本机专用 U 盘…");
         var empty = Hint("");
         Button? exportButton = null, ejectButton = null;

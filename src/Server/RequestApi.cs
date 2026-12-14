@@ -70,8 +70,8 @@ internal static class RequestApi
 
 internal sealed record NewRequest(Guid Id, Guid ReviewerId, string Recipient, string Purpose, Guid? SupersedesId);
 internal sealed record ReviewDecision(bool Approve, string Message);
-internal sealed record Reviewer(Guid Id, string Login);
+internal sealed record Reviewer(Guid Id, string Login, string FullName);
 internal sealed record RequestView(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
     string Status, string? Decision, DateTime CreatedAt, IReadOnlyList<RequestFileView> Files,
-    Guid? SupersedesId, DateTime? CancelRequestedAt);
+    Guid? SupersedesId, DateTime? CancelRequestedAt, string Number, string? Signer, DateTime? DecidedAt);
 internal sealed record RequestFileView(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages, bool HasPreview = false);

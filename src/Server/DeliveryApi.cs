@@ -42,4 +42,4 @@ internal sealed record ClaimRequest(Guid JobId, Guid RequestId, Guid BindingId, 
 internal sealed record DeliveryFile(Guid Id, string Name, long Length, string Sha256);
 internal sealed record DeliveryEvent(string Action, Guid? FileId);
 internal sealed record ReturnEvent(Guid BindingId, string DeviceInstanceId, string HardwareSerial, string Action);
-internal sealed record ExportSummary(Guid Id, string Recipient, string Purpose, DateTime CreatedAt);
+internal sealed record ExportSummary(Guid Id, string Recipient, string Purpose, DateTime CreatedAt, string Number);

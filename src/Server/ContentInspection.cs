@@ -62,17 +62,7 @@ internal static class ContentInspection
                         catch(Exception error) when(error is not OutOfMemoryException && !ct.IsCancellationRequested) { }
                     }
                     break;
-                case ".zip":
-                case ".rar":
-                case ".7z":
-                case ".tar":
-                case ".gz":
-                case ".tgz":
-                case ".bz2":
-                case ".tbz":
-                case ".tbz2":
-                case ".xz":
-                case ".txz":
+                case var archiveFormat when ArchivePreview.Supports(archiveFormat):
                     return await ArchivePreview.ScanAsync(source, name, previewDirectory, tools, evidence,
                         budget ?? new ArchiveBudget(tools.Options), depth, ct);
                 case ".ofd":
