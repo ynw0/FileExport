@@ -10,10 +10,11 @@ internal sealed partial class MainWindow
     private (FrameworkElement, Func<Task>) OutputScreen()
     {
         var table = Table(("申请编号", "Number"), ("接收方", "Recipient"), ("用途", "Purpose"), ("申请时间", "CreatedAt"));
+        table.MinHeight = 260;
         var readiness = Hint("正在检查本机专用 U 盘…");
         var empty = Hint("");
         Button? exportButton = null, ejectButton = null;
-        var transferProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 9, Visibility = Visibility.Collapsed };
+        var transferProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 10, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 8) };
         var transferMessage = Hint("");
         bool automaticCheck = false;
         void UpdateExport()
@@ -29,10 +30,7 @@ internal sealed partial class MainWindow
                 readiness.Text = "正在检查专用 U 盘…";
                 UpdateExport();
             }
-            try
-            {
-                readiness.Text = await Gateway.StationAsync(new { action = "Status" });
-            }
+            try { readiness.Text = await Gateway.StationAsync(new { action = "Status" }); }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 readiness.Text = "暂时无法确认 U 盘状态，请检查输出服务或刷新。";
@@ -51,47 +49,57 @@ internal sealed partial class MainWindow
             await CheckMedia(true);
         }
         exportButton = Button("导出所选申请", async () =>
+        {
+            if (table.SelectedItem is not ExportRow row) throw new InvalidOperationException("请先选择已批准的申请。");
+            await CheckMedia(true);
+            if (readiness.Text != "绑定盘已就绪。") throw new InvalidOperationException(readiness.Text);
+            if (MessageBox.Show(this, $"确认将发送给“{row.Recipient}”的文件写入专用盘？", "确认领取",
+                MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            transferProgress.Value = 0;
+            transferProgress.Visibility = Visibility.Visible;
+            var progressBar = new ProgressBar { Minimum = 0, Maximum = 100, Height = 12, Margin = new Thickness(0, 10, 0, 10) };
+            var message = Hint("正在准备外发任务…");
+            var cancel = new Button { Content = "取消外发", HorizontalAlignment = HorizontalAlignment.Right };
+            var progressWindow = new Window
             {
-                if (table.SelectedItem is not ExportRow row) throw new InvalidOperationException("请先选择已批准的申请。");
-                await CheckMedia(true);
-                if (readiness.Text != "绑定盘已就绪。") throw new InvalidOperationException(readiness.Text);
-                if (MessageBox.Show(this, $"确认将发送给“{row.Recipient}”的文件写入专用盘？", "确认领取",
-                    MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-                transferProgress.Value = 0; transferProgress.Visibility = Visibility.Visible;
-                var progressBar=new ProgressBar {Minimum=0,Maximum=100,Height=12,Margin=new Thickness(0,10,0,10)};
-                var message=Hint("正在准备外发任务…");
-                var cancel=new Button {Content="取消外发",HorizontalAlignment=HorizontalAlignment.Right};
-                var progressWindow=new Window {Owner=this,Title="正在外发文件",Width=540,SizeToContent=SizeToContent.Height,
-                    WindowStartupLocation=WindowStartupLocation.CenterOwner,ResizeMode=ResizeMode.NoResize,Content=Form(message,progressBar,cancel)};
-                bool finished=false;
-                progressWindow.Closing+=(_,e)=>{if(!finished)e.Cancel=true;};
-                string? token=api.Token;
-                cancel.Click+=async(_,_) =>
-                {
-                    cancel.IsEnabled=false;
-                    try
-                    {
-                        message.Text=await Gateway.StationAsync(new {action="CancelExport",token,requestId=row.Id},cancelChannel:true);
-                        if(message.Text=="没有可取消的当前外发任务。")cancel.IsEnabled=true;
-                    }
-                    catch(Exception error){message.Text=error.Message;cancel.IsEnabled=true;}
-                };
-                progressWindow.Show();
+                Owner = this, Title = "正在外发文件", Width = 540, SizeToContent = SizeToContent.Height,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
+                Content = Form(message, progressBar, cancel)
+            };
+            bool finished = false;
+            progressWindow.Closing += (_, e) => { if (!finished) e.Cancel = true; };
+            string? token = api.Token;
+            cancel.Click += async (_, _) =>
+            {
+                cancel.IsEnabled = false;
                 try
                 {
-                    status.Text = await Gateway.StationAsync(new { action = "Export", token, requestId = row.Id, reportProgress = true },
-                        (percent, detail) =>
-                        {
-                            progressBar.Value=transferProgress.Value=percent;
-                            message.Text=transferMessage.Text=detail;
-                            if(percent>=100)cancel.IsEnabled=false;
-                        });
-                    transferMessage.Text = status.Text;
+                    message.Text = await Gateway.StationAsync(new { action = "CancelExport", token, requestId = row.Id }, cancelChannel: true);
+                    if (message.Text == "没有可取消的当前外发任务。") cancel.IsEnabled = true;
                 }
-                finally { finished=true;progressWindow.Close();transferProgress.Visibility = Visibility.Collapsed; }
-                ShowEjectResult(status.Text);
-                await Refresh();
-            });
+                catch (Exception error) { message.Text = error.Message; cancel.IsEnabled = true; }
+            };
+            progressWindow.Show();
+            try
+            {
+                status.Text = await Gateway.StationAsync(new { action = "Export", token, requestId = row.Id, reportProgress = true },
+                    (percent, detail) =>
+                    {
+                        progressBar.Value = transferProgress.Value = percent;
+                        message.Text = transferMessage.Text = detail;
+                        if (percent >= 100) cancel.IsEnabled = false;
+                    });
+                transferMessage.Text = status.Text;
+            }
+            finally
+            {
+                finished = true;
+                progressWindow.Close();
+                transferProgress.Visibility = Visibility.Collapsed;
+            }
+            ShowEjectResult(status.Text);
+            await Refresh();
+        });
         table.SelectionChanged += (_, _) => UpdateExport();
         ejectButton = Button("安全弹出 U 盘", async () =>
         {
@@ -106,19 +114,50 @@ internal sealed partial class MainWindow
                 MessageBox.Show(this, result, "外发完成", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         UpdateExport();
-        var view = ListPage(Form(Label("专用 U 盘状态"), readiness, Row(Button("刷新任务", Refresh), Button("检查专用 U 盘", () => CheckMedia(true)), ejectButton),
-            transferProgress, transferMessage, Label("可领取申请")), table, Row(exportButton,empty));
+
+        var leftPanel = new StackPanel();
+        leftPanel.Children.Add(TableArea("待输出申请", table, Button("刷新任务", Refresh)));
+        leftPanel.Children.Add(empty);
+
+        var rightPanel = new StackPanel();
+        rightPanel.Children.Add(new TextBlock { Text = "专用 U 盘状态", FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), Margin = new Thickness(0, 0, 0, 8) });
+        rightPanel.Children.Add(readiness);
+        rightPanel.Children.Add(Row(Button("检查设备", () => CheckMedia(true)), ejectButton));
+        rightPanel.Children.Add(new Border { Height = 1, Background = Brush("Line"), Margin = new Thickness(0, 10, 0, 10) });
+        rightPanel.Children.Add(new TextBlock { Text = "输出进度", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
+        rightPanel.Children.Add(transferProgress);
+        rightPanel.Children.Add(transferMessage);
+        rightPanel.Children.Add(exportButton);
+
+        var content = new Grid();
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
+        Grid.SetColumn(leftPanel, 0);
+        Grid.SetColumn(rightPanel, 1);
+        content.Children.Add(Card(leftPanel, new Thickness(14), new Thickness(0, 0, 10, 0)));
+        content.Children.Add(Card(rightPanel, new Thickness(14), new Thickness(0)));
+
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(PageHeading("输出工作台", "领取已审批文件，写入专用 U 盘并完成完整性校验与安全弹出。"), 0);
+        var heading = PageHeading("输出工作台", "领取已审批文件，写入专用 U 盘并完成完整性校验与安全弹出。");
+        Grid.SetRow(heading, 0);
+        Grid.SetRow(content, 1);
+        root.Children.Add(heading);
+        root.Children.Add(content);
+
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         timer.Tick += async (_, _) =>
         {
-            if (busy || automaticCheck || !view.IsVisible || api.Token is null) return;
+            if (busy || automaticCheck || !root.IsVisible || api.Token is null) return;
             automaticCheck = true;
             try { await CheckMedia(false); }
             finally { automaticCheck = false; }
         };
-        view.Loaded += (_, _) => timer.Start();
-        view.Unloaded += (_, _) => timer.Stop();
-        return (view, Refresh);
+        root.Loaded += (_, _) => timer.Start();
+        root.Unloaded += (_, _) => timer.Stop();
+        return (root, Refresh);
     }
 
     private (FrameworkElement, Func<Task>) BindingScreen()
