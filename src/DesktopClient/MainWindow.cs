@@ -12,7 +12,7 @@ internal sealed partial class MainWindow : Window
     private readonly bool station;
     private readonly Grid root = new();
     private readonly Grid body = new();
-    private readonly DockPanel header = new() { LastChildFill = true, Background = Brushes.White };
+    private readonly DockPanel header = new() { LastChildFill = false, Background = Brushes.White };
     private readonly StackPanel sidebar = new() { Background = Brush("Sidebar"), Margin = new Thickness(0) };
     private readonly Grid contentHost = new() { Background = Brush("Canvas") };
     private readonly List<Button> navigationButtons = [];
@@ -464,9 +464,9 @@ internal sealed partial class MainWindow : Window
     private static TextBlock Hint(string text) => new() { Text = text, Foreground = Brush("Muted"), FontSize = 14, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 10) };
     private static StackPanel PageHeading(string title, string description)
     {
-        var result = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
-        result.Children.Add(new TextBlock { Text = title, Foreground = Brush("Ink"), FontSize = 23, FontWeight = FontWeights.SemiBold });
-        result.Children.Add(Hint(description));
+        var result = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
+        result.Children.Add(new TextBlock { Text = title, Foreground = Brush("Ink"), FontSize = 21, FontWeight = FontWeights.SemiBold });
+        result.Children.Add(new TextBlock { Text = description, Foreground = Brush("Muted"), FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 5, 0, 0) });
         return result;
     }
     private static StackPanel Field(string name, UIElement input)
@@ -522,11 +522,19 @@ internal sealed partial class MainWindow : Window
 
     private static DockPanel ListPage(UIElement toolbar, FrameworkElement body, UIElement? footer = null)
     {
-        var panel = new DockPanel { Margin = new Thickness(8) };
-        DockPanel.SetDock(toolbar, Dock.Top); panel.Children.Add(toolbar);
-        if (footer is not null) { DockPanel.SetDock(footer, Dock.Bottom); panel.Children.Add(footer); }
+        var panel = new DockPanel { Margin = new Thickness(0) };
+        var toolbarCard = Card(toolbar, new Thickness(10, 6, 10, 6), new Thickness(0, 0, 0, 10));
+        DockPanel.SetDock(toolbarCard, Dock.Top);
+        panel.Children.Add(toolbarCard);
+        if (footer is not null)
+        {
+            var footerCard = Card(footer, new Thickness(12), new Thickness(0, 10, 0, 0));
+            DockPanel.SetDock(footerCard, Dock.Bottom);
+            panel.Children.Add(footerCard);
+        }
         if (body is DataGrid table) { table.MinHeight = 0; table.MaxHeight = double.PositiveInfinity; }
-        panel.Children.Add(body); return panel;
+        panel.Children.Add(Card(body, new Thickness(8), new Thickness(0)));
+        return panel;
     }
 
     private static ScrollViewer Scroll(UIElement content) => new()
