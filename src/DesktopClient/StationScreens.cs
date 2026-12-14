@@ -140,7 +140,6 @@ internal sealed partial class MainWindow
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        Grid.SetRow(PageHeading("输出工作台", "领取已审批文件，写入专用 U 盘并完成完整性校验与安全弹出。"), 0);
         var heading = PageHeading("输出工作台", "领取已审批文件，写入专用 U 盘并完成完整性校验与安全弹出。");
         Grid.SetRow(heading, 0);
         Grid.SetRow(content, 1);
