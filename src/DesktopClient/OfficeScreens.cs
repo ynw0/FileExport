@@ -297,7 +297,7 @@ internal sealed partial class MainWindow
         {
             if (files.SelectedItem is FileRow file)
             {
-                var matches = file.Findings is { } json ? System.Text.Json.JsonSerializer.Deserialize<Match[]>(json, Gateway.Json) ?? [] : [];
+                var matches = file.Matches;
                 evidence.Text = file.Result + (matches.Length == 0 ? "" : "\n" + string.Join("、", matches.Distinct().Select(item => $"{item.Marker}（{item.Location}）")));
             }
             else evidence.Text = "请选择文件查看检测结果。";
@@ -365,10 +365,10 @@ internal sealed partial class MainWindow
     }
 
     private static string[] Markers(FileRow file) =>
-        (System.Text.Json.JsonSerializer.Deserialize<Match[]>(file.Findings ?? "[]", Gateway.Json) ?? [])
+        file.Matches
             .Where(hit => hit.Location != "文件名").Select(hit => hit.Marker).Distinct().OrderByDescending(word => word.Length).ToArray();
 
     private sealed record ScanHealth(bool Online);
-    private sealed record Match(string Marker, string Location);
+
     private sealed record DraftCommand(Guid Id, Guid ReviewerId, string Recipient, string Purpose, Guid? SupersedesId);
 }

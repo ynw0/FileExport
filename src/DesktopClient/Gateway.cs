@@ -177,15 +177,21 @@ internal sealed record Reviewer(Guid Id, string Login);
 internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages, bool HasPreview = false)
 {
     public string SizeText => Length < 1024 ? $"{Length} B" : Length < 1048576 ? $"{Length / 1024d:0.##} KiB" : Length < 1073741824 ? $"{Length / 1048576d:0.##} MiB" : $"{Length / 1073741824d:0.##} GiB";
-    public string Result => ScanStatus switch
+    internal Match[] Matches { get; } = JsonSerializer.Deserialize<Match[]>(Findings ?? "[]", Gateway.Json) ?? [];
+    public string Result
     {
-        "Incomplete" => (Findings is { Length: > 2 } ? "命中关键词，检测不完整：" : "检测不完整：") + (ScanMessage ?? "无法检测"),
-        "Complete" when Path.GetExtension(Name).ToLowerInvariant() is ".html" or ".htm" =>
-            string.IsNullOrEmpty(Findings) || Findings.Trim() == "[]" ? "HTML 文本未发现关键词" : "HTML 文本发现敏感关键词",
-        "Complete" => string.IsNullOrEmpty(Findings) || Findings.Trim() == "[]" ? "未发现关键词" : "发现敏感关键词",
-        _ => "待检测"
-    };
+        get
+        {
+            if (ScanStatus == "Pending") return "待检测";
+            var name = Matches.Any(hit => hit.Location == "文件名") ? "文件名命中" : "文件名未命中";
+            var content = Matches.Any(hit => hit.Location != "文件名") ? "内容命中" : "内容未命中";
+            if (ScanStatus == "Incomplete")
+                content = (content == "内容命中" ? "内容命中，检测不完整：" : "检测不完整：") + ScanMessage;
+            return $"{name}；{content}";
+        }
+    }
 }
+internal sealed record Match(string Marker, string Location);
 internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
     string Status, string? Decision, DateTime CreatedAt, FileRow[] Files, Guid? SupersedesId, DateTime? CancelRequestedAt)
 {

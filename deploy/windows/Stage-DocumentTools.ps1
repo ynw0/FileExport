@@ -1,5 +1,8 @@
 #requires -Version 7
-param([Parameter(Mandatory)][string] $Destination)
+param(
+    [Parameter(Mandatory)] [string] $Destination,
+    [string] $SevenZip = (Join-Path $env:ProgramFiles '7-Zip\7z.exe')
+)
 $ErrorActionPreference='Stop'
 $dest=[IO.Path]::GetFullPath($Destination)
 if (Test-Path $dest) { throw "工具发布目录已存在：$dest" }
@@ -32,7 +35,7 @@ try {
     Copy-Item -LiteralPath $pdf.Directory.Parent.Parent.FullName -Destination (Join-Path $dest 'Poppler') -Recurse
 
     $ocr=Get-Package 'https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe' 'tesseract.exe' 'C885FFF6998E0608BA4BB8AB51436E1C6775C2BAFC2559A19B423E18678B60C9'
-    $seven=Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+    $seven = $SevenZip
     if (!(Test-Path $seven)) { throw '制包机需要 7-Zip 用于解包 Tesseract，用户端不需要。' }
     $ocrExtract=Join-Path $work 'ocr'
     & $seven x $ocr "-o$ocrExtract" -y | Out-Null
