@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Microsoft.Win32;
 
 namespace FileExport.DesktopClient;
@@ -9,17 +10,18 @@ internal sealed partial class MainWindow
 {
     private static Grid WorkArea(UIElement tools, UIElement upper, UIElement lower, UIElement? footer = null)
     {
-        var grid = new Grid { Margin = new Thickness(8) };
+        var grid = new Grid { Margin = new Thickness(0) };
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2, GridUnitType.Star), MinHeight = 110 });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(5) });
-        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3, GridUnitType.Star), MinHeight = 160 });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2, GridUnitType.Star), MinHeight = 120 });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(6) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3, GridUnitType.Star), MinHeight = 170 });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         void Place(UIElement element, int row) { Grid.SetRow(element, row); grid.Children.Add(element); }
-        Place(tools, 0); Place(upper, 1);
-        Place(new GridSplitter { Height = 5, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brush("Line"), ResizeBehavior = GridResizeBehavior.PreviousAndNext }, 2);
-        Place(lower, 3);
-        if (footer is not null) Place(footer, 4);
+        Place(Card(tools, new Thickness(10, 4, 10, 4), new Thickness(0, 0, 0, 10)), 0);
+        Place(Card(upper, new Thickness(10), new Thickness(0, 0, 0, 6)), 1);
+        Place(new GridSplitter { Height = 6, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent, ResizeBehavior = GridResizeBehavior.PreviousAndNext }, 2);
+        Place(Card(lower, new Thickness(10), new Thickness(0, 6, 0, 0)), 3);
+        if (footer is not null) Place(Card(footer, new Thickness(10), new Thickness(0, 8, 0, 0)), 4);
         return grid;
     }
 
@@ -38,6 +40,7 @@ internal sealed partial class MainWindow
     private (FrameworkElement, Func<Task>) RequestScreen()
     {
         var host = new Grid();
+        var leftPane = new Grid();
         var requests = Table(("申请编号", "Number"), ("申请时间", "CreatedAt"), ("接收方", "Recipient"), ("外发用途", "Purpose"),
             ("审批人", "Reviewer"), ("文件", "FileCount"), ("状态", "State"));
         var files = Table(("文件名", "Name"), ("大小", "SizeText"), ("检测结果", "Result"));
@@ -54,6 +57,92 @@ internal sealed partial class MainWindow
         bool? scanOnline = null;
         int refreshGeneration = 0;
         Button? add = null, submit = null, cancel = null, revision = null;
+        var metricValues = new Dictionary<string, TextBlock>();
+        var scanServiceState = Hint("正在读取检测服务状态…");
+        var scanServiceDetail = Hint("检测服务状态将随申请列表刷新。");
+        var scanProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 8, Margin = new Thickness(0, 4, 0, 5) };
+        var scanProgressLabel = Hint("选择申请查看文件检测进度。");
+        var selectedWorkflow = Hint("选择一项申请查看当前进度。");
+        var recentRequests = new StackPanel();
+        var metricGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+        foreach (var _ in Enumerable.Range(0, 5)) metricGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Border Metric(string key, string label, string glyph)
+        {
+            var value = new TextBlock { Text = "—", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = Brush("Ink") };
+            metricValues[key] = value;
+            var icon = new Border
+            {
+                Width = 38, Height = 38, CornerRadius = new CornerRadius(19),
+                Background = Brush("AccentSoft"), Margin = new Thickness(0, 0, 10, 0),
+                Child = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 18,
+                    Foreground = Brush("Accent"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            };
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            text.Children.Add(new TextBlock { Text = label, FontSize = 12, Foreground = Brush("Muted") });
+            text.Children.Add(value);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(icon); row.Children.Add(text);
+            return Card(row, new Thickness(12, 10, 8, 10), new Thickness(0, 0, 8, 0));
+        }
+        var metricItems = new[]
+        {
+            Metric("today", "今日申请", "\uE8A5"),
+            Metric("scanning", "检测中", "\uE9D9"),
+            Metric("review", "待审批", "\uE73E"),
+            Metric("approved", "待输出", "\uE8B7"),
+            Metric("delivered", "已完成", "\uE73A")
+        };
+        for (int i = 0; i < metricItems.Length; i++)
+        {
+            Grid.SetColumn(metricItems[i], i);
+            metricGrid.Children.Add(metricItems[i]);
+        }
+        void UpdateOverview()
+        {
+            metricValues["today"].Text = all.Count(r => r.CreatedAt.ToLocalTime().Date == DateTime.Today).ToString();
+            metricValues["scanning"].Text = all.Count(r => r.Status == "Scanning").ToString();
+            metricValues["review"].Text = all.Count(r => r.Status == "Review").ToString();
+            metricValues["approved"].Text = all.Count(r => r.Status == "Approved").ToString();
+            metricValues["delivered"].Text = all.Count(r => r.Status == "Delivered").ToString();
+            scanServiceState.Text = scanOnline switch { true => "检测服务运行正常", false => "检测服务离线", _ => "暂时无法确认检测服务状态" };
+            scanServiceState.Foreground = scanOnline switch { true => Brush("Success"), false => Brush("Danger"), _ => Brush("Muted") };
+            scanServiceDetail.Text = scanOnline == true ? "检测任务可以正常处理。" :
+                scanOnline == false ? "检测任务可能无法继续，请联系管理员检查服务。" : "请刷新申请列表重新获取服务状态。";
+            var selected = requests.SelectedItem as RequestRow;
+            if (selected is null)
+            {
+                scanProgress.Value = 0;
+                scanProgressLabel.Text = "选择申请查看文件检测进度。";
+                selectedWorkflow.Text = "选择一项申请查看当前进度。";
+            }
+            else
+            {
+                int total = selected.Files.Length;
+                int finished = selected.Files.Count(file => file.ScanStatus is "Complete" or "Incomplete");
+                int incomplete = selected.Files.Count(file => file.ScanStatus == "Incomplete");
+                scanProgress.Value = total == 0 ? 0 : finished * 100d / total;
+                scanProgressLabel.Text = total == 0 ? "该申请尚未添加文件。" :
+                    $"{finished}/{total} 个文件已完成检测 · {scanProgress.Value:0}%" +
+                    (incomplete > 0 ? $" · {incomplete} 个文件检测不完整" : "");
+                selectedWorkflow.Text = $"{selected.Number}\n当前状态：{selected.State}\n接收方：{selected.Recipient}\n文件数量：{selected.FileCount}";
+            }
+            recentRequests.Children.Clear();
+            foreach (var item in all.OrderByDescending(r => r.CreatedAt).Take(4))
+            {
+                var line = new Grid { Margin = new Thickness(0, 5, 0, 5) };
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var left = new StackPanel();
+                left.Children.Add(new TextBlock { Text = item.Number, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
+                left.Children.Add(new TextBlock { Text = $"{item.Recipient} · {item.CreatedAt.ToLocalTime():MM-dd HH:mm}", FontSize = 11, Foreground = Brush("Muted") });
+                var state = new TextBlock { Text = item.State, FontSize = 11, Foreground = item.Status is "Rejected" or "NeedsReview" ? Brush("Danger") : Brush("Muted"), VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(left, 0); Grid.SetColumn(state, 1);
+                line.Children.Add(left); line.Children.Add(state);
+                recentRequests.Children.Add(line);
+                recentRequests.Children.Add(new Border { Height = 1, Background = Brush("Line") });
+            }
+            if (all.Length == 0) recentRequests.Children.Add(Hint("暂无申请记录。"));
+        }
         void Update()
         {
             var row = requests.SelectedItem as RequestRow;
@@ -83,10 +172,10 @@ internal sealed partial class MainWindow
             requests.SelectedItem = rows.FirstOrDefault(r => r.Id == id) ?? rows.FirstOrDefault();
             count.Text = $"共 {rows.Length} 项申请";
             Update();
+            UpdateOverview();
         }
         async Task<bool?> ReadScanHealth(RequestRow[] rows)
         {
-            if (!rows.Any(row => row.Status == "Scanning")) return null;
             try { return (await api.GetAsync<ScanHealth>("requests/scan-health")).Online; }
             catch (Exception error) when (error is not OutOfMemoryException)
             { ClientDiagnostics.Write("检测服务状态查询失败", error.GetType().Name); return null; }
@@ -124,7 +213,24 @@ internal sealed partial class MainWindow
             var recipient = new TextBox { Text = original?.Recipient ?? "", MaxLength = 256 };
             var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, Height = 70, AcceptsReturn = true, VerticalContentAlignment = VerticalAlignment.Top, TextWrapping = TextWrapping.Wrap };
             var selected = new List<string>();
-            var list = new ListBox { Padding = new Thickness(10), BorderBrush = Brush("Line"), MinHeight = 105, SelectionMode = SelectionMode.Extended, AllowDrop = true };
+            var list = new ListBox { Padding = new Thickness(8), BorderThickness = new Thickness(0), Background = Brushes.Transparent,
+                MinHeight = 112, SelectionMode = SelectionMode.Extended, AllowDrop = true };
+            var dropHint = new TextBlock
+            {
+                Text = "拖拽文件到此处，或点击“添加文件”\n支持一次选择多个文件",
+                Foreground = Brush("Muted"), FontSize = 13, TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
+            };
+            var dropContent = new Grid();
+            dropContent.Children.Add(list);
+            dropContent.Children.Add(dropHint);
+            var dropZone = new Border
+            {
+                Background = Brush("AccentSoft"), BorderBrush = Brush("Line"), BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(6), MinHeight = 132,
+                Child = dropContent
+            };
             var choose = new Button { Content = "添加文件" };
             var remove = new Button { Content = "移除所选文件" };
             var save = new Button { Content = "保存草稿" };
@@ -148,13 +254,13 @@ internal sealed partial class MainWindow
             DockPanel.SetDock(actions, Dock.Bottom);
             editor.Children.Add(form);
             editor.Children.Add(actions);
-            editor.Children.Add(list);
-            var history = host.Children[0];
+            editor.Children.Add(dropZone);
+            var history = leftPane.Children[0];
             history.Visibility = Visibility.Collapsed;
-            host.Children.Add(editor);
+            leftPane.Children.Add(editor);
             void CloseEditor()
             {
-                host.Children.Remove(editor);
+                leftPane.Children.Remove(editor);
                 history.Visibility = Visibility.Visible;
             }
             close.Click += (_, _) => CloseEditor();
@@ -167,6 +273,7 @@ internal sealed partial class MainWindow
                 if (combined.Length > 20 || combined.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != combined.Length)
                 { note.Text = "最多选择 20 个文件，文件名不能重复。"; return; }
                 selected.Clear(); selected.AddRange(combined); list.ItemsSource = combined;
+                dropHint.Visibility = combined.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
                 note.Text = $"已选择 {combined.Length} 个文件，可继续添加或提交。";
             }
             choose.Click += (_, _) =>
@@ -188,6 +295,7 @@ internal sealed partial class MainWindow
             {
                 foreach (var item in list.SelectedItems.Cast<string>().ToArray()) selected.Remove(item);
                 list.ItemsSource = selected.ToArray();
+                dropHint.Visibility = selected.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 note.Text = $"已选择 {selected.Count} 个文件。";
             };
             async Task Accept(bool submitNow)
@@ -265,7 +373,68 @@ internal sealed partial class MainWindow
         var bottom = TableArea("申请文件", files, add, submit, cancel);
         var foot = new Border { BorderBrush = Brush("Line"), BorderThickness = new Thickness(0,1,0,0), Child = new ScrollViewer { MaxHeight = 76, Content = detail, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
         Update();
+        UpdateOverview();
         var view = WorkArea(toolbar, top, bottom, foot);
+        leftPane.Children.Add(view);
+
+        var heroText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        heroText.Children.Add(new TextBlock { Text = "申请与外发一体化工作台", FontSize = 23, FontWeight = FontWeights.Bold, Foreground = Brush("Ink") });
+        heroText.Children.Add(new TextBlock
+        {
+            Text = "文件申请 · 安全检测 · 审批流转 · 合规输出 · 全程留痕",
+            FontSize = 13, Foreground = Brush("Muted"), Margin = new Thickness(0, 5, 0, 0)
+        });
+        var heroArt = new Border
+        {
+            Width = 170, Height = 76, CornerRadius = new CornerRadius(12),
+            Background = new LinearGradientBrush(Color.FromRgb(224, 239, 255), Color.FromRgb(195, 221, 250), 0),
+            Child = new TextBlock { Text = "▤   ✓", FontSize = 32, FontWeight = FontWeights.SemiBold, Foreground = Brush("Accent"),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        };
+        var hero = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+        hero.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hero.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        hero.Children.Add(heroText); Grid.SetColumn(heroArt, 1); hero.Children.Add(heroArt);
+        var heroCard = Card(hero, new Thickness(18, 12, 18, 12), new Thickness(0, 0, 0, 12));
+        heroCard.Background = new LinearGradientBrush(Color.FromRgb(250, 253, 255), Color.FromRgb(231, 242, 255), 0);
+
+        var bodyGrid = new Grid();
+        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(306) });
+        Grid.SetColumn(leftPane, 0);
+        bodyGrid.Children.Add(leftPane);
+
+        var rightRail = new StackPanel { Margin = new Thickness(10, 0, 0, 0) };
+        var scanPanel = new StackPanel();
+        scanPanel.Children.Add(new TextBlock { Text = "检测进度与结果", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), Margin = new Thickness(0, 0, 0, 8) });
+        scanPanel.Children.Add(scanServiceState);
+        scanPanel.Children.Add(scanServiceDetail);
+        scanPanel.Children.Add(scanProgressLabel);
+        scanPanel.Children.Add(scanProgress);
+        rightRail.Children.Add(Card(scanPanel, new Thickness(14), new Thickness(0, 0, 0, 10)));
+        var currentPanel = new StackPanel();
+        currentPanel.Children.Add(new TextBlock { Text = "当前申请", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), Margin = new Thickness(0, 0, 0, 8) });
+        currentPanel.Children.Add(selectedWorkflow);
+        rightRail.Children.Add(Card(currentPanel, new Thickness(14), new Thickness(0, 0, 0, 10)));
+        var recentPanel = new StackPanel();
+        recentPanel.Children.Add(new TextBlock { Text = "最近申请", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), Margin = new Thickness(0, 0, 0, 8) });
+        recentPanel.Children.Add(recentRequests);
+        rightRail.Children.Add(Card(recentPanel, new Thickness(14), new Thickness(0)));
+        Grid.SetColumn(rightRail, 1);
+        bodyGrid.Children.Add(rightRail);
+
+        var dashboard = new Grid();
+        dashboard.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        dashboard.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        dashboard.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(heroCard, 0);
+        Grid.SetRow(metricGrid, 1);
+        Grid.SetRow(bodyGrid, 2);
+        dashboard.Children.Add(heroCard);
+        dashboard.Children.Add(metricGrid);
+        dashboard.Children.Add(bodyGrid);
+        host.Children.Add(dashboard);
+
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         timer.Tick += async (_, _) =>
         {
@@ -290,7 +459,6 @@ internal sealed partial class MainWindow
         };
         view.Loaded += (_, _) => timer.Start();
         view.Unloaded += (_, _) => timer.Stop();
-        host.Children.Add(view);
         return (host, Refresh);
     }
 

@@ -44,6 +44,8 @@ internal sealed partial class MainWindow
         if (tab.IsSelected) updateNotifications?.Invoke(unread);
         var items = unread.Where(n => n.ReadAt is null).OrderByDescending(n => n.CreatedAt).ToArray();
         tab.Header = items.Length > 0 ? $"通知（{items.Length}）" : "通知";
+        if (notificationNavButton?.Content is StackPanel nav && nav.Children.OfType<TextBlock>().LastOrDefault() is TextBlock label)
+            label.Text = items.Length > 0 ? $"通知（{items.Length}）" : "通知";
         if (items.Length == 0) return;
         var latest = items[0];
         if (latest.CreatedAt <= lastAlert) return;
