@@ -84,11 +84,11 @@ internal sealed partial class MainWindow
         }
         var metricItems = new[]
         {
-            Metric("today", "今日申请", "\\uE8A5"),
-            Metric("scanning", "检测中", "\\uE9D9"),
-            Metric("review", "待审批", "\\uE73E"),
-            Metric("approved", "待输出", "\\uE8B7"),
-            Metric("delivered", "已完成", "\\uE73A")
+            Metric("today", "今日申请", "\uE8A5"),
+            Metric("scanning", "检测中", "\uE9D9"),
+            Metric("review", "待审批", "\uE73E"),
+            Metric("approved", "待输出", "\uE8B7"),
+            Metric("delivered", "已完成", "\uE73A")
         };
         for (int i = 0; i < metricItems.Length; i++)
         {
