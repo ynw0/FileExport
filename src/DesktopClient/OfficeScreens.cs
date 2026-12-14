@@ -213,7 +213,24 @@ internal sealed partial class MainWindow
             var recipient = new TextBox { Text = original?.Recipient ?? "", MaxLength = 256 };
             var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, Height = 70, AcceptsReturn = true, VerticalContentAlignment = VerticalAlignment.Top, TextWrapping = TextWrapping.Wrap };
             var selected = new List<string>();
-            var list = new ListBox { Padding = new Thickness(10), BorderBrush = Brush("Line"), MinHeight = 105, SelectionMode = SelectionMode.Extended, AllowDrop = true };
+            var list = new ListBox { Padding = new Thickness(8), BorderThickness = new Thickness(0), Background = Brushes.Transparent,
+                MinHeight = 112, SelectionMode = SelectionMode.Extended, AllowDrop = true };
+            var dropHint = new TextBlock
+            {
+                Text = "拖拽文件到此处，或点击“添加文件”\n支持一次选择多个文件",
+                Foreground = Brush("Muted"), FontSize = 13, TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
+            };
+            var dropContent = new Grid();
+            dropContent.Children.Add(list);
+            dropContent.Children.Add(dropHint);
+            var dropZone = new Border
+            {
+                Background = Brush("AccentSoft"), BorderBrush = Brush("Line"), BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8), Padding = new Thickness(6), MinHeight = 132,
+                Child = dropContent
+            };
             var choose = new Button { Content = "添加文件" };
             var remove = new Button { Content = "移除所选文件" };
             var save = new Button { Content = "保存草稿" };
@@ -237,7 +254,7 @@ internal sealed partial class MainWindow
             DockPanel.SetDock(actions, Dock.Bottom);
             editor.Children.Add(form);
             editor.Children.Add(actions);
-            editor.Children.Add(list);
+            editor.Children.Add(dropZone);
             var history = leftPane.Children[0];
             history.Visibility = Visibility.Collapsed;
             leftPane.Children.Add(editor);
@@ -256,6 +273,7 @@ internal sealed partial class MainWindow
                 if (combined.Length > 20 || combined.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != combined.Length)
                 { note.Text = "最多选择 20 个文件，文件名不能重复。"; return; }
                 selected.Clear(); selected.AddRange(combined); list.ItemsSource = combined;
+                dropHint.Visibility = combined.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
                 note.Text = $"已选择 {combined.Length} 个文件，可继续添加或提交。";
             }
             choose.Click += (_, _) =>
@@ -277,6 +295,7 @@ internal sealed partial class MainWindow
             {
                 foreach (var item in list.SelectedItems.Cast<string>().ToArray()) selected.Remove(item);
                 list.ItemsSource = selected.ToArray();
+                dropHint.Visibility = selected.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 note.Text = $"已选择 {selected.Count} 个文件。";
             };
             async Task Accept(bool submitNow)
