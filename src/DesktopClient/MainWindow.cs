@@ -13,7 +13,7 @@ internal sealed partial class MainWindow : Window
     private readonly bool station;
     private readonly Grid root = new();
     private readonly Grid body = new();
-    private readonly DockPanel header = new() { LastChildFill = false, Background = Brushes.White };
+    private readonly DockPanel header = new() { LastChildFill = false, Background = new LinearGradientBrush(Color.FromRgb(224,235,249), Color.FromRgb(244,248,253), 0) };
     private readonly StackPanel sidebar = new() { Background = Brush("Sidebar"), Margin = new Thickness(0) };
     private readonly Grid contentHost = new() { Background = Brush("Canvas") };
     private readonly List<Button> navigationButtons = [];
@@ -48,10 +48,11 @@ internal sealed partial class MainWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         header.Margin = new Thickness(0);
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(184) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(164) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         sidebar.VerticalAlignment = VerticalAlignment.Stretch;
         sidebar.Margin = new Thickness(0);
+        sidebar.Background = new LinearGradientBrush(Color.FromRgb(35,69,110), Color.FromRgb(32,52,88), 90);
         Grid.SetColumn(sidebar, 0);
         Grid.SetColumn(contentHost, 1);
         body.Children.Add(sidebar);
@@ -251,7 +252,7 @@ internal sealed partial class MainWindow : Window
 
         sidebar.Children.Clear();
         sidebar.Visibility = Visibility.Visible;
-        body.ColumnDefinitions[0].Width = new GridLength(184);
+        body.ColumnDefinitions[0].Width = new GridLength(164);
         navigationButtons.Clear();
         pageWrappers.Clear();
         notificationNavButton = null;
@@ -268,27 +269,22 @@ internal sealed partial class MainWindow : Window
         {
             screens.Add((key, label, glyph, factory()));
         }
-        if (station)
+        foreach (var key in VisiblePages(station, session.Roles))
         {
-            if (session.Roles.Contains("Applicant")) Add("output", "输出工作台", "\uE8B7", OutputScreen);
-            if (session.Roles.Contains("Admin")) Add("media", "专用 U 盘", "\uE88E", BindingScreen);
-            if (session.Roles.Contains("Auditor")) Add("audit", "审计日志", "\uE9D9", AuditScreen);
-        }
-        else
-        {
-            if (session.Roles.Contains("Applicant")) Add("workbench", "工作台", "\uE80F", RequestScreen);
-            if (session.Roles.Contains("Approver")) Add("reviews", "审批中心", "\uE73E", ReviewScreen);
-            if (session.Roles.Contains("Auditor")) Add("audit", "审计日志", "\uE9D9", AuditScreen);
-            if (session.Roles.Contains("Admin"))
+            switch (key)
             {
-                Add("accounts", "账号管理", "\uE77B", AccountScreen);
-                Add("media-admin", "介质管理", "\uE8B7", MediaAdministrationScreen);
-            }
-            if (session.Roles.Contains("Applicant") || session.Roles.Contains("Approver"))
-            {
-                var screen = NotificationsScreen(notificationTab);
-                Add("notifications", "通知", "\uE715", () => screen);
-                alerts.Start();
+                case "output": Add(key, "输出工作台", "\uE8B7", OutputScreen); break;
+                case "media": Add(key, "专用 U 盘", "\uE88E", BindingScreen); break;
+                case "workbench": Add(key, "工作台", "\uE80F", RequestScreen); break;
+                case "reviews": Add(key, "审批中心", "\uE73E", ReviewScreen); break;
+                case "audit": Add(key, "审计日志", "\uE9D9", AuditScreen); break;
+                case "accounts": Add(key, "账号管理", "\uE77B", AccountScreen); break;
+                case "media-admin": Add(key, "介质管理", "\uE8B7", MediaAdministrationScreen); break;
+                case "notifications":
+                    var screen = NotificationsScreen(notificationTab);
+                    Add(key, "通知", "\uE715", () => screen);
+                    alerts.Start();
+                    break;
             }
         }
 
@@ -297,6 +293,7 @@ internal sealed partial class MainWindow : Window
             var nav = NavigationButton(item.Label, item.Glyph);
             if (item.Key == "notifications") notificationNavButton = nav;
             navigationButtons.Add(nav);
+            nav.Margin = new Thickness(8,3,8,3);
             sidebar.Children.Add(nav);
             nav.Click += async (_, _) =>
             {
@@ -341,7 +338,7 @@ internal sealed partial class MainWindow : Window
         {
             displayed = cached;
         }
-        else if (title is not null && title is not ("工作台" or "输出工作台" or "专用 U 盘"))
+        else if (title is not null && title is not ("工作台" or "审批中心" or "输出工作台" or "专用 U 盘"))
         {
             string description = title switch
             {
@@ -369,7 +366,7 @@ internal sealed partial class MainWindow : Window
             displayed = element;
         }
         page = displayed;
-        page.Margin = new Thickness(18);
+        page.Margin = new Thickness(12);
         contentHost.Children.Add(displayed);
         displayed.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, Brush("Ink"));
     }
@@ -420,12 +417,7 @@ internal sealed partial class MainWindow : Window
 
     private static StackPanel BrandBlock()
     {
-        var mark = new Border
-        {
-            Width = 36, Height = 36, CornerRadius = new CornerRadius(10),
-            Background = new LinearGradientBrush(Color.FromRgb(28, 123, 236), Color.FromRgb(20, 79, 176), 45),
-            Child = new TextBlock { Text = "◆", FontSize = 22, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-        };
+        var mark = ShieldMark(36);
         var copy = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
         copy.Children.Add(new TextBlock { Text = "文件外发管控系统", FontSize = 18, FontWeight = FontWeights.Bold, Foreground = Brush("Ink") });
         copy.Children.Add(new TextBlock { Text = "企业数据安全 · 全流程可追溯", FontSize = 10, Foreground = Brush("Muted"), Margin = new Thickness(1, 2, 0, 0) });

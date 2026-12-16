@@ -22,6 +22,16 @@ internal static class Program
             var login = new MainWindow(loginGateway, false);
             SaveImage((FrameworkElement)login.Content, "desktop-login");
         }
+        foreach(bool outputMode in new[]{false,true})
+        for(int mask=0;mask<16;mask++)
+        {
+            var names=new[]{"Applicant","Approver","Auditor","Admin"};
+            var roles=names.Where((_,i)=>(mask&(1<<i))!=0).ToArray();
+            var expected=new List<string>();
+            if(outputMode){if((mask&1)!=0)expected.Add("output");if((mask&8)!=0)expected.Add("media");if((mask&4)!=0)expected.Add("audit");}
+            else{if((mask&1)!=0)expected.Add("workbench");if((mask&2)!=0)expected.Add("reviews");if((mask&4)!=0)expected.Add("audit");if((mask&8)!=0){expected.Add("accounts");expected.Add("media-admin");}if((mask&3)!=0)expected.Add("notifications");}
+            Assert(MainWindow.VisiblePages(outputMode,roles).SequenceEqual(expected),"Role navigation mask "+mask+" output "+outputMode);
+        }
         var actual = new MainWindow.BindingCandidateRow(new BindingCandidate(
             @"USB\VID_3535&PID_6300\819F32A7C030E663", "819F32A7C030E663", "test", "USB Mass Storage Device", 0, true));
         Assert(actual.Vid == "3535" && actual.Pid == "6300", "Hardware ID parsing");

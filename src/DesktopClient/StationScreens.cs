@@ -16,9 +16,12 @@ internal sealed partial class MainWindow
         Button? exportButton = null, ejectButton = null;
         var transferProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 10, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 8) };
         var transferMessage = Hint("");
+        var selectedTask=Hint("请选择一项待输出申请。");
+        var outputFlow=new ContentControl { Content=FlowStrip(["领取申请","文件写入","完整性校验","安全弹出"],-1) };
         bool automaticCheck = false;
         void UpdateExport()
         {
+            selectedTask.Text=table.SelectedItem is ExportRow row?$"{row.Number}\n\n接收方：{row.Recipient}\n\n外发用途：{row.Purpose}":"请选择一项待输出申请。";
             if (exportButton is not null) exportButton.IsEnabled = table.SelectedItem is ExportRow && readiness.Text == "绑定盘已就绪。";
             if (ejectButton is not null) ejectButton.IsEnabled = readiness.Text == "绑定盘已就绪。" ||
                 readiness.Text.Contains("等待安全弹出") || readiness.Text.Contains("安全弹出未完成") || readiness.Text.Contains("可以安全弹出");
@@ -55,6 +58,7 @@ internal sealed partial class MainWindow
             if (readiness.Text != "绑定盘已就绪。") throw new InvalidOperationException(readiness.Text);
             if (MessageBox.Show(this, $"确认将发送给“{row.Recipient}”的文件写入专用盘？", "确认领取",
                 MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            outputFlow.Content=FlowStrip(["领取申请","文件写入","完整性校验","安全弹出"],0);
             transferProgress.Value = 0;
             transferProgress.Visibility = Visibility.Visible;
             var progressBar = new ProgressBar { Minimum = 0, Maximum = 100, Height = 12, Margin = new Thickness(0, 10, 0, 10) };
@@ -95,7 +99,7 @@ internal sealed partial class MainWindow
             {
                 finished = true;
                 progressWindow.Close();
-                transferProgress.Visibility = Visibility.Collapsed;
+                // Keep the last reported progress visible; only the service response confirms completion.
             }
             ShowEjectResult(status.Text);
             await Refresh();
@@ -115,36 +119,26 @@ internal sealed partial class MainWindow
         }
         UpdateExport();
 
-        var leftPanel = new StackPanel();
-        leftPanel.Children.Add(TableArea("待输出申请", table, Button("刷新任务", Refresh)));
-        leftPanel.Children.Add(empty);
-
-        var rightPanel = new StackPanel();
-        rightPanel.Children.Add(new TextBlock { Text = "专用 U 盘状态", FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), Margin = new Thickness(0, 0, 0, 8) });
-        rightPanel.Children.Add(readiness);
-        rightPanel.Children.Add(Row(Button("检查设备", () => CheckMedia(true)), ejectButton));
-        rightPanel.Children.Add(new Border { Height = 1, Background = Brush("Line"), Margin = new Thickness(0, 10, 0, 10) });
-        rightPanel.Children.Add(new TextBlock { Text = "输出进度", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
-        rightPanel.Children.Add(transferProgress);
-        rightPanel.Children.Add(transferMessage);
-        rightPanel.Children.Add(exportButton);
-
-        var content = new Grid();
-        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
-        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
-        Grid.SetColumn(leftPanel, 0);
-        Grid.SetColumn(rightPanel, 1);
-        content.Children.Add(Card(leftPanel, new Thickness(14), new Thickness(0, 0, 10, 0)));
-        content.Children.Add(Card(rightPanel, new Thickness(14), new Thickness(0)));
-
-        var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var heading = PageHeading("输出工作台", "领取已审批文件，写入专用 U 盘并完成完整性校验与安全弹出。");
-        Grid.SetRow(heading, 0);
-        Grid.SetRow(content, 1);
-        root.Children.Add(heading);
-        root.Children.Add(content);
+        var leftPanel=new Grid();
+        leftPanel.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star),MinHeight=150});
+        leftPanel.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1.35,GridUnitType.Star),MinHeight=180});
+        var tablePanel=new DockPanel();DockPanel.SetDock(empty,Dock.Bottom);tablePanel.Children.Add(empty);
+        tablePanel.Children.Add(TableArea("待输出申请",table,Button("刷新任务",Refresh)));
+        leftPanel.Children.Add(Card(tablePanel,new Thickness(12),new Thickness(0,0,0,10)));
+        var taskPanel=Form(Label("当前外发任务"),outputFlow,selectedTask,Label("写入与校验进度"),transferProgress,transferMessage,exportButton);
+        taskPanel.Margin=new Thickness(0);
+        var taskCard=Card(Scroll(taskPanel),new Thickness(12),new Thickness(0));Grid.SetRow(taskCard,1);leftPanel.Children.Add(taskCard);
+        var rightPanel=new StackPanel();
+        var device=Form(Label("专用 U 盘状态"),readiness,Row(Button("检查设备",()=>CheckMedia(true)),ejectButton));device.Margin=new Thickness(0);
+        rightPanel.Children.Add(Card(device,new Thickness(12),new Thickness(0,0,0,10)));
+        var returnPanel=Form(Label("归还状态"),Hint("专用 U 盘归还由输出服务自动检测。设备当前状态以上方服务返回结果为准。"));returnPanel.Margin=new Thickness(0);
+        rightPanel.Children.Add(Card(returnPanel,new Thickness(12),new Thickness(0)));
+        var content=new Grid();content.ColumnDefinitions.Add(new ColumnDefinition());
+        content.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(306)});
+        content.Children.Add(leftPanel);var rightScroll=Scroll(rightPanel);rightScroll.Margin=new Thickness(10,0,0,0);Grid.SetColumn(rightScroll,1);content.Children.Add(rightScroll);
+        var root=new DockPanel();
+        var banner=WorkbenchBanner("输出工作台","领取已审批文件 · 写入专用 U 盘 · 完整性校验 · 安全弹出");
+        DockPanel.SetDock(banner,Dock.Top);root.Children.Add(banner);root.Children.Add(content);
 
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         timer.Tick += async (_, _) =>

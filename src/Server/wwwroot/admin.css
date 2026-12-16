@@ -119,3 +119,13 @@ dialog h2{font-size:21px;margin-bottom:8px}
   .role-card{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* Shared workbench visual language; management functions remain independent. */
+.workspace .sidebar{flex-basis:205px;background:linear-gradient(180deg,#23456e,#203458);position:sticky;top:0;height:100vh;min-height:0}
+.sidebar .wordmark{white-space:normal;gap:8px;font-size:15px;line-height:1.5}
+.sidebar .wordmark .brandmark{width:28px;height:32px}
+.topbar{background:linear-gradient(90deg,#e0ebf9,#f4f8fd)}
+.page{padding:14px 18px}.panel{padding:13px;border-radius:8px}.metrics{gap:8px}.metric{padding:12px 14px}
+.hero{position:relative;overflow:hidden;background:linear-gradient(105deg,#e7f0fd,#c9e0fa);min-height:76px;display:flex;flex-direction:column;justify-content:center}
+.hero:after{content:"";position:absolute;width:220px;height:160px;border:1px solid #fff8;border-radius:50%;right:10px;top:6px;box-shadow:0 0 0 25px #ffffff20;pointer-events:none}
+@media(max-width:850px){.workspace .sidebar{height:auto;position:static;flex-basis:auto}.sidebar .wordmark{white-space:normal}.page{padding:12px}}

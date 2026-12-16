@@ -220,6 +220,8 @@ internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, st
     string Status, string? Decision, DateTime CreatedAt, FileRow[] Files, Guid? SupersedesId, DateTime? CancelRequestedAt, string Number = "", string? Signer = null, DateTime? DecidedAt = null)
 {
     public string FileCount => $"{Files.Length} 个";
+    public string TotalSize => $"{Files.Sum(file=>file.Length)/1048576d:0.##} MiB";
+    public string ScanSummary => Files.Length==0?"未添加文件":Files.Any(file=>file.ScanStatus=="Pending")?(Status=="Scanning"?"检测中":"待检测"):Files.Any(file=>file.ScanStatus=="Incomplete")?"检测不完整":"检测完成";
     public string State => Status switch
     {
         "Draft" => "草稿", "Scanning" => "检测中", "Review" => "待审批",
