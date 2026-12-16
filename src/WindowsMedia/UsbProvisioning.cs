@@ -21,13 +21,18 @@ public static class UsbProvisioning
     private const int NoMoreItems = 259;
     private static readonly string[] InterfaceIds = ["{6F4E4C50-1A60-4C67-A5EB-40FE2143CB40}"];
 
-    public static void Eject(string instance, uint node, System.Security.Principal.SecurityIdentifier station)
+    public static void Eject(string instance, string hub, uint port, System.Security.Principal.SecurityIdentifier station)
     {
-        // 输出服务关闭句柄后，重新确认同一设备仍处于本次连接。
-        var device = DeviceDiscovery.FindPrivate(instance, station);
-        if (device is null || device.DevNode != node)
-            throw new IOException("专用盘已断开或连接已变化，请核对原设备。");
-        DeviceDiscovery.Eject(device.DevNode);
+        // 两个进程通过设备实例、集线器和物理端口核对同一只盘，节点句柄在调用进程内获取。
+        for (int attempt = 0; ; attempt++)
+        {
+            var device = DeviceDiscovery.FindPrivate(instance, station)
+                ?? throw new IOException("未找到专用盘的受控接口。");
+            if (device.Port != port || !DeviceDiscovery.HubInstance(device.Parent).Equals(hub, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("专用盘连接端口已变化。");
+            if (DeviceDiscovery.TryEject(device.DevNode, attempt < 3)) return;
+            Thread.Sleep(250 * (attempt + 1));
+        }
     }
 
     public static IReadOnlyList<BindingCandidate> ListCandidates(Action<string>? diagnostic = null)

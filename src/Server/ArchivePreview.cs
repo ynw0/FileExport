@@ -7,7 +7,7 @@ using SharpCompress.Archives.Tar;
 namespace FileExport.Server;
 
 internal sealed record ArchiveMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
-    bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null);
+    bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null, Finding[]? Comments = null);
 
 internal sealed class ArchiveBudget(ScanOptions options)
 {
@@ -42,7 +42,7 @@ internal static class ArchivePreview
             foreach (var (id, result) in await Task.WhenAll(batch))
             {
                 var member = members[id];
-                foreach (var finding in result.Findings)
+                foreach (var finding in result.Findings.Where(f => f.Location != "文件名"))
                 {
                     if (evidence.Count >= 20_000) throw new InvalidDataException("命中数量超过检测预算。");
                     evidence.Add(finding with { Location = member.Name + " / " + finding.Location });
@@ -53,7 +53,8 @@ internal static class ArchivePreview
                     HasPreview = result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0,
                     IsArchive = result.HasArchive, Pages = result.Pages, IncompleteReason = result.IncompleteReason,
                     FindingCount = result.Findings.Count,
-                    Markers = result.Findings.Where(f => f.Location != "文件名").Select(f => f.Marker).Distinct().ToArray()
+                    Markers = result.Findings.Where(f => f.Location != "文件名" && f.Note is null).Select(f => f.Marker).Distinct().ToArray(),
+                    Comments = result.Findings.Where(f => f.Note is not null).ToArray()
                 };
             }
         }
@@ -116,19 +117,20 @@ internal static class ArchivePreview
                     long length = probe.Length;
                     budget.Expanded += length;
                     var entryName = string.IsNullOrWhiteSpace(storedName) ? Path.GetFileNameWithoutExtension(name) : storedName;
-                    ContentInspection.AddMatches(entryName, "压缩包成员名", evidence);
+                    ContentInspection.AddMatches(entryName, entryName + " / 压缩包成员名", evidence);
                     string child = MemberPath(directory, 0);
                     Directory.CreateDirectory(child);
                     var result = await ContentInspection.ScanAsync(unwrapped, entryName, child, tools, ct, budget, depth + 1);
                     bool hasPreview = result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0;
                     if (hasPreview) await File.WriteAllTextAsync(Path.Combine(child, "text.txt"), result.Preview, ct);
-                    foreach (var finding in result.Findings)
+                    foreach (var finding in result.Findings.Where(f => f.Location != "文件名"))
                     {
                         if (evidence.Count >= 20_000) throw new InvalidDataException("命中数量超过检测预算。");
                         evidence.Add(finding with { Location = entryName + " / " + finding.Location });
                     }
                     members.Add(new(0, entryName, length, false, hasPreview, result.HasArchive, result.Pages, result.IncompleteReason, result.Findings.Count,
-                        result.Findings.Where(f => f.Location != "文件名").Select(f => f.Marker).Distinct().ToArray()));
+                        result.Findings.Where(f => f.Location != "文件名" && f.Note is null).Select(f => f.Marker).Distinct().ToArray(),
+                        result.Findings.Where(f => f.Note is not null).ToArray()));
                     if (result.IncompleteReason is not null) incomplete = $"{entryName}：{result.IncompleteReason}";
                     await File.WriteAllTextAsync(CatalogPath(directory), JsonSerializer.Serialize(members), ct);
                     return new(entryName, evidence, incomplete, 0, true);
@@ -143,7 +145,7 @@ internal static class ArchivePreview
                 { incomplete ??= "压缩包累计成员数量超过检测上限。"; break; }
                 var entryName = entry.Key ?? $"未命名文件 {members.Count + 1}";
                 int id = members.Count;
-                ContentInspection.AddMatches(entryName, "压缩包成员名", evidence);
+                ContentInspection.AddMatches(entryName, entryName + " / 压缩包成员名", evidence);
                 if (entry.IsDirectory)
                 {
                     members.Add(new(id, entryName, 0, true, false, false, 0, null));

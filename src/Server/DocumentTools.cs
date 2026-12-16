@@ -479,7 +479,18 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
                     !link.Value.StartsWith('#') && zip.GetEntry(link.Value) is null)))
                 throw new InvalidDataException("OpenDocument 文档含加密内容或外部链接资源。");
             if (name.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)) continue;
-            // 保留每一个 XML 部件的文本与位置，包括可能未呈现在打印预览中的批注和隐藏表。
+            // 批注独立提取，避免与正文拼接后把相邻段落误认成命中位置。
+            var comments = xml.Descendants().Where(node => node.Name.LocalName is
+                "comment" or "cm" or "threadedComment" or "annotation").ToArray();
+            int index = 0;
+            foreach (var comment in comments)
+            {
+                var reference = (string?)comment.Attribute("ref");
+                string position = reference is null ? $"第 {++index} 条" : $"单元格 {reference}";
+                var note = string.Concat(comment.DescendantNodes().OfType<XText>().Select(t => t.Value));
+                if (!string.IsNullOrWhiteSpace(note)) evidence(note, $"批注 · {name} · {position}");
+                comment.Remove();
+            }
             var body = string.Concat(xml.DescendantNodes().OfType<XText>().Select(node => node.Value));
             if (!string.IsNullOrWhiteSpace(body)) evidence(body, name);
         }

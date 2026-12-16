@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.5"
+  #define AppVersion "0.2.16"
 #endif
 [Setup]
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
@@ -19,7 +19,9 @@ SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
 UninstallLogging=yes
-CloseApplications=no
+CloseApplications=yes
+CloseApplicationsFilter=DesktopClient.exe
+VersionInfoVersion={#AppVersion}
 
 [Languages]
 Name: "default"; MessagesFile: "compiler:Default.isl"
@@ -43,19 +45,19 @@ Name: "desktop"; Description: "申请客户端"; Types: vm office; Flags: fixed
 Name: "vm"; Description: "本地服务端、数据库与输出端"; Types: vm
 
 [Files]
-Source: "Remove-FileExportForReinstall.ps1"; Flags: dontcopy
-Source: "Initialize-FileExportDiagnostics.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
-Source: "Remove-FileExportForReinstall.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
-Source: "{#Payload}\desktop\*"; DestDir: "{app}\desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: desktop
-Source: "{#Payload}\server\*"; DestDir: "{app}\server"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
-Source: "{#Payload}\station\*"; DestDir: "{app}\station"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
-Source: "Install-FileExportVm.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
-Source: "Register-FileExportService.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
-Source: "ServiceRegistration.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
-Source: "WindowsServerIdentity.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
-Source: "Set-FileExportUsbPolicy.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; Components: vm
-Source: "{#PostgreSqlInstaller}"; DestDir: "{app}\tools"; DestName: "postgresql-installer.exe"; Flags: ignoreversion; Components: vm
-Source: "..\部署与设备接入.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Update-FileExport.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "release.json"; DestDir: "{code:InstallRoot}"; Flags: ignoreversion
+Source: "Initialize-FileExportDiagnostics.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+Source: "{#Payload}\desktop\*"; DestDir: "{code:InstallRoot}\desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: desktop
+Source: "{#Payload}\server\*"; DestDir: "{code:InstallRoot}\server"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
+Source: "{#Payload}\station\*"; DestDir: "{code:InstallRoot}\station"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
+Source: "Install-FileExportVm.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+Source: "Register-FileExportService.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+Source: "ServiceRegistration.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+Source: "WindowsServerIdentity.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+Source: "Set-FileExportUsbPolicy.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+Source: "{#PostgreSqlInstaller}"; DestDir: "{code:InstallRoot}\tools"; DestName: "postgresql-installer.exe"; Flags: ignoreversion; Components: vm
+Source: "..\部署与设备接入.md"; DestDir: "{code:InstallRoot}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\服务端管理网页"; Filename: "https://localhost:7443/"; Components: vm
@@ -67,6 +69,14 @@ Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Acco
 [Code]
 var
   OptionsPage: TInputQueryWizardPage;
+  Upgrading: Boolean;
+  PreviousVersion: String;
+
+function InstallRoot(Param: String): String;
+begin
+  if Upgrading then Result := ExpandConstant('{tmp}\next')
+  else Result := ExpandConstant('{app}');
+end;
 
 procedure SaveLifecycleLog(Prefix: String);
 var Source, Destination: String;
@@ -92,7 +102,7 @@ begin
   OptionsPage := CreateInputQueryPage(wpSelectComponents, '连接设置', '配置申请端地址',
     '请填写业务服务器的 HTTPS 地址。');
   OptionsPage.Add('已有服务器 HTTPS 地址：', False);
-  OptionsPage.Values[0] := 'https://localhost:7443/';
+  OptionsPage.Values[0] := GetPreviousData('ServerAddress', 'https://localhost:7443/');
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -106,11 +116,17 @@ begin
   else Result := Trim(OptionsPage.Values[0]);
 end;
 
+procedure RegisterPreviousData(PreviousDataKey: Integer);
+begin
+  SetPreviousData(PreviousDataKey, 'ServerAddress', ServerAddress(''));
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var Value: String;
 begin
   Result := True;
-  if (CurPageID = wpSelectComponents) and WizardIsComponentSelected('vm') then begin
+  if (CurPageID = wpSelectComponents) and WizardIsComponentSelected('vm') and
+     not FileExists(ExpandConstant('{app}\server\Server.exe')) then begin
     Result := MsgBox('单机测试模式将禁用本机普通 USB 存储驱动。请仅在专用测试机或虚拟机安装，确认没有正在使用的移动存储设备。是否继续？',
       mbConfirmation, MB_YESNO) = IDYES;
     Exit;
@@ -134,45 +150,21 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Code, Index: Integer;
-  Args, Failure: String;
-  Captured: TExecOutput;
-  Started: Boolean;
+  OldPath, Key: String;
+  WasServer: Boolean;
 begin
   Result := '';
-  if not RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1') and
-     not (WizardIsComponentSelected('vm') and
-       (DirExists(ExpandConstant('{commonappdata}\FileExportVM')) or
-        DirExists(ExpandConstant('{autopf}\FileExportVM-PostgreSQL')))) then Exit;
-
-  ExtractTemporaryFile('Remove-FileExportForReinstall.ps1');
-  Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
-    ExpandConstant('{tmp}\Remove-FileExportForReinstall.ps1') + '" -AppDir "' + ExpandConstant('{app}') + '"';
-  if WizardIsComponentSelected('vm') then Args := Args + ' -WithDatabase';
-  Log('Uninstalling the previous FileExport installation before copying the new release.');
-  try
-    Started := ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args,
-      ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code, Captured);
-  except
-    Result := '无法运行旧版卸载程序。' + #13#10 + GetExceptionMessage + #13#10 + SetupLogDescription;
+  Key := 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1';
+  Upgrading := RegQueryStringValue(HKLM64, Key, 'DisplayVersion', PreviousVersion);
+  if not Upgrading then Exit;
+  if RegQueryStringValue(HKLM64, Key, 'InstallLocation', OldPath) and (OldPath <> '') and
+     (CompareText(RemoveBackslashUnlessRoot(OldPath), ExpandConstant('{app}')) <> 0) then begin
+    Result := '请使用原安装目录升级：' + OldPath;
     Exit;
   end;
-  if not Started then begin
-    Result := '无法启动旧版卸载程序。' + #13#10 + SysErrorMessage(Code) + #13#10 + SetupLogDescription;
-    Exit;
-  end;
-  Failure := '';
-  for Index := 0 to GetArrayLength(Captured.StdOut) - 1 do begin
-    Log(Captured.StdOut[Index]);
-    if Pos('UNINSTALL_FAILED: ', Captured.StdOut[Index]) = 1 then
-      Failure := Copy(Captured.StdOut[Index], 19, 360);
-  end;
-  for Index := 0 to GetArrayLength(Captured.StdErr) - 1 do begin
-    Log(Captured.StdErr[Index]);
-    if Failure = '' then Failure := Copy(Captured.StdErr[Index], 1, 360);
-  end;
-  if Code <> 0 then Result := '旧版卸载失败，退出码 ' + IntToStr(Code) + '。' + #13#10 +
-    Failure + #13#10 + SetupLogDescription;
+  WasServer := FileExists(ExpandConstant('{app}\server\Server.exe'));
+  if WasServer <> WizardIsComponentSelected('vm') then
+    Result := '请选用原安装类型升级。';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -182,7 +174,25 @@ var
   Captured: TExecOutput;
   Started: Boolean;
 begin
-  if (CurStep <> ssPostInstall) or not WizardIsComponentSelected('vm') then Exit;
+  if CurStep <> ssPostInstall then Exit;
+  if Upgrading then begin
+    WizardForm.StatusLabel.Caption := '正在比较版本并更新变化的文件…';
+    Args := '-NoProfile -ExecutionPolicy RemoteSigned -File "' +
+      ExpandConstant('{tmp}\Update-FileExport.ps1') + '" -AppDir "' + ExpandConstant('{app}') +
+      '" -Payload "' + ExpandConstant('{tmp}\next') + '" -PreviousVersion "' + PreviousVersion + '"';
+    Started := ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, Captured);
+    if not Started or (Code <> 0) then begin
+      Failure := '';
+      for Index := 0 to GetArrayLength(Captured.StdErr) - 1 do begin
+        Log(Captured.StdErr[Index]);
+        if Failure = '' then Failure := Captured.StdErr[Index];
+      end;
+      RaiseException('升级未完成。' + Failure + #13#10 + SetupLogDescription);
+    end;
+    Exit;
+  end;
+  if not WizardIsComponentSelected('vm') then Exit;
   WizardForm.StatusLabel.Caption := '正在初始化本机数据库、账号与服务，请稍候…';
   Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + ExpandConstant('{app}\tools\Install-FileExportVm.ps1') +
     '" -AppDir "' + ExpandConstant('{app}') + '" -PostgreSqlInstaller "' +

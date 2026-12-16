@@ -11,7 +11,7 @@ namespace FileExport.DesktopClient;
 internal sealed partial class MainWindow
 {
     private sealed record PreviewMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
-        bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null)
+        bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null, Match[]? Comments = null)
     {
         public string Size => IsDirectory ? "目录" : Length < 1024 ? Length.ToString("N0") + " B" :
             Length < 1048576 ? $"{Length / 1024d:N1} KiB" : $"{Length / 1048576d:N1} MiB";
@@ -77,7 +77,7 @@ internal sealed partial class MainWindow
     }
 
     private async Task<bool> ShowFilePreviewAsync(Window owner, string route, string name, int pages, string? warning, string? member = null,
-        string[]? matchedKeywords = null)
+        string[]? matchedKeywords = null, Match[]? comments = null)
     {
         string query = member is null ? "" : "?member=" + Uri.EscapeDataString(member);
         var dialog = new Window { Owner = owner, Title = name + " — 文件预览", Width = Math.Min(1080, SystemParameters.WorkArea.Width), Height = Math.Min(760, SystemParameters.WorkArea.Height),
@@ -154,7 +154,7 @@ internal sealed partial class MainWindow
                 if (node.Tag is not PreviewMember row) { node.IsExpanded = !node.IsExpanded; return; }
                 if (!row.HasPreview) { footer.Text = row.IncompleteReason ?? "当前格式无法预览。"; return; }
                 var child = (member is null ? "" : member + ".") + row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.IncompleteReason, child, row.Markers ?? matchedKeywords);
+                await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.IncompleteReason, child, row.Markers ?? matchedKeywords, row.Comments);
             }
             var open = ActionButton("打开", OpenSelected);
             open.IsEnabled = false;
@@ -181,7 +181,8 @@ internal sealed partial class MainWindow
         else
         {
             var markers = matchedKeywords ?? [];
-            var text = new MarkedText(await api.GetTextAsync(route + query), markers);
+            var original = await api.GetTextAsync(route + query);
+            var text = new MarkedText(original, markers);
             var content = new Grid();
             panel.Children.Add(content);
             content.Children.Add(text);
@@ -189,6 +190,22 @@ internal sealed partial class MainWindow
             {
                 foreach (UIElement child in content.Children)
                     child.Visibility = ReferenceEquals(child,control)?Visibility.Visible:Visibility.Collapsed;
+            }
+            if (comments is { Length: > 0 })
+            {
+                var notes = new StackPanel();
+                foreach (var group in comments.GroupBy(hit => (hit.Location, hit.Note)))
+                {
+                    notes.Children.Add(Label(group.Key.Location));
+                    notes.Children.Add(new MarkedText(group.Key.Note!, group.Select(hit => hit.Marker).Distinct().ToArray())
+                        { MaxHeight = 180 });
+                }
+                var noteView = Scroll(notes);
+                noteView.Visibility = Visibility.Collapsed;
+                content.Children.Add(noteView);
+                var showNotes = ActionButton($"批注命中（{comments.Length}）", () => { Show(noteView); return Task.CompletedTask; });
+                showNotes.Style = (Style)FindResource("PrimaryButton");
+                dialog.Loaded += (_, _) => Show(noteView);
             }
             if(Path.GetExtension(name).ToLowerInvariant() is ".xlsx" or ".xls" or ".et" or ".ods" or ".csv" or ".tsv")
             {

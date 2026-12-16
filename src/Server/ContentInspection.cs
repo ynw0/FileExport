@@ -8,7 +8,7 @@ using UglyToad.PdfPig.Tokens;
 
 namespace FileExport.Server;
 
-internal sealed record Finding(string Marker, string Location, int Offset);
+internal sealed record Finding(string Marker, string Location, int Offset, string? Note = null);
 internal sealed record Inspection(string Preview, IReadOnlyList<Finding> Findings, string? IncompleteReason, int Pages = 0, bool HasArchive = false);
 
 internal static class ContentInspection
@@ -230,15 +230,23 @@ internal static class ContentInspection
         using var input = File.OpenRead(source);
         if (input.Length > maxHtml) throw new InvalidDataException("HTML 文件超过 32 MiB，无法完成文本检测。");
         string raw = ReadText(input, maxHtml);
-        AddMatches(raw, "HTML 源代码", evidence);
         var document = new HtmlAgilityPack.HtmlDocument();
         document.LoadHtml(raw);
         if (document.DocumentNode.SelectSingleNode("//img|//svg|//canvas|//video|//audio|//iframe|//object|//embed") is not null)
             incomplete("网页包含图片或其他嵌入内容，静态预览不能独立核验全部原始资源。");
+        // 注释与正文分开，避免把源代码里的批注标到页面正文上。
+        int noteIndex = 0;
+        foreach (var note in document.DocumentNode.SelectNodes("//comment()")?.ToArray() ?? [])
+        {
+            Append(System.Net.WebUtility.HtmlDecode(note.InnerHtml), $"HTML 批注 {++noteIndex}", preview, evidence);
+            note.Remove();
+        }
+        raw = document.DocumentNode.OuterHtml;
         foreach (var node in document.DocumentNode.SelectNodes("//script|//style")?.ToArray() ?? [])
             node.Remove();
         string visible = System.Net.WebUtility.HtmlDecode(document.DocumentNode.InnerText);
         AddMatches(visible, "HTML 正文", evidence);
+        AddMatches(raw, "HTML 源代码", evidence);
         // Entity-encoded attributes and source text are also searchable.
         string decoded = System.Net.WebUtility.HtmlDecode(raw);
         if (decoded != raw) AddMatches(decoded, "HTML 解码后的源代码", evidence);
@@ -353,7 +361,16 @@ internal static class ContentInspection
                 continue;
             }
             if (evidence.Count >= MaxFindings) throw new InvalidDataException("命中数量超过检测预算。");
-            evidence.Add(new(marker, location, offset));
+            if (!evidence.IsRepeatedSource(content, marker, location, offset))
+            {
+                string? note = null;
+                if (location.Contains("批注", StringComparison.Ordinal) && !location.EndsWith("压缩包成员名", StringComparison.Ordinal))
+                {
+                    int first = Math.Max(0, offset - 100);
+                    note = content[first..Math.Min(content.Length, offset + marker.Length + 100)];
+                }
+                evidence.Add(new(marker, location, offset, note));
+            }
             offset += marker.Length;
         }
     }

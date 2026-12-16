@@ -187,12 +187,13 @@ internal static class DeviceDiscovery
         };
     }
 
-    internal static void Eject(uint devNode)
+    internal static bool TryEject(uint devNode, bool retryBusy)
     {
         // 用系统安全弹出接口，拒绝或占用时保留原任务并等待重试。
         using var privilege = new EjectPrivilege();
-        var name = new StringBuilder(256);
-        var result = CM_Request_Device_EjectW(devNode, out var veto, name, 256, 0);
+        var name = new StringBuilder(260);
+        var result = CM_Request_Device_EjectW(devNode, out var veto, name, (uint)name.Capacity, 0);
+        if (retryBusy && result == 0x17 && veto is 2 or 3 or 4 or 5) return false;
         if (result != 0)
         {
             string reason = veto switch { 2 => "设备句柄正在关闭", 3 => "应用程序正在使用", 4 => "服务正在使用",
@@ -200,6 +201,7 @@ internal static class DeviceDiscovery
                 9 => "电源不足", 10 => "设备不能停用", 12 => "权限不足", 13 => "设备已移除", _ => $"拒绝类型 {veto}" };
             throw new IOException($"Windows 无法安全弹出 U 盘：{reason}（PnP 0x{result:X}，{name}）。");
         }
+        return true;
     }
 
     internal static SafeFileHandle OpenDevice(string path, uint access, uint share, uint flags)

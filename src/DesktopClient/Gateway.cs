@@ -123,6 +123,8 @@ internal sealed class Gateway(Uri address) : IDisposable
                 continue;
             }
             ClientDiagnostics.Write("输出服务响应", $"{action}，{clock.ElapsedMilliseconds} ms，{response.Length} bytes");
+            if (action is "Export" or "Eject" && result.Contains("弹出未完成", StringComparison.Ordinal))
+                ClientDiagnostics.Write("安全弹出未完成", result);
             return result;
         }
     }
@@ -206,13 +208,14 @@ internal sealed record FileRow(Guid Id, string Name, long Length, string ScanSta
             if (ScanStatus == "Pending") return "待检测";
             var summary = Matches.Length == 0 ? "未发现关键词" :
                 string.Join("、", Matches.Select(m => m.Marker).Distinct().Take(4)) + $" · {Matches.Length} 处";
+            if (Matches.Any(m => m.Note is not null || m.Location.Contains("批注"))) summary = "批注命中 · " + summary;
             if (Matches.Any(m => m.Location == "文件名")) summary = "文件名命中 · " + summary;
             if (ScanStatus == "Incomplete") return Matches.Length == 0 ? "检测不完整" : summary + " · 检测不完整";
             return summary;
         }
     }
 }
-internal sealed record Match(string Marker, string Location);
+internal sealed record Match(string Marker, string Location, string? Note = null);
 internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
     string Status, string? Decision, DateTime CreatedAt, FileRow[] Files, Guid? SupersedesId, DateTime? CancelRequestedAt, string Number = "", string? Signer = null, DateTime? DecidedAt = null)
 {

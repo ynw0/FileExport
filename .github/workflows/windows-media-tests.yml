@@ -22,6 +22,27 @@ jobs:
       - run: dotnet run --project tests/DesktopClient.Tests/DesktopClient.Tests.csproj -c Release --no-build
       - name: Verify browser script syntax
         run: node --check src/Server/wwwroot/admin.js
+      - name: Verify in-place desktop upgrade and file inventory
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $app=Join-Path $env:RUNNER_TEMP 'upgrade-case\app'
+          $next=Join-Path $env:RUNNER_TEMP 'upgrade-case\next'
+          foreach ($dir in $app,$next) {
+            New-Item -ItemType Directory -Path "$dir\desktop" -Force | Out-Null
+            [IO.File]::WriteAllText("$dir\desktop\shared.dll",'shared')
+          }
+          [IO.File]::WriteAllText("$app\desktop\client.dll",'old')
+          [IO.File]::WriteAllText("$app\settings.json",'custom')
+          [IO.File]::WriteAllText("$next\desktop\client.dll",'new')
+          [IO.File]::WriteAllText("$next\release.json",'{"version":"0.2.16","postgresql":"17.12"}')
+          $script=Join-Path $env:RUNNER_TEMP 'update.ps1'
+          Get-Content ./deploy/windows/Update-FileExport.ps1 -Raw -Encoding UTF8 | Set-Content $script -Encoding UTF8
+          & $script -AppDir $app -Payload $next -PreviousVersion 0.2.15
+          $record=Get-ChildItem "$app\upgrade-history" -File | Get-Content -Raw | ConvertFrom-Json
+          if ($record.files -contains 'desktop\shared.dll' -or $record.files -notcontains 'desktop\client.dll' -or
+              [IO.File]::ReadAllText("$app\desktop\client.dll") -ne 'new' -or
+              [IO.File]::ReadAllText("$app\settings.json") -ne 'custom') { throw 'Invalid incremental update' }
   scan-database:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -65,7 +86,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           foreach ($component in @(@('Server','server'),@('DesktopClient','desktop'),@('StationService','station'))) {
-            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.15
+            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.16
             if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
           }
       - name: Bundle offline document tools
@@ -116,9 +137,9 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' }
           }
-          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.15
-          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.15.exe
-          Get-FileHash $exe.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-Setup-x64-0.2.15.exe" } | Set-Content ./dist/SHA256.txt
+          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.16
+          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.16.exe
+          Get-FileHash $exe.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-Setup-x64-0.2.16.exe" } | Set-Content ./dist/SHA256.txt
       - name: Publish private GitHub prerelease
         if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]')))
         env:
@@ -126,12 +147,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $tag='v0.2.15'
+          $tag='v0.2.16'
           $tags=gh release list --repo $env:GITHUB_REPOSITORY --json tagName --jq '.[].tagName'
           if ($LASTEXITCODE -ne 0) { throw '读取 GitHub Release 列表失败' }
           if ($tags -contains $tag) {
-            gh release upload $tag ./dist/FileExport-Setup-x64-0.2.15.exe ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag ./dist/FileExport-Setup-x64-0.2.16.exe ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag ./dist/FileExport-Setup-x64-0.2.15.exe ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'FileExport 0.2.15 Windows x64' --notes 'Windows x64 预览安装包。安装器检测到旧版时会自动卸载并重新安装；请先在测试环境验证。真实 U 盘快速插拔、安全弹出及重启恢复仍需实机验收。' --prerelease
+            gh release create $tag ./dist/FileExport-Setup-x64-0.2.16.exe ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'FileExport 0.2.16 Windows x64' --notes 'Windows x64 预览安装包。安装器检测到旧版时就地更新变化文件并保留数据库；请先在测试环境验证。真实 U 盘快速插拔、安全弹出及重启恢复仍需实机验收。' --prerelease
           }
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release 发布失败' }

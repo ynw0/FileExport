@@ -98,7 +98,7 @@ public sealed class PrivateUsbMedia : IDisposable
         lock (ledgerGate)
         {
             var ledger = ReadLedger();
-            if (ledger is not { Ejected: true, Removed: false, Cleaned: false }) return false;
+            if (ledger is not { Removed: false, Cleaned: false } || (!ledger.Ejected && ledger.ReadyFiles is not { Length: > 0 })) return false;
             var presence = DeviceDiscovery.PortStatus(ledger.Hub, ledger.Port);
             if (presence == PortPresence.Connected && !ledger.ConnectedAfterEject)
                 SaveLedger(ledger with { ConnectedAfterEject = true });
@@ -109,6 +109,13 @@ public sealed class PrivateUsbMedia : IDisposable
             }
             return false;
         }
+    }
+
+    public string? PendingEject(Guid job)
+    {
+        var ledger = ReadLedger();
+        return ledger is { Ejected: false, Removed: false, Cleaned: false, ReadyFiles.Length: > 0 } && ledger.Job == job
+            ? ledger.EjectAttachment : null;
     }
 
     public bool EjectWasConfirmed(Guid job, string instance, string serial, string attachment)
@@ -122,7 +129,7 @@ public sealed class PrivateUsbMedia : IDisposable
     public bool EjectDevicePresent(Guid job, string instance, string serial, string attachment)
     {
         var ledger = ReadLedger();
-        if (ledger is not { Ejected: false, Layout: not null, ReadyFiles: { Length: > 0 } } ||
+        if (ledger is not { Ejected: false, Removed: false, Layout: not null, ReadyFiles: { Length: > 0 } } ||
             ledger.Job != job || ledger.EjectAttachment != attachment ||
             !ledger.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) || ledger.Serial != serial)
             return false;
@@ -134,7 +141,7 @@ public sealed class PrivateUsbMedia : IDisposable
     public PrivateObservation Observe(string instanceId, Guid? checkout,CancellationToken ct=default)
     {
         var ledger = ReadLedger();
-        if (ledger is { Ejected: true, Removed: false } && checkout == ledger.Job)
+        if (ledger is { Removed: false, Cleaned: false } && checkout == ledger.Job)
         {
             _ = SamplePhysicalRemoval();
             ledger = ReadLedger();
@@ -230,7 +237,7 @@ public sealed class PrivateUsbMedia : IDisposable
         {
             // Persist the verified delivery before releasing the exclusive handle.
             SaveLedger(new PhysicalLedger(job, instance, serial, current.Hub, current.Interface.Port,
-                attachment, false, false, false, false, volume.InspectLayout(),
+                attachment, false, true, false, false, volume.InspectLayout(),
                 files.ToArray()));
         }
         return result;
@@ -240,7 +247,7 @@ public sealed class PrivateUsbMedia : IDisposable
     public void ReleaseIdleHandle() => CloseAttachment();
 
     public async Task EjectIdleAsync(string instance, string serial,
-        Func<string, uint, CancellationToken, Task> eject, CancellationToken ct)
+        Func<string, string, uint, CancellationToken, Task> eject, CancellationToken ct)
     {
         var device = DeviceDiscovery.FindPrivate(instance, serviceSid)
             ?? throw new IOException("未检测到已绑定的 U 盘，或设备已经弹出。");
@@ -253,11 +260,11 @@ public sealed class PrivateUsbMedia : IDisposable
                 throw new IOException("U 盘身份与绑定记录不一致。");
             disk.Flush();
         }
-        await eject(instance, device.DevNode, ct);
+        await eject(instance, DeviceDiscovery.HubInstance(device.Parent), device.Port, ct);
     }
 
     public async Task EjectAsync(Guid job, string instance, string serial, string attachment,
-        Func<string, uint, CancellationToken, Task> eject, CancellationToken ct)
+        Func<string, string, uint, CancellationToken, Task> eject, CancellationToken ct)
     {
         var existing = ReadLedger();
         if (existing is { Ejected: true } && existing.Job == job &&
@@ -265,7 +272,6 @@ public sealed class PrivateUsbMedia : IDisposable
             existing.EjectAttachment == attachment) return;
 
         PhysicalLedger pending;
-        uint node;
         try
         {
             if (attached is not null && attached.Id == attachment)
@@ -276,12 +282,11 @@ public sealed class PrivateUsbMedia : IDisposable
                 pending = existing is { Ejected: false } && existing.Job == job && existing.EjectAttachment == attachment
                     ? existing : new PhysicalLedger(job, instance, serial, current.Hub, current.Interface.Port,
                         attachment, false, false, false, false, new ExportVolume(current.Disk).InspectLayout());
-                node = current.Interface.DevNode;
             }
             else
             {
                 // Restart/retry: only resume a locally persisted, fully verified write.
-                if (existing is not { Ejected: false, Layout: not null, ReadyFiles: { Length: > 0 } } ||
+                if (existing is not { Ejected: false, Removed: false, Layout: not null, ReadyFiles: { Length: > 0 } } ||
                     existing.Job != job || existing.EjectAttachment != attachment ||
                     !existing.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) || existing.Serial != serial)
                     throw new IOException("缺少可恢复的已写入文件记录，请管理员核对。");
@@ -299,17 +304,24 @@ public sealed class PrivateUsbMedia : IDisposable
                     throw new IOException("U 盘内容与原已核验文件清单不一致。");
                 disk.Flush();
                 pending = existing;
-                node = device.DevNode;
             }
-            SaveLedger(pending with { ConnectedAfterEject=false });
+            lock (ledgerGate)
+            {
+                if (ReadLedger() is { Removed: true } removed && removed.Job == job)
+                    throw new IOException("已检测到专用盘拔出。");
+                SaveLedger(pending with { ConnectedAfterEject = true });
+            }
         }
         finally { CloseAttachment(); }
 
         // Do not reopen the device after a Windows veto. Retry revalidates the
         // durable write record, and leaves the device free for Windows eject.
-        await eject(instance, node, ct);
-        pending=pending with {Ejected=true,ConnectedAfterEject=false};
-        SaveLedger(pending);
+        await eject(instance, pending.Hub, pending.Port, ct);
+        lock (ledgerGate)
+        {
+            var latest = ReadLedger() ?? throw new IOException("找不到本次写盘记录。");
+            SaveLedger(latest with { Ejected = true });
+        }
         // The independent monitor may also sample this ledger. Never overwrite
         // its removal evidence with a stale snapshot.
         try { _ = SamplePhysicalRemoval(); }
@@ -320,7 +332,7 @@ public sealed class PrivateUsbMedia : IDisposable
     {
         var current = RequireAttachment(instance, serial, attachment);
         var previous = ReadLedger();
-        if (previous is not { Ejected: true, Removed: true } || previous.Job != job || !Matches(current, previous) ||
+        if (previous is not { Removed: true } || previous.Job != job || !Matches(current, previous) ||
             previous.EjectAttachment == attachment)
             throw new InvalidOperationException("未取得此绑定盘在本借出周期内重新插入的物理证据。");
         if (previous.Cleaned) return;

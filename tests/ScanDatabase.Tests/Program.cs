@@ -67,6 +67,26 @@ try
     Assert((long?)await Scalar("SELECT count(*) FROM approval_notification WHERE request_id=$1 AND kind='Review' AND user_id=$2",archive,reviewer)==1,"reviewer notified");
     Assert((await requests.ChangeAsync(actor,archive,"Approve","",ct)) is Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode:204 },"reviewer can approve");
     Assert((string?)await Scalar("SELECT kind FROM approval_notification WHERE request_id=$1",archive)=="Approved","approval notification");
+    // 模拟已经写盘的输出机，验证提交、重发、手动弹出归还和自动弹出互相独立。
+    var station = new StationIdentity(Guid.NewGuid(), new string('A',64));
+    var binding = Guid.NewGuid();
+    var job = Guid.NewGuid();
+    await Execute("INSERT INTO station(id,certificate_sha256) VALUES ($1,$2)",station.Id,station.Fingerprint);
+    await Execute("INSERT INTO media_binding(id,station_id,asset_tag,device_instance,hardware_serial,state) VALUES ($1,$2,'test','device','serial','Writing')",binding,station.Id);
+    await Execute("UPDATE export_request SET status='Exporting' WHERE id=$1",archive);
+    await Execute("INSERT INTO delivery(id,request_id,binding_id,station_id,actor_id,state,physical_write_started_at) VALUES ($1,$2,$3,$4,$5,'Writing',now())",job,archive,binding,station.Id,applicant);
+    var deliveries = new DeliveryStore(api,files);
+    await deliveries.EventAsync(station,job,new("WriteComplete",null),ct);
+    Assert((string?)await Scalar("SELECT status FROM export_request WHERE id=$1",archive)=="Exporting","unverified write cannot complete");
+    var fileId = (Guid)(await Scalar("SELECT id FROM request_file WHERE request_id=$1",archive))!;
+    await deliveries.EventAsync(station,job,new("FileVerified",fileId),ct);
+    await deliveries.EventAsync(station,job,new("WriteComplete",null),ct);
+    await deliveries.EventAsync(station,job,new("WriteComplete",null),ct);
+    Assert((string?)await Scalar("SELECT status FROM export_request WHERE id=$1",archive)=="Delivered","verified write completes before eject");
+    Assert((long?)await Scalar("SELECT count(*) FROM workflow_audit WHERE delivery_id=$1 AND action='Delivered'",job)==1,"write receipt idempotent");
+    await deliveries.ReturnAsync(station,job,new(binding,"device","serial","Begin"),ct);
+    await deliveries.ReturnAsync(station,job,new(binding,"device","serial","Cleaned"),ct);
+    Assert((string?)await Scalar("SELECT state FROM media_binding WHERE id=$1",binding)=="Available","manual eject and return allow next claim");
     Assert(await Scalar("SELECT has_table_privilege('fileexport_scan','approval_notification','UPDATE')") is false,"scanner still cannot update approval notifications");
     // 同一人具备两种权限时，可收到待办并以本人姓名签署。
     await Execute("UPDATE app_user SET full_name='张三' WHERE id=$1",applicant);

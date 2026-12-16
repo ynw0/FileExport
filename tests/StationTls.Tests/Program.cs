@@ -30,6 +30,12 @@ static void CheckPasswordPolicy()
 }
 
 CheckPasswordPolicy();
+var matched = new FindingCollector(["内部"]);
+ContentInspection.AddMatches("内部 内部", "第 1 页（原文）", matched);
+ContentInspection.AddMatches("内部 内部", "第 1 页 OCR", matched);
+ContentInspection.AddMatches("内部", "第 1 页批注 1", matched);
+if (matched.Count != 3 || matched[2].Note != "内部")
+    throw new Exception("检测结果应合并同页 OCR 副本，保留原文重复项和独立批注。");
 var customized = new DocumentTools(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(),
     ScanOptions.Default with { Keywords = ["测试标记", "测试"], MaxPages = 4 });
 var customFile = Path.GetTempFileName();

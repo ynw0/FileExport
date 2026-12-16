@@ -503,6 +503,8 @@ internal sealed partial class MainWindow
                         int cut = location.LastIndexOf(" / ", StringComparison.Ordinal);
                         item.Items.Add($"{hit.Key.Marker}    {(cut < 0 ? location : location[(cut + 3)..])}    {hit.Count()} 处");
                     }
+                    foreach (var note in group.Select(m => m.Note).OfType<string>().Distinct())
+                        item.Items.Add(new MarkedText(note, group.Select(m => m.Marker).Distinct().ToArray()) { MaxHeight = 115, Width = 540 });
                     evidence.Items.Add(item);
                 }
                 if (file.ScanMessage is { Length: > 0 }) evidence.Items.Add(Hint(file.ScanMessage));
@@ -532,7 +534,7 @@ internal sealed partial class MainWindow
             if (reviews.SelectedItem is not RequestRow row || files.SelectedItem is not FileRow selected ||
                 (!selected.HasPreview && selected.ScanStatus != "Complete" && selected.PreviewPages == 0)) return;
             await ShowFilePreviewAsync(this, $"reviews/{row.Id:D}/files/{selected.Id:D}/preview",
-                selected.Name, selected.PreviewPages, selected.ScanMessage, matchedKeywords: Markers(selected));
+                selected.Name, selected.PreviewPages, selected.ScanMessage, matchedKeywords: Markers(selected), comments: selected.Matches.Where(m => m.Note is not null).ToArray());
         }
         previewButton = Button("查看文件", PreviewFile);
         // 文件名单击预览，下载单独操作，读取点击行而非上一次选中的行。
@@ -610,7 +612,7 @@ internal sealed partial class MainWindow
 
     private static string[] Markers(FileRow file) =>
         file.Matches
-            .Where(hit => hit.Location != "文件名").Select(hit => hit.Marker).Distinct().OrderByDescending(word => word.Length).ToArray();
+            .Where(hit => hit.Location != "文件名" && hit.Note is null && !hit.Location.Contains("批注")).Select(hit => hit.Marker).Distinct().OrderByDescending(word => word.Length).ToArray();
 
     private sealed record ScanHealth(bool Online);
 

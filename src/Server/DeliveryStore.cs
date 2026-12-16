@@ -95,6 +95,18 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         if (!await LockStationAsync(connection, tx, station, ct)) return Results.StatusCode(403);
         var delivery = await ReadDeliveryAsync(connection, tx, station, job, ct);
         if (delivery is null) return Results.NotFound();
+        // 写入完成与 Windows 弹出是两个独立事实。按作业锁保证重发只登记一次。
+        if (input.Action == "Ejected" && delivery.State == "Delivered")
+        {
+            await using var record = connection.Command(tx, """
+                INSERT INTO workflow_audit(request_id,actor_id,delivery_id,action)
+                SELECT request_id,actor_id,id,'Ejected' FROM delivery WHERE id=$1
+                AND NOT EXISTS (SELECT 1 FROM workflow_audit WHERE delivery_id=$1 AND action='Ejected')
+                """, job);
+            await record.ExecuteNonQueryAsync(ct);
+            await tx.CommitAsync(ct);
+            return Results.NoContent();
+        }
         if (input.Action is "BeginWrite" or "AuthorizeEject" or "Uncertain")
         {
             // 授权物理操作或释放介质前，和申请人撤销使用同一申请行锁。
@@ -139,14 +151,15 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
             string? state = input.Action switch
             {
                 "ReadyToEject" => "ReadyToEject",
-                "Ejected" => "Delivered",
+                "Ejected" or "WriteComplete" => "Delivered",
                 "Uncertain" => "NeedsReview",
                 _ => null
             };
             if (state is null) return Results.BadRequest();
             if (delivery.State == state) return Results.NoContent();
 
-            if (state == "ReadyToEject" && delivery.State == "Writing" && delivery.PhysicalWriteStarted)
+            if ((state == "ReadyToEject" && delivery.State == "Writing" ||
+                input.Action == "WriteComplete" && delivery.State is ("Writing" or "ReadyToEject")) && delivery.PhysicalWriteStarted)
             {
                 await using var missing = connection.Command(tx, """
                     SELECT 1 FROM request_file f WHERE f.request_id=$1 AND NOT EXISTS (

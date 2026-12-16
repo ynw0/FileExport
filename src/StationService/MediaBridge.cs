@@ -42,6 +42,7 @@ internal sealed class MediaBridge(string stationData) : IDisposable
         media.EjectIdleAsync(instance, serial, UsbProvisioningClient.EjectAsync, ct);
     internal void ReleaseIdleHandle() => media.ReleaseIdleHandle();
     internal bool SamplePhysicalRemoval() => media.SamplePhysicalRemoval();
+    internal string? PendingEject(Guid job) => media.PendingEject(job);
     internal bool EjectWasConfirmed(Guid job,string instance,string serial,string attachment) => media.EjectWasConfirmed(job,instance,serial,attachment);
     internal bool EjectDevicePresent(Guid job,string instance,string serial,string attachment) => media.EjectDevicePresent(job,instance,serial,attachment);
 

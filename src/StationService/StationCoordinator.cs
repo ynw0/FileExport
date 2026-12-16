@@ -52,13 +52,20 @@ internal sealed class StationCoordinator
                 }
                 var current = await CurrentAsync(ct);
                 if (current is null) return "输出机未绑定专用 U 盘。";
+                if (current.Binding.State == MediaState.CheckedOut && current.Binding.CheckoutId is Guid job &&
+                    bridge.PendingEject(job) is string attachment)
+                {
+                    var retry = new Journal(job, current, attachment, "EjectPending");
+                    Save(retry);
+                    return await RecoverAsync(ct) ?? "请刷新 U 盘状态。";
+                }
                 if (current.Binding.State != MediaState.Available) return "当前 U 盘有未完成的任务，不能弹出。";
                 try
                 {
                     await bridge.EjectIdleAsync(current.Binding.DeviceInstanceId, current.Binding.HardwareSerial, ct);
                     return "已安全弹出 U 盘，可以拔出。";
                 }
-                catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException or UnauthorizedAccessException)
                 { return error.Message; }
             }
             if (input.Action == "Status")
@@ -69,6 +76,9 @@ internal sealed class StationCoordinator
                 if (current is null) return "输出机未绑定专用 U 盘。";
                 try
                 {
+                    if (current.Binding.State == MediaState.CheckedOut && current.Binding.CheckoutId is Guid job &&
+                        bridge.PendingEject(job) is not null)
+                        return "文件已导出，等待安全弹出。可重试弹出或使用 Windows 安全删除硬件。";
                     var detected = await bridge.ExecuteAsync(new("Observe", current.Binding.CheckoutId,
                         current.Binding.DeviceInstanceId), ct);
                     var decision = MediaInsertionPolicy.Evaluate(station, current.Binding, detected.Observation);
@@ -293,6 +303,12 @@ internal sealed class StationCoordinator
                 Save(pending);
                 goto case "ReadyToEject";
             case "ReadyToEject":
+                await SendDeliveryAsync(pending.Id, "WriteComplete", null, ct);
+                pending = pending with { Phase = "EjectPending" };
+                Save(pending);
+                allowEject = true;
+                goto case "EjectPending";
+            case "EjectPending":
                 if (bridge.EjectWasConfirmed(pending.Id, pending.Binding.Binding.DeviceInstanceId,
                     pending.Binding.Binding.HardwareSerial, pending.Attachment))
                 {
@@ -302,23 +318,21 @@ internal sealed class StationCoordinator
                     Save(pending);
                     goto case "Ejected";
                 }
-                if (!allowEject)
-                    return bridge.EjectDevicePresent(pending.Id,pending.Binding.Binding.DeviceInstanceId,
-                        pending.Binding.Binding.HardwareSerial,pending.Attachment)
-                        ? "文件已写入，等待安全弹出。请点击“安全弹出 U 盘”。"
-                        : "文件已写入，但未确认原 U 盘仍连接。请连接原设备或联系管理员核对。";
-                await SendDeliveryAsync(pending.Id, "ReadyToEject", null, ct);
-                if (!await SendDeliveryAsync(pending.Id, "AuthorizeEject", null, ct))
+                try
                 {
-                    pending = pending with { Phase = "PartialReported" };
-                    Save(pending);
-                    goto case "PartialReported";
+                    if (!allowEject || !bridge.EjectDevicePresent(pending.Id, pending.Binding.Binding.DeviceInstanceId,
+                        pending.Binding.Binding.HardwareSerial, pending.Attachment))
+                    {
+                        Finish(pending);
+                        return "文件已导出，请核对 U 盘连接状态。";
+                    }
+                    await bridge.ExecuteAsync(Operation(pending, "Eject"), ct);
                 }
-                try { await bridge.ExecuteAsync(Operation(pending, "Eject"), ct); }
-                catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException or UnauthorizedAccessException)
                 {
-                    logger.LogWarning("安全弹出失败：{Reason}", error.Message);
-                    return $"文件已写入，但安全弹出未完成：{error.Message} 请点击“安全弹出 U 盘”重试。";
+                    logger.LogWarning("作业 {Job} 已交付，Windows 弹出未完成：{Reason}", pending.Id, error.Message);
+                    Finish(pending);
+                    return $"文件外发已完成，安全弹出未完成。{error.Message} 可重试或使用 Windows 安全删除硬件。";
                 }
                 pending = pending with { Phase = "Ejected" };
                 Save(pending);

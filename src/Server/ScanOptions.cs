@@ -31,4 +31,37 @@ internal sealed record ScanOptions(int TimeoutSeconds, int MaxPages, int MaxArch
 internal sealed class FindingCollector(string[] keywords) : List<Finding>
 {
     internal string[] Keywords { get; } = ScanOptions.NormalizeKeywords(keywords);
+    private readonly Dictionary<(string Scope, string Marker, string Context), Dictionary<string, int>> occurrences = [];
+
+    internal bool IsRepeatedSource(string text, string marker, string location, int offset)
+    {
+        // 只合并不同提取通道中上下文相同的命中，同一通道重复出现仍逐次保留。
+        if (location == "文件名" || location.EndsWith("压缩包成员名", StringComparison.Ordinal) || location.Contains("批注") || location.Contains("表单"))
+            return false;
+        var channel = location switch
+        {
+            "HTML 源代码" or "HTML 解码后的源代码" or "HTML 正文" => location,
+            _ when location.EndsWith(" OCR", StringComparison.Ordinal) => "OCR",
+            _ when location.StartsWith("Office 内嵌图片", StringComparison.Ordinal) => "内嵌图片",
+            _ when location.Contains("解码") => "解码",
+            _ => "原文"
+        };
+        var pageEnd = location.IndexOf(" 页", StringComparison.Ordinal);
+        var page = pageEnd > 0 && location.StartsWith("第 ", StringComparison.Ordinal) ? location[..pageEnd] : "";
+        var scope = location.EndsWith("（原文）", StringComparison.Ordinal) ? page : "";
+        var context = text[Math.Max(0,offset-6)..Math.Min(text.Length,offset+marker.Length+6)];
+        if (channel.StartsWith("HTML") || channel == "解码" || location == "正文") context = marker;
+        context = string.Concat(context.Where(c => !char.IsWhiteSpace(c)));
+        if (channel == "OCR")
+        {
+            if (occurrences.ContainsKey((page, marker, context))) scope = page;
+            else if (occurrences.ContainsKey(("", marker, marker)) && occurrences[("", marker, marker)].ContainsKey("HTML 正文"))
+                context = marker;
+        }
+        var key = (scope, marker, context);
+        if (!occurrences.TryGetValue(key, out var counts)) occurrences[key] = counts = [];
+        var occurrence = counts.GetValueOrDefault(channel) + 1;
+        counts[channel] = occurrence;
+        return counts.Any(pair => pair.Key != channel && pair.Value >= occurrence);
+    }
 }

@@ -151,6 +151,14 @@ try {
 }
 finally { Remove-Item -LiteralPath $optionFile -ErrorAction SilentlyContinue }
 
+# 只为专用实例后续的结构迁移保存机器加密凭据，访问权限限于管理员和系统。
+Add-Type -AssemblyName System.Security
+$upgradeKey = Join-Path $root 'migration.dpapi'
+$protectedKey = [Security.Cryptography.ProtectedData]::Protect(
+    [Text.Encoding]::UTF8.GetBytes($dbSecret), $null, [Security.Cryptography.DataProtectionScope]::LocalMachine)
+[IO.File]::WriteAllBytes($upgradeKey,$protectedKey)
+Set-PrivatePath -Path $upgradeKey
+
 Set-SetupPhase 'database-schema'
 $psql = Join-Path $pgHome 'bin\psql.exe'
 $env:PGPASSWORD = $dbSecret
