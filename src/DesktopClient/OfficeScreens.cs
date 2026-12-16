@@ -114,7 +114,7 @@ internal sealed partial class MainWindow
             workflowSlot.Content=FlowStrip(["提交申请","安全检测","审批处理","输出外发"],stage,currentStatus=="Delivered");
             infoText.Text=selected is null?"请选择申请。":$"接收方：{selected.Recipient}\n\n外发用途：{selected.Purpose}"+(selected.Status is "Exporting" or "NeedsReview" ? $"\n\n{selected.State}" : "");
             approvalSlot.Content=ApprovalTimeline(selected);
-            pendingSummary.Text=$"待领取：{all.Count(r=>r.Status==\"Approved\")} 项";
+            pendingSummary.Text=$"待领取：{all.Count(r=>r.Status=="Approved")} 项";
         }
         void Update()
         {
