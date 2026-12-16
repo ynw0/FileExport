@@ -120,8 +120,8 @@
         <Setter Property="HorizontalGridLinesBrush" Value="#E7EEF7"/>
         <Setter Property="HeadersVisibility" Value="Column"/>
         <Setter Property="RowHeaderWidth" Value="0"/>
-        <Setter Property="RowHeight" Value="40"/>
-        <Setter Property="ColumnHeaderHeight" Value="40"/>
+        <Setter Property="RowHeight" Value="36"/>
+        <Setter Property="ColumnHeaderHeight" Value="34"/>
         <Setter Property="AlternatingRowBackground" Value="#FAFCFF"/>
         <Setter Property="AlternationCount" Value="2"/>
         <Setter Property="CanUserResizeRows" Value="False"/>

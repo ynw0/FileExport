@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using Path = System.Windows.Shapes.Path;
 
 namespace FileExport.DesktopClient;
 
@@ -92,6 +93,29 @@ internal sealed partial class MainWindow
             }
         }
         return grid;
+    }
+
+    private static void StatusColumn(DataGrid grid, int index, string property)
+    {
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));
+        border.SetValue(Border.PaddingProperty,new Thickness(6,3,6,3));
+        border.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Left);
+        var style=new Style(typeof(Border));
+        style.Setters.Add(new Setter(Border.BackgroundProperty,Tone("#E5EBF4")));
+        var text=new FrameworkElementFactory(typeof(TextBlock));
+        text.SetBinding(TextBlock.TextProperty,new System.Windows.Data.Binding(property));
+        text.SetValue(TextBlock.FontSizeProperty,12d);
+        text.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);
+        text.SetValue(TextBlock.ForegroundProperty,Brush("Ink"));
+        foreach(var (value,color) in new[]{("检测中","#DCEAFF"),("检测完成","#DDF1E6"),("审批通过","#DDF1E6"),("已导出","#DDF1E6"),("待审批","#FFF0D6"),("待检测","#FFF0D6"),("检测不完整","#FFF0D6"),("已驳回","#FCE2E3"),("待核对","#FFF0D6")})
+        {
+            var trigger=new DataTrigger { Binding=new System.Windows.Data.Binding(property),Value=value };
+            trigger.Setters.Add(new Setter(Border.BackgroundProperty,Tone(color)));style.Triggers.Add(trigger);
+        }
+        border.SetValue(FrameworkElement.StyleProperty,style);border.AppendChild(text);
+        var previous=grid.Columns[index];grid.Columns.RemoveAt(index);
+        grid.Columns.Insert(index,new DataGridTemplateColumn{Header=previous.Header,Width=previous.Width,MinWidth=previous.MinWidth,CellTemplate=new DataTemplate{VisualTree=border},SortMemberPath=property});
     }
 
     private sealed class ScanRing : Grid

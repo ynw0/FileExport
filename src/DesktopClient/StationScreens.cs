@@ -17,11 +17,14 @@ internal sealed partial class MainWindow
         var transferProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 10, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 8) };
         var transferMessage = Hint("");
         var selectedTask=Hint("请选择一项待输出申请。");
+        ExportRow? lastTask=null;
+        var returnState=Hint("尚未确认设备状态。");
+        var taskHistory=Hint("暂无本次会话的输出操作。");
         var outputFlow=new ContentControl { Content=FlowStrip(["领取申请","文件写入","完整性校验","安全弹出"],-1) };
         bool automaticCheck = false;
         void UpdateExport()
         {
-            selectedTask.Text=table.SelectedItem is ExportRow row?$"{row.Number}\n\n接收方：{row.Recipient}\n\n外发用途：{row.Purpose}":"请选择一项待输出申请。";
+            selectedTask.Text=(table.SelectedItem as ExportRow ?? lastTask) is ExportRow row?$"{row.Number}\n\n接收方：{row.Recipient}\n\n外发用途：{row.Purpose}":"请选择一项待输出申请。";
             if (exportButton is not null) exportButton.IsEnabled = table.SelectedItem is ExportRow && readiness.Text == "绑定盘已就绪。";
             if (ejectButton is not null) ejectButton.IsEnabled = readiness.Text == "绑定盘已就绪。" ||
                 readiness.Text.Contains("等待安全弹出") || readiness.Text.Contains("安全弹出未完成") || readiness.Text.Contains("可以安全弹出");
@@ -33,7 +36,12 @@ internal sealed partial class MainWindow
                 readiness.Text = "正在检查专用 U 盘…";
                 UpdateExport();
             }
-            try { readiness.Text = await Gateway.StationAsync(new { action = "Status" }); }
+            try {
+                readiness.Text = await Gateway.StationAsync(new { action = "Status" });
+                returnState.Text=readiness.Text;
+                if(readiness.Text.Contains("等待安全弹出",StringComparison.Ordinal))SetOutputStage(3);
+                else if(readiness.Text.Contains("等待归还",StringComparison.Ordinal))SetOutputStage(3,true);
+            }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 readiness.Text = "暂时无法确认 U 盘状态，请检查输出服务或刷新。";
@@ -42,6 +50,7 @@ internal sealed partial class MainWindow
             }
             finally { UpdateExport(); }
         }
+        void SetOutputStage(int stage,bool complete=false) => outputFlow.Content=FlowStrip(["领取申请","文件写入","完整性校验","安全弹出"],stage,complete);
         async Task Refresh()
         {
             var selected = (table.SelectedItem as ExportRow)?.Id;
@@ -58,7 +67,8 @@ internal sealed partial class MainWindow
             if (readiness.Text != "绑定盘已就绪。") throw new InvalidOperationException(readiness.Text);
             if (MessageBox.Show(this, $"确认将发送给“{row.Recipient}”的文件写入专用盘？", "确认领取",
                 MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-            outputFlow.Content=FlowStrip(["领取申请","文件写入","完整性校验","安全弹出"],0);
+            lastTask=row;
+            SetOutputStage(0);
             transferProgress.Value = 0;
             transferProgress.Visibility = Visibility.Visible;
             var progressBar = new ProgressBar { Minimum = 0, Maximum = 100, Height = 12, Margin = new Thickness(0, 10, 0, 10) };
@@ -91,9 +101,13 @@ internal sealed partial class MainWindow
                     {
                         progressBar.Value = transferProgress.Value = percent;
                         message.Text = transferMessage.Text = detail;
+                        if(percent>=100)SetOutputStage(3);
+                        else if(detail.StartsWith("正在校验",StringComparison.Ordinal))SetOutputStage(2);
+                        else if(percent>0)SetOutputStage(1);
                         if (percent >= 100) cancel.IsEnabled = false;
                     });
                 transferMessage.Text = status.Text;
+                taskHistory.Text=status.Text;
             }
             finally
             {
@@ -109,13 +123,19 @@ internal sealed partial class MainWindow
         {
             status.Text = await Gateway.StationAsync(new { action = "Eject" });
             transferMessage.Text = status.Text;
+            taskHistory.Text=status.Text;
             ShowEjectResult(status.Text);
             await Refresh();
         });
         void ShowEjectResult(string result)
         {
-            if (result.StartsWith("文件外发已完成", StringComparison.Ordinal))
+            if (result.StartsWith("文件外发已完成，U 盘已安全弹出", StringComparison.Ordinal))
+            {
+                SetOutputStage(3,true);
                 MessageBox.Show(this, result, "外发完成", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else if(result.Contains("等待安全弹出",StringComparison.Ordinal)||result.Contains("安全弹出未完成",StringComparison.Ordinal))
+                SetOutputStage(3);
         }
         UpdateExport();
 
@@ -131,7 +151,9 @@ internal sealed partial class MainWindow
         var rightPanel=new StackPanel();
         var device=Form(Label("专用 U 盘状态"),readiness,Row(Button("检查设备",()=>CheckMedia(true)),ejectButton));device.Margin=new Thickness(0);
         rightPanel.Children.Add(Card(device,new Thickness(12),new Thickness(0,0,0,10)));
-        var returnPanel=Form(Label("归还状态"),Hint("专用 U 盘归还由输出服务自动检测。设备当前状态以上方服务返回结果为准。"));returnPanel.Margin=new Thickness(0);
+        var historyPanel=Form(Label("任务操作记录"),taskHistory);historyPanel.Margin=new Thickness(0);
+        rightPanel.Children.Add(Card(historyPanel,new Thickness(12),new Thickness(0,0,0,10)));
+        var returnPanel=Form(Label("归还状态"),returnState);returnPanel.Margin=new Thickness(0);
         rightPanel.Children.Add(Card(returnPanel,new Thickness(12),new Thickness(0)));
         var content=new Grid();content.ColumnDefinitions.Add(new ColumnDefinition());
         content.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(306)});
