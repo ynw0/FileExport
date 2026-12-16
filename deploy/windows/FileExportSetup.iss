@@ -89,6 +89,8 @@ var Source, Destination: String;
 begin
   Source := ExpandConstant('{log}');
   if (Source = '') or not FileExists(Source) then Exit;
+  if Pos('Setup Log ', ExtractFileName(Source)) = 1 then
+    RegWriteStringValue(HKLM64, 'SOFTWARE\FileExport\SetupLogs', Source, '');
   Destination := ExpandConstant('{commonappdata}\FileExportDiagnostics\Installer\') + Prefix + '-' + ExtractFileName(Source);
   if not FileCopy(Source, Destination, True) then Log('Could not preserve log at ' + Destination);
 end;

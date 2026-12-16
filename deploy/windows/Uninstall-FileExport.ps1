@@ -186,6 +186,42 @@ try {
             Remove-ProductPath (Join-Path $profile $relative)
         }
     }
+    # Remove installer-generated temporary logs recorded by Setup; do not
+    # delete unrelated Windows installer logs or arbitrary /LOG destinations.
+    $logKey='HKLM:\SOFTWARE\FileExport\SetupLogs'
+    if (Test-Path -LiteralPath $logKey) {
+        foreach ($log in (Get-Item -LiteralPath $logKey).GetValueNames()) {
+            if ((Split-Path -Leaf $log) -match '^Setup Log \d{4}-\d{2}-\d{2} #\d+\.txt    Remove-ProductPath $pgHome
+    Remove-ProductPath $diagnostics
+    # Old reinstall script produced these exact timestamped backup names.
+    foreach ($base in @($root,$pgHome,$AppDir)) {
+        $parent=Split-Path -Parent $base
+        if (!(Test-Path -LiteralPath $parent -PathType Container)) { continue }
+        $pattern='^'+[regex]::Escape((Split-Path -Leaf $base))+'\.backup-\d{8}-\d{6}-[0-9a-f]{8}$'
+        foreach ($backup in Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object {$_.Name -match $pattern}) {
+            Remove-ProductPath $backup.FullName
+        }
+    }
+    foreach ($relative in @('desktop','server','station','upgrade-history','release.json','部署与设备接入.md')) {
+        Remove-ProductPath (Join-Path $AppDir $relative)
+    }
+    # Keep the uninstaller and helper available until Inno finishes its own file removal.
+    foreach ($key in @($deviceKey,$usbKey,'HKLM:\SOFTWARE\FileExport','HKLM:\SOFTWARE\WOW6432Node\FileExport')) {
+        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
+    }
+    if ($restart) { exit 3010 }
+    exit 0
+} catch {
+    [Console]::Error.WriteLine('FILEEXPORT_UNINSTALL_FAILED: '+$_.Exception.GetBaseException().Message)
+    exit 1
+}
+ -and
+                (Test-Path -LiteralPath $log -PathType Leaf) -and
+                (Select-String -LiteralPath $log -Pattern 'FileExport-Setup-x64-|71803F8E-48B3-48C4-AC3A-4591BD162050' -Quiet)) {
+                Remove-ProductPath $log
+            }
+        }
+    }
     Remove-ProductPath $root
     Remove-ProductPath $pgHome
     Remove-ProductPath $diagnostics
