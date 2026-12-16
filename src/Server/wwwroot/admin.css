@@ -140,3 +140,7 @@ dialog h2{font-size:21px;margin-bottom:8px}
 .intro-copy{margin:25px 0 0;padding:20px 0;flex:1;background:url('/art/security-documents.svg') no-repeat center bottom/ min(100%,400px) auto;min-height:340px;padding-bottom:180px}
 .hero{background-image:url('/art/security-documents.svg'),linear-gradient(105deg,#edf5ff,#cadef9);background-repeat:no-repeat;background-position:right 12px center;background-size:260px auto,cover;padding-right:280px;min-height:84px}.hero:after{display:none}
 @media(max-width:950px){.hero{background-image:linear-gradient(105deg,#edf5ff,#cadef9);padding-right:18px}.intro-copy{min-height:220px;padding-bottom:100px;background-size:220px auto}}
+
+/* Keep the decorative art entirely within the banner, away from headings. */
+.hero{background-size:168px 84px,cover;background-position:right 12px center;padding-right:190px}
+@media(max-width:950px){.hero{padding-right:18px;background-size:cover}}

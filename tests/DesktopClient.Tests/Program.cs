@@ -80,10 +80,11 @@ internal static class Program
             var method = typeof(MainWindow).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
             var args = name == "NotificationsScreen" ? new object[] { new TabItem() } : Array.Empty<object>();
             var screen = ((FrameworkElement, Func<Task>))method.Invoke(owner,args)!;
-            screen.Item1.Measure(new Size(1180, 700));
-            screen.Item1.Arrange(new Rect(0, 0, 1180, 700));
+            // Test the content width available after the 164-pixel navigation and margins.
+            screen.Item1.Measure(new Size(980, 640));
+            screen.Item1.Arrange(new Rect(0, 0, 980, 640));
             screen.Item1.UpdateLayout();
-            Assert(screen.Item1.ActualWidth<=1181, name+" narrow layout");
+            Assert(screen.Item1.ActualWidth<=981, name+" narrow layout");
             screen.Item1.Measure(new Size(1480, 840));
             screen.Item1.Arrange(new Rect(0,0,1480,840));
             screen.Item1.UpdateLayout();
@@ -98,15 +99,15 @@ internal static class Program
                 new(id,"设备检测报告.html",3376412,"Complete",null,"[]",0),
                 new(Guid.NewGuid(),"项目说明.txt",840,"Complete",null,"[{\"marker\":\"内部\",\"location\":\"文件名\"}]",0)
             };
-            var request = new RequestRow(id,"applicant","reviewer","合作单位","设备联调资料","Review",null,time,files,null,null);
+            var request = new RequestRow(id,"张明","李强","合作单位","设备联调资料","Review",null,time,files,null,null,"FX-20261211-0008");
             if (name is "RequestScreen" or "ReviewScreen")
             {
-                grids[0].ItemsSource = new[] { request, request with { Id = Guid.NewGuid(), Recipient = "检测中心", Purpose = "送检资料", Status = "Review" } };
+                grids[0].ItemsSource = new[] { request, request with { Id = Guid.NewGuid(), Number="FX-20261211-0007", Recipient = "检测中心", Purpose = "送检资料", Status = "Review" } };
                 grids[0].SelectedIndex = 0;
             }
             else if (name == "OutputScreen")
             {
-                grids[0].ItemsSource = new[] { new ExportRow(id,"合作单位","设备联调资料",time) };
+                grids[0].ItemsSource = new[] { new ExportRow(id,"合作单位","设备联调资料",time,"FX-20261211-0008") };
                 grids[0].SelectedIndex = 0;
             }
             else if (name == "AuditScreen")

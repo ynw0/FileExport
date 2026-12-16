@@ -14,6 +14,7 @@ internal sealed partial class MainWindow
         FitTable(table,[155,120,200,142],[0,2,4,0]);
         var readiness = Hint("正在检查本机专用 U 盘…");
         var deviceChip=Hint("检查中");
+        deviceChip.FontWeight=FontWeights.SemiBold;deviceChip.Margin=new Thickness(0,2,0,4);
         var empty = Hint("");
         Button? exportButton = null, ejectButton = null;
         var transferProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 10, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 8) };
@@ -62,6 +63,7 @@ internal sealed partial class MainWindow
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 readiness.Text = "暂时无法确认 U 盘状态，请检查输出服务或刷新。";
+                returnState.Text=readiness.Text;
                 ClientDiagnostics.Write("U 盘状态检查失败", error.GetType().Name);
                 if (manual) throw;
             }

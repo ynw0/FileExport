@@ -123,7 +123,7 @@ internal sealed partial class MainWindow : Window
             Text = "企业数据安全  ·  文件合规外发",
             Foreground = Brush("Muted"),
             VerticalAlignment = VerticalAlignment.Center,
-            FontSize = 13
+            FontSize = 13, Margin=new Thickness(0,0,16,0)
         };
         DockPanel.SetDock(context, Dock.Right);
         header.Children.Add(context);
@@ -200,7 +200,9 @@ internal sealed partial class MainWindow : Window
         Grid.SetColumn(loginCard, 1);
         loginLayout.Children.Add(intro);
         loginLayout.Children.Add(loginCard);
-        SetPage(Scroll(loginLayout));
+        var loginScroll=Scroll(loginLayout);
+        loginScroll.SizeChanged+=(_,_)=>loginLayout.MinHeight=Math.Max(0,loginScroll.ActualHeight-56);
+        SetPage(loginScroll);
         login.Focus();
     }
 

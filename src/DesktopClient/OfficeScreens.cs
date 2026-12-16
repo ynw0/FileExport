@@ -95,7 +95,7 @@ internal sealed partial class MainWindow
                 double percent=total==0?0:finished*100d/total;
                 ring.Set(percent,incomplete>0);
                 scanProgressLabel.Text = total == 0 ? "该申请尚未添加文件。" :
-                    $"{finished}/{total} 个文件已完成检测 · {percent:0}%" +
+                    $"{finished}/{total} 个文件已有检测结果 · {percent:0}%" +
                     (incomplete > 0 ? $" · {incomplete} 个文件检测不完整" : "");
 
             }
@@ -443,9 +443,9 @@ internal sealed partial class MainWindow
         var scanResult=Form(scanResultHeadline,fileSummary);scanResult.Margin=new Thickness(0);
         scanPanel.Children.Add(new Border{Background=Brush("AccentSoft"),CornerRadius=new CornerRadius(6),Padding=new Thickness(9),Child=scanResult});
         rightRail.Children.Add(Card(scanPanel,new Thickness(12),new Thickness(0,0,0,10)));
-        var currentPanel=Form(Label("本人待输出申请"),pendingSummary,Hint("请在输出端领取本人已批准的文件。"));currentPanel.Margin=new Thickness(0);
+        var currentPanel=Form(SectionTitle("本人待输出申请"),pendingSummary,Hint("请在输出端领取本人已批准的文件。"));currentPanel.Margin=new Thickness(0);
         rightRail.Children.Add(Card(currentPanel,new Thickness(12),new Thickness(0,0,0,10)));
-        var recentPanel=Form(Label("申请动态"),recentRequests);recentPanel.Margin=new Thickness(0);
+        var recentPanel=Form(SectionTitle("申请动态"),recentRequests);recentPanel.Margin=new Thickness(0);
         rightRail.Children.Add(Card(recentPanel,new Thickness(12),new Thickness(0)));
         var railScroll=Scroll(rightRail);railScroll.Margin=new Thickness(10,0,0,0);
         var bodyGrid=new Grid();
@@ -668,6 +668,7 @@ internal sealed partial class MainWindow
         decision.Margin=new Thickness(0);
         var right=Scroll(Card(decision,new Thickness(12),new Thickness(10,0,0,0)));
         var body=new Grid();body.ColumnDefinitions.Add(new ColumnDefinition());body.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(292)});
+        body.SizeChanged+=(_,_)=>body.ColumnDefinitions[1].Width=new GridLength(body.ActualWidth<1000?248:306);
         body.Children.Add(main);Grid.SetColumn(right,1);body.Children.Add(right);
         var root=new DockPanel();var banner=WorkbenchBanner("审批中心","核对申请内容与文件检测结果，填写审批意见");
         DockPanel.SetDock(banner,Dock.Top);root.Children.Add(banner);root.Children.Add(body);

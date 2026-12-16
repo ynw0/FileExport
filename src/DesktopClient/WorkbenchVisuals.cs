@@ -68,11 +68,12 @@ internal sealed partial class MainWindow
     private static Border WorkbenchBanner(string title,string subtitle)
     {
         var grid=new Grid{Height=84,ClipToBounds=true};
-        var art=SecurityArtwork(340,170);
+        var art=SecurityArtwork(220,84);
         art.HorizontalAlignment=HorizontalAlignment.Right;art.VerticalAlignment=VerticalAlignment.Center;
         art.Margin=new Thickness(0,0,5,0);grid.Children.Add(art);
-        grid.SizeChanged+=(_,_)=>{art.Visibility=grid.ActualWidth>=720?Visibility.Visible:Visibility.Collapsed;};
+        grid.SizeChanged+=(_,_)=>{art.Visibility=grid.ActualWidth>=620?Visibility.Visible:Visibility.Collapsed;};
         var copy=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(18,0,12,0)};
+        grid.SizeChanged+=(_,_)=>copy.Margin=new Thickness(18,0,grid.ActualWidth>=620?230:12,0);
         copy.Children.Add(new TextBlock{Text=title,FontSize=23,FontWeight=FontWeights.Bold,Foreground=Brush("Ink")});
         copy.Children.Add(new TextBlock{Text=subtitle,FontSize=12,Foreground=Brush("Muted"),Margin=new Thickness(0,5,0,0),TextWrapping=TextWrapping.Wrap});
         grid.Children.Add(copy);
