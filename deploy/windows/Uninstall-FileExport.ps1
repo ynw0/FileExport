@@ -176,7 +176,8 @@ try {
 
     # All user profiles, including users other than the uninstalling administrator.
     $profiles=@(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | ForEach-Object {
-        [Environment]::ExpandEnvironmentVariables((Get-ItemProperty -LiteralPath $_.PSPath).ProfileImagePath)
+        $profilePath=(Get-ItemProperty -LiteralPath $_.PSPath).ProfileImagePath
+        if ($profilePath) { [Environment]::ExpandEnvironmentVariables([string]$profilePath) }
     } | Where-Object {$_}) 
     $profiles+=@($env:USERPROFILE)
     foreach ($profile in $profiles | Sort-Object -Unique) {

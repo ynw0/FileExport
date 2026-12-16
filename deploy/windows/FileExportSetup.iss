@@ -76,6 +76,7 @@ var
   OptionsPage: TInputQueryWizardPage;
   Upgrading: Boolean;
   PreviousVersion: String;
+  CleanupNeedsRestart: Boolean;
 
 function InstallRoot(Param: String): String;
 begin
@@ -235,9 +236,6 @@ begin
       '。' + #13#10 + Failure + #13#10 + SetupLogDescription);
   end;
 end;
-
-var
-  CleanupNeedsRestart: Boolean;
 
 function InitializeUninstall: Boolean;
 begin

@@ -25,3 +25,43 @@ foreach($dir in $dirs|Where-Object{$_ -ne $unrelated}){
 if(!(Test-Path -LiteralPath (Join-Path $unrelated 'fixture.txt'))){throw 'Unrelated data was deleted'}
 Remove-Item -LiteralPath $app -Recurse -Force
 Remove-Item -LiteralPath $copy -Force
+
+# Compile the real installer definition with small payload fixtures, then
+# exercise installation and the actual Inno uninstall hook without a database.
+$compiler=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+if (!(Test-Path $compiler)) {
+    choco install innosetup -y --no-progress
+    if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+}
+$stageRoot=Join-Path $env:RUNNER_TEMP 'FileExport-uninstall-inno-test'
+$stage=Join-Path $stageRoot 'windows'
+$payload=Join-Path $stageRoot 'payload'
+$dist=Join-Path $stageRoot 'dist'
+New-Item -ItemType Directory -Path $stage,$dist -Force|Out-Null
+$source=Join-Path $PSScriptRoot '../../deploy/windows'
+foreach($name in @('FileExportSetup.iss','Install-FileExportVm.ps1','Register-FileExportService.ps1','ServiceRegistration.ps1','WindowsServerIdentity.ps1','Set-FileExportUsbPolicy.ps1','Initialize-FileExportDiagnostics.ps1','Update-FileExport.ps1','Uninstall-FileExport.ps1')){
+    Get-Content -LiteralPath (Join-Path $source $name) -Raw -Encoding UTF8 | Set-Content -LiteralPath (Join-Path $stage $name) -Encoding UTF8
+}
+Set-Content -LiteralPath (Join-Path $stage 'release.json') -Value '{"version":"0.2.17","postgresql":"17.12"}' -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $stageRoot '部署与设备接入.md') -Value 'fixture'
+$postgres=Join-Path $stageRoot 'postgresql.exe'; Set-Content -LiteralPath $postgres -Value 'fixture'
+foreach($component in @('desktop','server','station')){
+    $dir=Join-Path $payload $component; New-Item -ItemType Directory -Path $dir -Force|Out-Null
+    $name=switch($component){'desktop'{'DesktopClient.exe'} 'server'{'Server.exe'} 'station'{'StationService.exe'}}
+    Set-Content -LiteralPath (Join-Path $dir $name) -Value 'fixture'
+}
+& $compiler '/DAppVersion=0.2.17' "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$dist" (Join-Path $stage 'FileExportSetup.iss')
+if($LASTEXITCODE -ne 0){throw 'Uninstall test installer compile failed'}
+$exe=Join-Path $dist 'FileExport-Setup-x64-0.2.17.exe'
+$testInstall=Join-Path $stageRoot 'installed'
+$install=Start-Process -FilePath $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TYPE=office',('/DIR="'+$testInstall+'"')) -Wait -PassThru
+if($install.ExitCode -ne 0){throw "Office install failed: $($install.ExitCode)"}
+$uninstaller=Get-ChildItem -LiteralPath $testInstall -Filter 'unins*.exe' | Select-Object -First 1
+if(!$uninstaller){throw 'Missing uninstaller'}
+$runtime=Join-Path $testInstall 'desktop\runtime-created.txt';Set-Content -LiteralPath $runtime -Value 'fixture'
+$remove=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
+if($remove.ExitCode -ne 0){throw "Office uninstall failed: $($remove.ExitCode)"}
+if(Test-Path -LiteralPath $runtime){throw 'Uninstall left generated files'}
+if(Test-Path -LiteralPath (Join-Path $testInstall 'tools')){throw 'Uninstall left tools'}
+if(Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1'){throw 'Uninstall registration left behind'}
+
