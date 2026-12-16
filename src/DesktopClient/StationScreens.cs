@@ -23,8 +23,6 @@ internal sealed partial class MainWindow
         var lastTaskText=Hint("");
         var bindingLabel=Hint("尚未读取绑定信息。");
         ExportRow? lastTask=null;
-        var returnState=Hint("尚未确认设备状态。");
-        var taskHistory=Hint("暂无本次会话的输出操作。");
         var outputFlow=new ContentControl { Content=FlowStrip(["领取申请","文件写入","完整性校验","安全弹出"],-1) };
         bool automaticCheck = false;
         void UpdateExport()
@@ -56,14 +54,12 @@ internal sealed partial class MainWindow
                     }
                     catch(Exception error) when(error is not OutOfMemoryException){bindingLabel.Text="暂时无法读取绑定信息。";}
                 }
-                returnState.Text=readiness.Text;
                 if(readiness.Text.Contains("等待安全弹出",StringComparison.Ordinal))SetOutputStage(3);
                 else if(readiness.Text.Contains("等待归还",StringComparison.Ordinal))SetOutputStage(3,true);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 readiness.Text = "暂时无法确认 U 盘状态，请检查输出服务或刷新。";
-                returnState.Text=readiness.Text;
                 ClientDiagnostics.Write("U 盘状态检查失败", error.GetType().Name);
                 if (manual) throw;
             }
@@ -127,7 +123,6 @@ internal sealed partial class MainWindow
                         if (percent >= 100) cancel.IsEnabled = false;
                     });
                 transferMessage.Text = status.Text;
-                taskHistory.Text=status.Text;
             }
             finally
             {
@@ -143,7 +138,6 @@ internal sealed partial class MainWindow
         {
             status.Text = await Gateway.StationAsync(new { action = "Eject" });
             transferMessage.Text = status.Text;
-            taskHistory.Text=status.Text;
             ShowEjectResult(status.Text);
             await Refresh();
         });
@@ -172,18 +166,14 @@ internal sealed partial class MainWindow
         var mediaRow=new Grid();mediaRow.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});mediaRow.ColumnDefinitions.Add(new ColumnDefinition());
         mediaRow.Children.Add(DeviceMark());var deviceInfo=Form(deviceChip,bindingLabel);deviceInfo.Margin=new Thickness(10,0,0,0);Grid.SetColumn(deviceInfo,1);mediaRow.Children.Add(deviceInfo);
         var deviceStatusPanel=new Border{Background=Brush("AccentSoft"),CornerRadius=new CornerRadius(7),Padding=new Thickness(10,7,10,0),Child=readiness};
-        var device=Form(SectionTitle("专用 U 盘状态"),mediaRow,deviceStatusPanel,Row(Button("检查设备",()=>CheckMedia(true)),ejectButton));device.Margin=new Thickness(0);
+        var device=Form(SectionTitle("专用 U 盘状态与归还"),mediaRow,deviceStatusPanel,Row(Button("检查设备",()=>CheckMedia(true)),ejectButton));device.Margin=new Thickness(0);
         rightPanel.Children.Add(Card(device,new Thickness(12),new Thickness(0,0,0,10)));
-        var historyPanel=Form(SectionTitle("任务操作记录"),taskHistory);historyPanel.Margin=new Thickness(0);
-        rightPanel.Children.Add(Card(historyPanel,new Thickness(12),new Thickness(0,0,0,10)));
-        var returnPanel=Form(SectionTitle("归还状态"),returnState);returnPanel.Margin=new Thickness(0);
-        rightPanel.Children.Add(Card(returnPanel,new Thickness(12),new Thickness(0)));
         var content=new Grid();content.ColumnDefinitions.Add(new ColumnDefinition());
         content.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(306)});
         content.SizeChanged+=(_,_)=>content.ColumnDefinitions[1].Width=new GridLength(content.ActualWidth<1000?270:320);
         content.Children.Add(leftPanel);var rightScroll=Scroll(rightPanel);rightScroll.Margin=new Thickness(10,0,0,0);Grid.SetColumn(rightScroll,1);content.Children.Add(rightScroll);
         var root=new DockPanel();
-        var banner=WorkbenchBanner("输出工作台","领取已审批文件 · 写入专用 U 盘 · 完整性校验 · 安全弹出");
+        var banner=PageHeading("输出工作台","领取已审批文件，写入专用 U 盘并完成校验及安全弹出。");
         DockPanel.SetDock(banner,Dock.Top);root.Children.Add(banner);root.Children.Add(content);
 
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };

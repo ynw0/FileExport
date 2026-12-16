@@ -157,33 +157,17 @@ internal sealed partial class MainWindow : Window
         form.Children.Add(submit);
         form.Children.Add(Button("打开诊断日志", OpenClientLogs));
         var loginCard = Card(form, new Thickness(30), new Thickness(0));
-        loginCard.Width = 440;
         loginCard.VerticalAlignment = VerticalAlignment.Center;
         loginCard.MaxWidth=440;
-        loginCard.Width=double.NaN;
         loginCard.HorizontalAlignment=HorizontalAlignment.Stretch;
 
         var introContent = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        introContent.Children.Add(new TextBlock { Text = "安全外发，流程清晰", FontSize = 31, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White });
         introContent.Children.Add(new TextBlock
         {
-            Text = "从文件申请、内容检测到审批、专用介质输出与归还，全流程留痕。",
-            FontSize = 16, Foreground = new SolidColorBrush(Color.FromRgb(218, 233, 250)),
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 14, 0, 28), MaxWidth = 520
+            Text = station ? "专用介质外发" : "文件申请与审批",
+            FontSize = 28, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Center
         });
-        var featureRow = new WrapPanel { Orientation = Orientation.Horizontal };
-        foreach (var item in new[] { "文件内容检测", "分级审批", "专用介质管控", "全程审计" })
-        {
-            featureRow.Children.Add(new Border
-            {
-                Background = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(72, 255, 255, 255)),
-                BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 8, 8),
-                Child = new TextBlock { Text = item, Foreground = Brushes.White, FontSize = 12 }
-            });
-        }
-        introContent.Children.Add(featureRow);
         var illustration=SecurityArtwork(400,200,true);
         illustration.HorizontalAlignment=HorizontalAlignment.Center;
         illustration.Margin=new Thickness(0,12,0,0);
