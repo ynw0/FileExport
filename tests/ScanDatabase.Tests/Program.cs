@@ -128,7 +128,7 @@ try
     var groupedFile=await AuditApi.ReadRecordsAsync(api,null,null,null,null,"sample",null,null,1,ct);
     Assert(groupedFile.Records.Count==1&&groupedFile.Records[0].Request==archive,"partial filename returns request");
     var audit=await AuditApi.ReadDetailAsync(api,archive,ct);
-    Assert(audit is not null&&audit.Files.Count==2&&audit.Files.All(f=>f.VerifiedAttempts.SequenceEqual(new[]{1}))&&audit.Events.Any(e=>e.Action=="介质归还完成"),"real verification and return events");
+    Assert(audit is not null&&audit.Files.Count==2&&audit.Files.All(f=>f.VerifiedAttempts.SequenceEqual(new[]{1}))&&audit.Events.Any(e=>e.Action=="介质归还完成")&&audit.Events.Count(e=>e.Action=="文件核验完成")==2,"real verification and return events");
     Console.WriteLine("Scanner PostgreSQL permissions, audit grouping, complete scan, manual archive approval and retention: PASS");
 }
 finally { Directory.Delete(root,true); }

@@ -201,14 +201,20 @@ internal static class AuditApi
         var events=new List<AuditEventView>();
         await using(var command=connection.Command(null,"""
             WITH jobs AS (
-                SELECT d.id,b.asset_tag,row_number() OVER(ORDER BY d.started_at,d.id)::int attempt
+                SELECT d.id,d.actor_id,b.asset_tag,row_number() OVER(ORDER BY d.started_at,d.id)::int attempt
                 FROM delivery d JOIN media_binding b ON b.id=d.binding_id WHERE d.request_id=$1
+            ), events AS (
+                SELECT e.occurred_at,e.action,coalesce(u.login,'系统') actor,coalesce(j.asset_tag,'') asset,
+                    coalesce(j.attempt,0) attempt,coalesce(f.file_name,'') file_name,0 source,e.id event_id
+                FROM workflow_audit e LEFT JOIN app_user u ON u.id=e.actor_id LEFT JOIN jobs j ON j.id=e.delivery_id
+                LEFT JOIN request_file f ON f.id=e.file_id WHERE e.request_id=$1
+                UNION ALL
+                SELECT i.verified_at,'FileVerified',u.login,j.asset_tag,j.attempt,f.file_name,1,0::bigint
+                FROM jobs j JOIN delivery_item i ON i.delivery_id=j.id
+                JOIN request_file f ON f.id=i.file_id JOIN app_user u ON u.id=j.actor_id
             )
-            SELECT e.occurred_at,e.action,coalesce(u.login,'系统'),coalesce(j.asset_tag,''),coalesce(j.attempt,0),
-                coalesce(f.file_name,'')
-            FROM workflow_audit e LEFT JOIN app_user u ON u.id=e.actor_id LEFT JOIN jobs j ON j.id=e.delivery_id
-            LEFT JOIN request_file f ON f.id=e.file_id WHERE e.request_id=$1
-            ORDER BY e.occurred_at,e.id
+            SELECT occurred_at,action,actor,asset,attempt,file_name FROM events
+            ORDER BY occurred_at,source,event_id,file_name
             """,id))
         await using(var rows=await command.ExecuteReaderAsync(ct))
             while(await rows.ReadAsync(ct))
