@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)] [string] $PublishedPayload,
     [Parameter(Mandatory)] [string] $PostgreSqlInstaller,
     [Parameter(Mandatory)] [string] $OutputDirectory,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.2.16',
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.2.17',
     [ValidatePattern('^[0-9]+\.[0-9]+$')] [string] $PostgresVersion = '17.12'
 )
 $ErrorActionPreference = 'Stop'

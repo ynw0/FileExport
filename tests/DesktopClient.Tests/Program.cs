@@ -22,6 +22,20 @@ internal static class Program
             var login = new MainWindow(loginGateway, false);
             SaveImage((FrameworkElement)login.Content, "desktop-login");
         }
+        foreach(bool outputMode in new[]{false,true})
+        for(int mask=0;mask<16;mask++)
+        {
+            var names=new[]{"Applicant","Approver","Auditor","Admin"};
+            var roles=names.Where((_,i)=>(mask&(1<<i))!=0).ToArray();
+            var expected=new List<string>();
+            if(outputMode){if((mask&1)!=0)expected.Add("output");if((mask&8)!=0)expected.Add("media");if((mask&4)!=0)expected.Add("audit");}
+            else{if((mask&1)!=0)expected.Add("workbench");if((mask&2)!=0)expected.Add("reviews");if((mask&4)!=0)expected.Add("audit");if((mask&8)!=0){expected.Add("accounts");expected.Add("media-admin");}if((mask&3)!=0)expected.Add("notifications");}
+            Assert(MainWindow.VisiblePages(outputMode,roles).SequenceEqual(expected),"Role navigation mask "+mask+" output "+outputMode);
+        }
+        var fitted=MainWindow.FitColumnWidths(900,[150,120,80],[0,1,2]);
+        Assert(Math.Abs(fitted.Sum()-900)<.01 && fitted[0]==150 && fitted[2]>fitted[1],"Table fills viewport and reserves ID width");
+        var narrow=MainWindow.FitColumnWidths(240,[150,120,80],[0,1,2]);
+        Assert(narrow.SequenceEqual(new double[]{150,120,80}),"Narrow table keeps readable minimum widths");
         var actual = new MainWindow.BindingCandidateRow(new BindingCandidate(
             @"USB\VID_3535&PID_6300\819F32A7C030E663", "819F32A7C030E663", "test", "USB Mass Storage Device", 0, true));
         Assert(actual.Vid == "3535" && actual.Pid == "6300", "Hardware ID parsing");
@@ -53,8 +67,8 @@ internal static class Program
         var output = new MainWindow(gateway, true);
         foreach (var (owner, name, required) in new (MainWindow, string, string[])[]
         {
-            (main, "RequestScreen", ["新建申请","提交审批","添加文件"]),
-            (main, "ReviewScreen", ["批准","驳回","查看文件"]),
+            (main, "RequestScreen", ["新建申请","提交审批","添加文件","查看检测结果"]),
+            (main, "ReviewScreen", ["批准","驳回","查看文件","工作台预览"]),
             (main, "AccountScreen", ["新增用户","编辑用户","Excel 导入","下载模板"]),
             (main, "MediaAdministrationScreen", ["挂失并解除绑定","隔离退役并解除绑定"]),
             (main, "AuditScreen", ["查询","清除筛选"]),
@@ -66,8 +80,14 @@ internal static class Program
             var method = typeof(MainWindow).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
             var args = name == "NotificationsScreen" ? new object[] { new TabItem() } : Array.Empty<object>();
             var screen = ((FrameworkElement, Func<Task>))method.Invoke(owner,args)!;
-            screen.Item1.Measure(new Size(1180, 700));
-            screen.Item1.Arrange(new Rect(0, 0, 1180, 700));
+            // Test the content width available after the 164-pixel navigation and margins.
+            screen.Item1.Measure(new Size(980, 640));
+            screen.Item1.Arrange(new Rect(0, 0, 980, 640));
+            screen.Item1.UpdateLayout();
+            Assert(screen.Item1.ActualWidth<=981, name+" narrow layout");
+            screen.Item1.Measure(new Size(1480, 840));
+            screen.Item1.Arrange(new Rect(0,0,1480,840));
+            screen.Item1.UpdateLayout();
             var buttons = Descendants(screen.Item1).OfType<Button>().Select(b => b.Content?.ToString()).ToArray();
             foreach (var caption in required)
                 Assert(buttons.Contains(caption), name + " missing " + caption);
@@ -79,15 +99,15 @@ internal static class Program
                 new(id,"设备检测报告.html",3376412,"Complete",null,"[]",0),
                 new(Guid.NewGuid(),"项目说明.txt",840,"Complete",null,"[{\"marker\":\"内部\",\"location\":\"文件名\"}]",0)
             };
-            var request = new RequestRow(id,"applicant","reviewer","合作单位","设备联调资料","Review",null,time,files,null,null);
+            var request = new RequestRow(id,"张明","李强","合作单位","设备联调资料","Review",null,time,files,null,null,"FX-20261211-0008");
             if (name is "RequestScreen" or "ReviewScreen")
             {
-                grids[0].ItemsSource = new[] { request, request with { Id = Guid.NewGuid(), Recipient = "检测中心", Purpose = "送检资料", Status = "Review" } };
+                grids[0].ItemsSource = new[] { request, request with { Id = Guid.NewGuid(), Number="FX-20261211-0007", Recipient = "检测中心", Purpose = "送检资料", Status = "Review" } };
                 grids[0].SelectedIndex = 0;
             }
             else if (name == "OutputScreen")
             {
-                grids[0].ItemsSource = new[] { new ExportRow(id,"合作单位","设备联调资料",time) };
+                grids[0].ItemsSource = new[] { new ExportRow(id,"合作单位","设备联调资料",time,"FX-20261211-0008") };
                 grids[0].SelectedIndex = 0;
             }
             else if (name == "AuditScreen")

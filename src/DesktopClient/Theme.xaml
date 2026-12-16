@@ -18,6 +18,9 @@
         <Setter Property="Foreground" Value="{StaticResource Ink}"/>
         <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
         <Setter Property="FontSize" Value="14"/>
+        <Setter Property="UseLayoutRounding" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
+        <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
     </Style>
     <Style TargetType="Button">
         <Setter Property="Background" Value="White"/>
@@ -35,7 +38,7 @@
                         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="True" TextElement.Foreground="{TemplateBinding Foreground}"/>
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="chrome" Property="Background" Value="#F2F7FE"/><Setter TargetName="chrome" Property="BorderBrush" Value="#AFC8E8"/></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="chrome" Property="Opacity" Value=".92"/><Setter TargetName="chrome" Property="BorderBrush" Value="#769BC9"/></Trigger>
                         <Trigger Property="IsPressed" Value="True"><Setter TargetName="chrome" Property="Opacity" Value=".78"/></Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="chrome" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="chrome" Property="Opacity" Value=".42"/></Trigger>
@@ -88,13 +91,41 @@
         <Setter Property="Foreground" Value="{StaticResource Ink}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Border x:Name="field" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="field" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="field" Property="Opacity" Value=".55"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
     <Style TargetType="PasswordBox">
+        <Setter Property="Background" Value="White"/>
+        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
         <Setter Property="Padding" Value="10,7"/>
         <Setter Property="MinHeight" Value="36"/>
         <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="PasswordBox">
+                    <Border x:Name="field" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="field" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="field" Property="Opacity" Value=".55"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
     <Style TargetType="ComboBox">
         <Setter Property="MinHeight" Value="36"/>
@@ -120,8 +151,8 @@
         <Setter Property="HorizontalGridLinesBrush" Value="#E7EEF7"/>
         <Setter Property="HeadersVisibility" Value="Column"/>
         <Setter Property="RowHeaderWidth" Value="0"/>
-        <Setter Property="RowHeight" Value="40"/>
-        <Setter Property="ColumnHeaderHeight" Value="40"/>
+        <Setter Property="RowHeight" Value="36"/>
+        <Setter Property="ColumnHeaderHeight" Value="34"/>
         <Setter Property="AlternatingRowBackground" Value="#FAFCFF"/>
         <Setter Property="AlternationCount" Value="2"/>
         <Setter Property="CanUserResizeRows" Value="False"/>
@@ -129,12 +160,15 @@
         <Setter Property="EnableRowVirtualization" Value="True"/>
         <Setter Property="EnableColumnVirtualization" Value="True"/>
         <Setter Property="SelectionUnit" Value="FullRow"/>
+        <Setter Property="ColumnWidth" Value="*"/>
+        <Setter Property="UseLayoutRounding" Value="True"/>
+        <Setter Property="SnapsToDevicePixels" Value="True"/>
     </Style>
     <Style TargetType="DataGridColumnHeader">
-        <Setter Property="Background" Value="#F2F7FD"/>
+        <Setter Property="Background" Value="#EAF1F9"/>
         <Setter Property="Foreground" Value="#294866"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Padding" Value="11,8"/>
+        <Setter Property="Padding" Value="8,7"/>
         <Setter Property="BorderBrush" Value="#E3ECF7"/>
         <Setter Property="BorderThickness" Value="0,0,0,1"/>
     </Style>
@@ -142,14 +176,14 @@
         <Setter Property="Background" Value="White"/>
         <Setter Property="BorderBrush" Value="#E7EEF7"/>
         <Setter Property="BorderThickness" Value="0,0,0,1"/>
-        <Setter Property="MinHeight" Value="40"/>
+        <Setter Property="MinHeight" Value="36"/>
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#F1F7FF"/></Trigger>
             <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="#E1EEFF"/><Setter Property="Foreground" Value="#143E70"/></Trigger>
         </Style.Triggers>
     </Style>
     <Style TargetType="DataGridCell">
-        <Setter Property="Padding" Value="8,5"/>
+        <Setter Property="Padding" Value="7,3"/>
         <Setter Property="BorderThickness" Value="0"/>
         <Setter Property="Foreground" Value="{StaticResource Ink}"/>
         <Setter Property="FontWeight" Value="Normal"/>

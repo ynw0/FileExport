@@ -37,7 +37,7 @@ authSubmit("loginForm",async()=>{const s=await api("/session","POST",{login:$("l
  await openWorkspace(s,"dashboard");
 });
 async function openWorkspace(s,page){
- token=s.token;actor=s.login;actorRoles=s.roles;document.querySelector('[data-page="audit"]').hidden=!actorRoles.includes("Auditor");$("actor").textContent=actor;$("loginView").hidden=true;$("workspace").hidden=false;await navigate(page)
+ token=s.token;actor=s.login;actorRoles=s.roles;document.querySelector('[data-page="audit"]').hidden=!actorRoles.includes("Auditor");$("actor").textContent=actor+" · "+actorRoles.map(role=>roleNames[role]||role).join(" / ");$("loginView").hidden=true;$("workspace").hidden=false;await navigate(page)
 }
 $("logout").addEventListener("click",async()=>{try{await api("/session","DELETE")}finally{reset()}});
 $("refreshPage").addEventListener("click",()=>navigate(current));$("navigation").addEventListener("click",e=>{const b=e.target.closest("button[data-page]");if(b)navigate(b.dataset.page)});
@@ -132,7 +132,7 @@ async function settings(root){
 }
 
 const pages={dashboard,services,accounts,roles,media,audit,settings};
-async function navigate(page){if(!token||!pages[page])return;current=page;sessionStorage.setItem("fileexport.page",page);const epoch=++revision;$("crumb").textContent=names[page];$("notice").hidden=true;document.querySelectorAll("#navigation button").forEach(b=>b.classList.toggle("active",b.dataset.page===page));const dest=$("pageContent");dest.setAttribute("aria-busy","true");$("refreshPage").disabled=true;dest.replaceChildren(el("div","loading","正在读取"+names[page]+"…"));const next=el("div");try{await pages[page](next);if(epoch===revision)dest.replaceChildren(next)}catch(e){if(epoch===revision){dest.replaceChildren(header(names[page],"无法读取此页面。"),btn("重试",()=>navigate(page)));notice(e.message,true)}}finally{if(epoch===revision){dest.setAttribute("aria-busy","false");$("refreshPage").disabled=false}}}
+async function navigate(page){if(!token||!pages[page]||!actorRoles.includes("Admin"))return;if(page==="audit"&&!actorRoles.includes("Auditor"))page="dashboard";current=page;sessionStorage.setItem("fileexport.page",page);const epoch=++revision;$("crumb").textContent=names[page];$("notice").hidden=true;document.querySelectorAll("#navigation button").forEach(b=>b.classList.toggle("active",b.dataset.page===page));const dest=$("pageContent");dest.setAttribute("aria-busy","true");$("refreshPage").disabled=true;dest.replaceChildren(el("div","loading","正在读取"+names[page]+"…"));const next=el("div");try{await pages[page](next);if(epoch===revision)dest.replaceChildren(next)}catch(e){if(epoch===revision){dest.replaceChildren(header(names[page],"无法读取此页面。"),btn("重试",()=>navigate(page)));notice(e.message,true)}}finally{if(epoch===revision){dest.setAttribute("aria-busy","false");$("refreshPage").disabled=false}}}
 const saved = JSON.parse(sessionStorage.getItem("fileexport.session") || "null");
 const lastPage = sessionStorage.getItem("fileexport.page");
 if (saved?.token && Date.parse(saved.expiresAt) > Date.now()) {
