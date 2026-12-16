@@ -82,6 +82,11 @@ internal static class Program
             var screen = ((FrameworkElement, Func<Task>))method.Invoke(owner,args)!;
             screen.Item1.Measure(new Size(1180, 700));
             screen.Item1.Arrange(new Rect(0, 0, 1180, 700));
+            screen.Item1.UpdateLayout();
+            Assert(screen.Item1.ActualWidth<=1181, name+" narrow layout");
+            screen.Item1.Measure(new Size(1480, 840));
+            screen.Item1.Arrange(new Rect(0,0,1480,840));
+            screen.Item1.UpdateLayout();
             var buttons = Descendants(screen.Item1).OfType<Button>().Select(b => b.Content?.ToString()).ToArray();
             foreach (var caption in required)
                 Assert(buttons.Contains(caption), name + " missing " + caption);

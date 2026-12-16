@@ -159,7 +159,9 @@ internal sealed partial class MainWindow : Window
         var loginCard = Card(form, new Thickness(30), new Thickness(0));
         loginCard.Width = 440;
         loginCard.VerticalAlignment = VerticalAlignment.Center;
-        loginCard.Effect = (System.Windows.Media.Effects.DropShadowEffect)FindResource("CardShadow");
+        loginCard.MaxWidth=440;
+        loginCard.Width=double.NaN;
+        loginCard.HorizontalAlignment=HorizontalAlignment.Stretch;
 
         var introContent = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         introContent.Children.Add(new TextBlock { Text = "安全外发，流程清晰", FontSize = 31, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White });
@@ -182,27 +184,9 @@ internal sealed partial class MainWindow : Window
             });
         }
         introContent.Children.Add(featureRow);
-        var illustration = new Grid { Height = 190, Margin = new Thickness(0, 34, 0, 0) };
-        illustration.Children.Add(new Border
-        {
-            Width = 270, Height = 150, CornerRadius = new CornerRadius(16),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)),
-            BorderThickness = new Thickness(1),
-            Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        illustration.Children.Add(new Border
-        {
-            Width = 150, Height = 118, CornerRadius = new CornerRadius(14),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(120, 255, 255, 255)),
-            BorderThickness = new Thickness(1),
-            Background = new SolidColorBrush(Color.FromArgb(48, 255, 255, 255)),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 145, 0),
-            Child = new TextBlock { Text = "✓", FontSize = 54, FontWeight = FontWeights.Light, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
-        });
+        var illustration=SecurityArtwork(400,200,true);
+        illustration.HorizontalAlignment=HorizontalAlignment.Center;
+        illustration.Margin=new Thickness(0,12,0,0);
         introContent.Children.Add(illustration);
         var intro = new Border
         {
@@ -216,7 +200,7 @@ internal sealed partial class MainWindow : Window
         Grid.SetColumn(loginCard, 1);
         loginLayout.Children.Add(intro);
         loginLayout.Children.Add(loginCard);
-        SetPage(loginLayout);
+        SetPage(Scroll(loginLayout));
         login.Focus();
     }
 
