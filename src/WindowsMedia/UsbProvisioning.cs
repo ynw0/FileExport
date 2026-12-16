@@ -242,6 +242,9 @@ public static class UsbProvisioning
                 throw new InvalidOperationException("设备继承的驱动安装项与已核验的 WinUSB 不一致。");
         }
 
+        // Record the exact instance before changing its driver or access policy, including partial failures.
+        using (var owned = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\FileExport\ProvisionedDevices"))
+            owned.SetValue(candidate.DeviceInstanceId, 1, RegistryValueKind.DWord);
         var node = data.DevInst;
         try
         {

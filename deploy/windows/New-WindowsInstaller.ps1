@@ -38,7 +38,7 @@ $stage = Join-Path $buildRoot 'windows'
 New-Item -ItemType Directory -Path $stage | Out-Null
 $utf8Bom = [Text.UTF8Encoding]::new($true)
 foreach ($script in @('FileExportSetup.iss','Install-FileExportVm.ps1','Register-FileExportService.ps1',
-    'ServiceRegistration.ps1','WindowsServerIdentity.ps1','Set-FileExportUsbPolicy.ps1','Initialize-FileExportDiagnostics.ps1','Update-FileExport.ps1')) {
+    'ServiceRegistration.ps1','WindowsServerIdentity.ps1','Set-FileExportUsbPolicy.ps1','Initialize-FileExportDiagnostics.ps1','Update-FileExport.ps1','Uninstall-FileExport.ps1')) {
     $contents = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $script))
     [IO.File]::WriteAllText((Join-Path $stage $script), $contents, $utf8Bom)
 }

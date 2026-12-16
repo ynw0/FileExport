@@ -1,0 +1,212 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$AppDir)
+$ErrorActionPreference = 'Stop'
+$AppDir = [IO.Path]::GetFullPath($AppDir).TrimEnd('\')
+$root = Join-Path $env:ProgramData 'FileExportVM'
+$pgHome = Join-Path $env:ProgramFiles 'FileExportVM-PostgreSQL'
+$diagnostics = Join-Path $env:ProgramData 'FileExportDiagnostics'
+$usbKey = 'HKLM:\SOFTWARE\FileExport\UsbPolicy'
+$deviceKey = 'HKLM:\SOFTWARE\FileExport\ProvisionedDevices'
+$privateGuid = '{6F4E4C50-1A60-4C67-A5EB-40FE2143CB40}'
+$sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
+$pnp = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
+$restart = $false
+
+# Never recurse through a junction/symlink, or delete the entire arbitrary
+# installation parent. All callers below name FileExport-owned locations.
+function Remove-ProductPath([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path)) { return }
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            [IO.Directory]::Delete($item.FullName,$false)
+            return
+        }
+        foreach ($child in Get-ChildItem -LiteralPath $Path -Force) { Remove-ProductPath $child.FullName }
+    }
+    Remove-Item -LiteralPath $Path -Force
+    if (Test-Path -LiteralPath $Path) { throw "无法删除：$Path" }
+}
+function Stop-OwnedService([string]$Name,[string]$Exe) {
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (!$service) { return }
+    try {
+        $image = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -Name ImagePath).ImagePath
+        if ($image -notmatch ('^"?' + [regex]::Escape($Exe) + '(?:"|\s|$)')) { throw "服务 $Name 不属于本安装目录。" }
+        if ($service.Status -ne 'Stopped') {
+            Stop-Service -Name $Name -ErrorAction Stop
+            $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+        }
+    } finally { $service.Dispose() }
+}
+function Delete-OwnedService([string]$Name) {
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (!$service) { return }
+    $service.Dispose()
+    & $sc delete $Name | Out-Null
+    if ($LASTEXITCODE -notin @(0,1060,1072)) { throw "无法注销 $Name，错误码 $LASTEXITCODE。" }
+    for ($i=0;$i -lt 20;$i++) {
+        $s=Get-Service -Name $Name -ErrorAction SilentlyContinue
+        if (!$s) { return }
+        $s.Dispose()
+        Start-Sleep -Milliseconds 250
+    }
+    throw "服务 $Name 尚未注销，请重启 Windows 后再次卸载。"
+}
+
+try {
+    # Stop only executables belonging to this installation, including other login sessions.
+    $desktop = Join-Path $AppDir 'desktop\DesktopClient.exe'
+    foreach ($process in Get-Process -Name DesktopClient -ErrorAction SilentlyContinue) {
+        try {
+            if ($process.Path -ieq $desktop) {
+                $process.CloseMainWindow() | Out-Null
+                if (!$process.WaitForExit(3000)) { $process.Kill(); $process.WaitForExit(10000) | Out-Null }
+                if (!$process.HasExited) { throw '无法关闭文件外发客户端。' }
+            }
+        } finally { $process.Dispose() }
+    }
+    $serverExe=Join-Path $AppDir 'server\Server.exe'
+    $stationExe=Join-Path $AppDir 'station\StationService.exe'
+    $servicePaths=[ordered]@{
+        FileExportStation=$stationExe
+        FileExportUsbProvisioner=$stationExe
+        FileExportScan=$serverExe
+        FileExportApi=$serverExe
+        'FileExportVM-PostgreSQL'=(Join-Path $pgHome 'bin\pg_ctl.exe')
+    }
+    # Validate every service path before deleting any registration.
+    foreach ($name in $servicePaths.Keys) { Stop-OwnedService $name $servicePaths[$name] }
+
+    # Find only device instances explicitly configured by FileExport.
+    # Older installations can be recognized by our unique interface or exact service SID.
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    if (Test-Path -LiteralPath $deviceKey) {
+        foreach ($id in (Get-Item -LiteralPath $deviceKey).GetValueNames()) {
+            if ($id -match '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}[^\\]*\\[^\\]+$') { [void]$ids.Add($id) }
+        }
+    }
+    if ((Test-Path -LiteralPath $usbKey) -or (Test-Path -LiteralPath $deviceKey) -or
+        (Test-Path -LiteralPath $stationExe)) {
+        $stationSid = $null
+        try { $stationSid=([Security.Principal.NTAccount]::new('NT SERVICE\FileExportStation')).Translate([Security.Principal.SecurityIdentifier]).Value } catch {}
+        $enum='HKLM:\SYSTEM\CurrentControlSet\Enum\USB'
+        foreach ($model in Get-ChildItem -LiteralPath $enum -ErrorAction SilentlyContinue) {
+            foreach ($instance in Get-ChildItem -LiteralPath $model.PSPath) {
+                $properties=Get-ItemProperty -LiteralPath $instance.PSPath
+                $parameters=Get-ItemProperty -LiteralPath (Join-Path $instance.PSPath 'Device Parameters') -ErrorAction SilentlyContinue
+                $owned=@($parameters.DeviceInterfaceGUIDs) -contains $privateGuid
+                if (!$owned -and $stationSid -and $properties.Security -is [byte[]]) {
+                    try {
+                        $descriptor=[Security.AccessControl.RawSecurityDescriptor]::new($properties.Security,0)
+                        $owned=$descriptor.DiscretionaryAcl.Count -eq 1 -and $descriptor.DiscretionaryAcl[0].SecurityIdentifier.Value -eq $stationSid
+                    } catch {}
+                }
+                if ($owned) { [void]$ids.Add(('USB\'+$model.PSChildName+'\'+$instance.PSChildName)) }
+            }
+        }
+        foreach ($id in $ids) {
+            if (!(Get-PnpDevice -InstanceId $id -ErrorAction SilentlyContinue)) { continue }
+            & $pnp /remove-device $id | Out-Null
+            if ($LASTEXITCODE -eq 3010) { $restart=$true }
+            elseif ($LASTEXITCODE -ne 0) { throw "无法注销 FileExport 配置的 USB 设备 $id，错误码 $LASTEXITCODE。" }
+        }
+        # Restore the saved startup values, not arbitrary defaults. Respect a
+        # value already changed away from our disabled setting by another tool.
+        if (Test-Path -LiteralPath $usbKey) {
+            $saved=Get-ItemProperty -LiteralPath $usbKey
+            foreach ($driver in @('USBSTOR','UASPStor')) {
+                $value=$saved.$driver
+                if ($null -eq $value -or $value -notin @(0,1,2,3,4)) { throw "缺少 $driver 原始配置，无法自动恢复。" }
+                $key="HKLM:\SYSTEM\CurrentControlSet\Services\$driver"
+                if ((Get-ItemProperty -LiteralPath $key -Name Start).Start -eq 4) {
+                    Set-ItemProperty -LiteralPath $key -Name Start -Value ([int]$value)
+                    if ((Get-ItemProperty -LiteralPath $key -Name Start).Start -ne [int]$value) { throw "恢复 $driver 失败。" }
+                }
+            }
+            $restart=$true
+        }
+        if ($ids.Count) { $restart=$true }
+    }
+
+    # Remove the isolated EDB installation using its own uninstaller first.
+    $pgUninstaller=Join-Path $pgHome 'uninstall-postgresql.exe'
+    if (Test-Path -LiteralPath $pgUninstaller -PathType Leaf) {
+        $process=Start-Process -FilePath $pgUninstaller -ArgumentList @('--mode','unattended','--unattendedmodeui','none') -Wait -PassThru -WindowStyle Hidden
+        if ($process.ExitCode -eq 3010) { $restart=$true }
+        elseif ($process.ExitCode -ne 0) { throw "专用 PostgreSQL 卸载失败，退出码 $($process.ExitCode)。" }
+    }
+    foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name }
+
+    # Only the installation's private CA and certificates issued by that CA.
+    # Never delete arbitrary localhost certificates or shared trusted roots.
+    $caName='CN=FileExport VM Local CA'
+    foreach ($cert in @(Get-ChildItem Cert:\LocalMachine\My | Where-Object {
+        $_.Subject -eq $caName -or ($_.Issuer -eq $caName -and $_.Subject -in @('CN=localhost','CN=FileExport VM Station'))
+    })) {
+        $certPath='Cert:\LocalMachine\My\'+$cert.Thumbprint
+        if ($cert.HasPrivateKey) { Remove-Item -LiteralPath $certPath -DeleteKey -Force }
+        else { Remove-Item -LiteralPath $certPath -Force }
+        if (Test-Path -LiteralPath $certPath) { throw "无法清除 FileExport 证书 $($cert.Thumbprint)。" }
+    }
+    foreach ($cert in @(Get-ChildItem Cert:\LocalMachine\Root | Where-Object {$_.Subject -eq $caName -and $_.Issuer -eq $caName})) {
+        Remove-Item -LiteralPath ('Cert:\LocalMachine\Root\'+$cert.Thumbprint) -Force
+    }
+    foreach ($source in @('FileExport-Api','FileExport-Scan')) {
+        if ([Diagnostics.EventLog]::SourceExists($source)) { Remove-EventLog -Source $source }
+    }
+
+    # EDB normally removes these registrations itself. Remove only records
+    # whose location or service explicitly names our dedicated instance.
+    foreach ($parent in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
+        'HKLM:\SOFTWARE\PostgreSQL\Installations','HKLM:\SOFTWARE\PostgreSQL\Services',
+        'HKLM:\SOFTWARE\WOW6432Node\PostgreSQL\Installations','HKLM:\SOFTWARE\WOW6432Node\PostgreSQL\Services')) {
+        if (!(Test-Path -LiteralPath $parent)) { continue }
+        foreach ($entry in Get-ChildItem -LiteralPath $parent) {
+            $v=Get-ItemProperty -LiteralPath $entry.PSPath
+            $location=@($v.InstallLocation,$v.'Base Directory',$v.'Installation Directory') | Where-Object {$_ -and ([string]$_).TrimEnd('\') -ieq $pgHome}
+            $command=[string]$v.UninstallString
+            $ownCommand=$command -match ('^"?' + [regex]::Escape($pgHome+'\') )
+            if ($location -or $ownCommand -or $v.'Service ID' -eq 'FileExportVM-PostgreSQL' -or $entry.PSChildName -eq 'FileExportVM-PostgreSQL') {
+                Remove-Item -LiteralPath $entry.PSPath -Recurse -Force
+            }
+        }
+    }
+
+    # All user profiles, including users other than the uninstalling administrator.
+    $profiles=@(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | ForEach-Object {
+        [Environment]::ExpandEnvironmentVariables((Get-ItemProperty -LiteralPath $_.PSPath).ProfileImagePath)
+    } | Where-Object {$_}) 
+    $profiles+=@($env:USERPROFILE)
+    foreach ($profile in $profiles | Sort-Object -Unique) {
+        if (!(Test-Path -LiteralPath $profile -PathType Container)) { continue }
+        foreach ($relative in @('AppData\Local\FileExport','AppData\Roaming\FileExport')) {
+            Remove-ProductPath (Join-Path $profile $relative)
+        }
+    }
+    Remove-ProductPath $root
+    Remove-ProductPath $pgHome
+    Remove-ProductPath $diagnostics
+    # Old reinstall script produced these exact timestamped backup names.
+    foreach ($base in @($root,$pgHome,$AppDir)) {
+        $parent=Split-Path -Parent $base
+        if (!(Test-Path -LiteralPath $parent -PathType Container)) { continue }
+        $pattern='^'+[regex]::Escape((Split-Path -Leaf $base))+'\.backup-\d{8}-\d{6}-[0-9a-f]{8}$'
+        foreach ($backup in Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object {$_.Name -match $pattern}) {
+            Remove-ProductPath $backup.FullName
+        }
+    }
+    foreach ($relative in @('desktop','server','station','upgrade-history','release.json','部署与设备接入.md')) {
+        Remove-ProductPath (Join-Path $AppDir $relative)
+    }
+    # Keep the uninstaller and helper available until Inno finishes its own file removal.
+    foreach ($key in @($deviceKey,$usbKey,'HKLM:\SOFTWARE\FileExport','HKLM:\SOFTWARE\WOW6432Node\FileExport')) {
+        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
+    }
+    if ($restart) { exit 3010 }
+    exit 0
+} catch {
+    [Console]::Error.WriteLine('FILEEXPORT_UNINSTALL_FAILED: '+$_.Exception.GetBaseException().Message)
+    exit 1
+}

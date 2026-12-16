@@ -20,6 +20,9 @@ jobs:
       - run: dotnet run --project tests/MediaFileSystems.Tests/MediaFileSystems.Tests.csproj -c Release --no-build
       - run: dotnet run --project tests/StationTls.Tests/StationTls.Tests.csproj -c Release --no-build
       - run: dotnet run --project tests/DesktopClient.Tests/DesktopClient.Tests.csproj -c Release --no-build
+      - name: Verify complete uninstall script and isolated cleanup
+        shell: powershell
+        run: ./tests/fixtures/uninstall-cleanup.ps1
       - name: Verify browser script syntax
         run: node --check src/Server/wwwroot/admin.js
       - name: Verify in-place desktop upgrade and file inventory

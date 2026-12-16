@@ -18,7 +18,7 @@ Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
-UninstallLogging=yes
+UninstallLogging=no
 CloseApplications=yes
 CloseApplicationsFilter=DesktopClient.exe
 VersionInfoVersion={#AppVersion}
@@ -46,6 +46,7 @@ Name: "vm"; Description: "本地服务端、数据库与输出端"; Types: vm
 
 [Files]
 Source: "Update-FileExport.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "Uninstall-FileExport.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion
 Source: "release.json"; DestDir: "{code:InstallRoot}"; Flags: ignoreversion
 Source: "Initialize-FileExportDiagnostics.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
 Source: "{#Payload}\desktop\*"; DestDir: "{code:InstallRoot}\desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: desktop
@@ -65,6 +66,10 @@ Name: "{group}\诊断日志（管理员）"; Filename: "{commonappdata}\FileExpo
 Name: "{group}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; Components: desktop
 Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "https://localhost:7443/ --station"; Components: vm
 Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\tools"
+Type: dirifempty; Name: "{app}"
 
 [Code]
 var
@@ -90,11 +95,6 @@ end;
 procedure DeinitializeSetup;
 begin
   SaveLifecycleLog('install');
-end;
-
-procedure DeinitializeUninstall;
-begin
-  SaveLifecycleLog('uninstall');
 end;
 
 procedure InitializeWizard;
@@ -236,25 +236,50 @@ begin
   end;
 end;
 
+var
+  CleanupNeedsRestart: Boolean;
+
 function InitializeUninstall: Boolean;
 begin
   Result := True;
 end;
 
-procedure RemoveLocalService(Name: String);
-var Code: Integer;
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code, Index: Integer;
+  Script, Args, Failure: String;
+  Captured: TExecOutput;
 begin
-  Exec(ExpandConstant('{sys}\sc.exe'), 'stop ' + Name, '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Exec(ExpandConstant('{sys}\sc.exe'), 'delete ' + Name, '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if CurUninstallStep <> usUninstall then Exit;
+  if not UninstallSilent then begin
+    if MsgBox('彻底卸载将永久删除本机 FileExport 的申请、审批、审计、文件、专用数据库、设备绑定和配置，不保留备份。是否继续？',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Abort;
+  end;
+  Script := ExpandConstant('{app}\tools\Uninstall-FileExport.ps1');
+  if not FileExists(Script) then begin
+    MsgBox('缺少卸载清理程序，请重新安装本版本后再卸载。', mbError, MB_OK);
+    Abort;
+  end;
+  Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + Script +
+    '" -AppDir "' + ExpandConstant('{app}') + '"';
+  if not ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, Captured) then begin
+    MsgBox('无法启动彻底卸载程序。', mbError, MB_OK);
+    Abort;
+  end;
+  if (Code <> 0) and (Code <> 3010) then begin
+    Failure := '';
+    for Index := 0 to GetArrayLength(Captured.StdErr) - 1 do begin
+      Log(Captured.StdErr[Index]);
+      if Failure = '' then Failure := Captured.StdErr[Index];
+    end;
+    MsgBox('卸载尚未完成。请处理以下问题后重新卸载：' + #13#10 + Failure, mbError, MB_OK);
+    Abort;
+  end;
+  CleanupNeedsRestart := Code = 3010;
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+function UninstallNeedRestart: Boolean;
 begin
-  if (CurUninstallStep = usUninstall) and FileExists(ExpandConstant('{app}\tools\Install-FileExportVm.ps1')) then begin
-    RemoveLocalService('FileExportStation');
-    RemoveLocalService('FileExportUsbProvisioner');
-    RemoveLocalService('FileExportScan');
-    RemoveLocalService('FileExportApi');
-    Log('FileExport services removed. Diagnostic files and test database are retained.');
-  end;
+  Result := CleanupNeedsRestart;
 end;
