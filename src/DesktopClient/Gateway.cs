@@ -260,7 +260,7 @@ internal sealed record AuditFileRow(string Name,long Length,string ScanResult,st
 {
     internal static string FormatSize(long n)=>n<1024?$"{n} B":n<1048576?$"{n/1024d:0.##} KB":n<1073741824?$"{n/1048576d:0.##} MB":$"{n/1073741824d:0.##} GB";
     public string SizeText=>FormatSize(Length);
-    public string OutputState=>VerifiedAttempts.Length==0?"未确认写入":string.Join("、",VerifiedAttempts.Select(i=>$"第 {i} 次"))+"已核验";
+    public string OutputState=>VerifiedAttempts.Length==0?"未确认写入":$"第 {string.Join("、",VerifiedAttempts)} 次已核验";
     public string Evidence
     {
         get

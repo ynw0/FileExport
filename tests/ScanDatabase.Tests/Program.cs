@@ -67,6 +67,12 @@ try
     Assert((long?)await Scalar("SELECT count(*) FROM approval_notification WHERE request_id=$1 AND kind='Review' AND user_id=$2",archive,reviewer)==1,"reviewer notified");
     Assert((await requests.ChangeAsync(actor,archive,"Approve","",ct)) is Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode:204 },"reviewer can approve");
     Assert((string?)await Scalar("SELECT kind FROM approval_notification WHERE request_id=$1",archive)=="Approved","approval notification");
+    var secondFile=Guid.NewGuid();
+    using(var secondStream=new MemoryStream(Encoding.UTF8.GetBytes("第二个文件")))
+    {
+        var storage=Guid.NewGuid();var saved=await files.SaveAsync(storage,secondStream,ct);
+        await Execute("INSERT INTO request_file(id,storage_id,request_id,file_name,length,sha256,scan_status) VALUES($1,$2,$3,'第二个文件.txt',$4,$5,'Complete')",secondFile,storage,archive,saved.Length,saved.Digest);
+    }
     // 模拟已经写盘的输出机，验证提交、重发、手动弹出归还和自动弹出互相独立。
     var station = new StationIdentity(Guid.NewGuid(), new string('A',64));
     var binding = Guid.NewGuid();
@@ -78,12 +84,20 @@ try
     var deliveries = new DeliveryStore(api,files);
     await deliveries.EventAsync(station,job,new("WriteComplete",null),ct);
     Assert((string?)await Scalar("SELECT status FROM export_request WHERE id=$1",archive)=="Exporting","unverified write cannot complete");
-    var fileId = (Guid)(await Scalar("SELECT id FROM request_file WHERE request_id=$1",archive))!;
+    var fileId = (Guid)(await Scalar("SELECT id FROM request_file WHERE request_id=$1 AND file_name='sample.zip'",archive))!;
     await deliveries.EventAsync(station,job,new("FileVerified",fileId),ct);
+    await deliveries.EventAsync(station,job,new("WriteComplete",null),ct);
+    Assert((string?)await Scalar("SELECT status FROM export_request WHERE id=$1",archive)=="Exporting","partially verified write cannot complete");
+    await deliveries.EventAsync(station,job,new("FileVerified",secondFile),ct);
     await deliveries.EventAsync(station,job,new("WriteComplete",null),ct);
     await deliveries.EventAsync(station,job,new("WriteComplete",null),ct);
     Assert((string?)await Scalar("SELECT status FROM export_request WHERE id=$1",archive)=="Delivered","verified write completes before eject");
     Assert((long?)await Scalar("SELECT count(*) FROM workflow_audit WHERE delivery_id=$1 AND action='Delivered'",job)==1,"write receipt idempotent");
+    var written=await AuditApi.ReadRecordsAsync(api,null,null,null,null,"sample",null,null,1,ct);
+    Assert(written.Records.Single().Category=="进行中"&&written.Records.Single().Stage=="文件已写入，尚未确认弹出","write receipt is not eject confirmation");
+    await deliveries.EventAsync(station,job,new("Ejected",null),ct);
+    var ejected=await AuditApi.ReadRecordsAsync(api,null,null,null,null,"sample",null,null,1,ct);
+    Assert(ejected.Records.Single().Category=="已完成"&&ejected.Records.Single().FileCount==2&&ejected.Records.Single().Verified==2,"multi-file confirmed eject");
     await deliveries.ReturnAsync(station,job,new(binding,"device","serial","Begin"),ct);
     await deliveries.ReturnAsync(station,job,new(binding,"device","serial","Cleaned"),ct);
     Assert((string?)await Scalar("SELECT state FROM media_binding WHERE id=$1",binding)=="Available","manual eject and return allow next claim");
@@ -114,7 +128,7 @@ try
     var groupedFile=await AuditApi.ReadRecordsAsync(api,null,null,null,null,"sample",null,null,1,ct);
     Assert(groupedFile.Records.Count==1&&groupedFile.Records[0].Request==archive,"partial filename returns request");
     var audit=await AuditApi.ReadDetailAsync(api,archive,ct);
-    Assert(audit is not null&&audit.Files.Count==1&&audit.Files[0].VerifiedAttempts.SequenceEqual(new[]{1})&&audit.Events.Any(e=>e.Action=="介质归还完成"),"real verification and return events");
+    Assert(audit is not null&&audit.Files.Count==2&&audit.Files.All(f=>f.VerifiedAttempts.SequenceEqual(new[]{1}))&&audit.Events.Any(e=>e.Action=="介质归还完成"),"real verification and return events");
     Console.WriteLine("Scanner PostgreSQL permissions, audit grouping, complete scan, manual archive approval and retention: PASS");
 }
 finally { Directory.Delete(root,true); }

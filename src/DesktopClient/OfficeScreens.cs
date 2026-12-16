@@ -698,10 +698,13 @@ internal sealed partial class MainWindow
                 evidence.Margin=new Thickness(4,6,4,6);
                 filesGrid.SelectionChanged+=(_,_)=>evidence.Text=filesGrid.SelectedItem is AuditFileRow selected?(
                     string.IsNullOrWhiteSpace(selected.Evidence)?"没有记录其他检测说明。":selected.Evidence):"选择文件查看检测说明。";
+                var searchName=file.Text.Trim();
+                var displayedFiles=string.IsNullOrEmpty(searchName)?detail.Files:detail.Files.OrderByDescending(f=>f.Name.Contains(searchName,StringComparison.OrdinalIgnoreCase)).ToArray();
                 int filePage=0;var fileCount=Hint("");Button? back=null,forward=null;
-                void ShowFiles(){filesGrid.ItemsSource=detail.Files.Skip(filePage*50).Take(50).ToArray();fileCount.Text=$"共 {detail.Files.Length} 个文件 · 第 {filePage+1} 页";if(back is not null)back.IsEnabled=filePage>0;if(forward is not null)forward.IsEnabled=(filePage+1)*50<detail.Files.Length;}
+                void ShowFiles(){filesGrid.ItemsSource=displayedFiles.Skip(filePage*50).Take(50).ToArray();fileCount.Text=$"共 {detail.Files.Length} 个文件 · 第 {filePage+1} 页";if(back is not null)back.IsEnabled=filePage>0;if(forward is not null)forward.IsEnabled=(filePage+1)*50<detail.Files.Length;}
                 back=Button("上一页",()=>{filePage--;ShowFiles();return Task.CompletedTask;});
                 forward=Button("下一页",()=>{filePage++;ShowFiles();return Task.CompletedTask;});ShowFiles();
+                if(!string.IsNullOrEmpty(searchName))filesGrid.SelectedItem=displayedFiles.FirstOrDefault(f=>f.Name.Contains(searchName,StringComparison.OrdinalIgnoreCase));
                 var filePanel=new DockPanel();var fileTools=Row(back,forward,fileCount);DockPanel.SetDock(fileTools,Dock.Top);filePanel.Children.Add(fileTools);
                 var evidenceScroll=Scroll(evidence);evidenceScroll.MaxHeight=106;DockPanel.SetDock(evidenceScroll,Dock.Bottom);filePanel.Children.Add(evidenceScroll);filePanel.Children.Add(filesGrid);
                 var events=Table(("时间","LocalTime"),("操作","Action"),("人员","User"),("输出次数","AttemptText"),("介质编号","Asset"),("文件","File"));
@@ -722,7 +725,7 @@ internal sealed partial class MainWindow
         var search=Button("查询",Search);search.Style=(Style)FindResource("PrimaryButton");
         var clear=Button("清除筛选",async()=>{since.SelectedDate=until.SelectedDate=null;person.Clear();asset.Clear();file.Clear();number.Clear();state.SelectedIndex=0;await Search();});
         var fields=new WrapPanel{Orientation=Orientation.Horizontal};
-        foreach(var item in new[]{("起始日期",(Control)since),("结束日期",until),("人员账号",person),("介质编号",asset),("文件名",file),("申请编号",number),("流程状态",state)})
+        foreach(var item in new (string,Control)[]{("起始日期",since),("结束日期",until),("人员账号",person),("介质编号",asset),("文件名",file),("申请编号",number),("流程状态",state)})
         {
             var field=new StackPanel{Margin=new Thickness(0,0,10,4)};field.Children.Add(new TextBlock{Text=item.Item1,FontSize=12,Foreground=Brush("Muted"),Margin=new Thickness(0,0,0,4)});field.Children.Add(item.Item2);fields.Children.Add(field);
         }
