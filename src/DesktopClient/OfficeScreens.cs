@@ -385,7 +385,7 @@ internal sealed partial class MainWindow
         var tabs=Row(allTab,reviewTab,outputTab);
         var listHeader=new DockPanel();
         newRequestButton=Button("新建申请",()=>NewRequest());
-        DockPanel.SetDock(newRequestButton,Dock.Right);listHeader.Children.Add(newRequestButton);listHeader.Children.Add(SectionTitle("申请单列表",""));
+        DockPanel.SetDock(newRequestButton,Dock.Right);listHeader.Children.Add(newRequestButton);listHeader.Children.Add(SectionTitle("申请单列表"));
         var top=new DockPanel();
         DockPanel.SetDock(listHeader,Dock.Top);top.Children.Add(listHeader);
         var filters=Row(tabs,SearchField(search,"搜索申请编号、文件名"),states,Button("刷新",Refresh),count);
@@ -393,7 +393,7 @@ internal sealed partial class MainWindow
         top.Children.Add(requests);requests.MinHeight=0;requests.MaxHeight=double.PositiveInfinity;
         var topCard=Card(top,new Thickness(10),new Thickness(0,0,0,10));view.Children.Add(topCard);
         var bottom=new DockPanel();
-        var bottomTitle=SectionTitle("申请工作台","");DockPanel.SetDock(bottomTitle,Dock.Top);bottom.Children.Add(bottomTitle);
+        var bottomTitle=SectionTitle("申请工作台");DockPanel.SetDock(bottomTitle,Dock.Top);bottom.Children.Add(bottomTitle);
         DockPanel.SetDock(workflowSlot,Dock.Top);bottom.Children.Add(workflowSlot);
         var resultButton=Button("查看检测结果",()=>
         {
@@ -432,7 +432,7 @@ internal sealed partial class MainWindow
 
         var rightRail=new StackPanel();
         var scanPanel=new StackPanel();
-        scanPanel.Children.Add(SectionTitle("检测进度与结果",""));
+        scanPanel.Children.Add(SectionTitle("检测进度与结果"));
         var scanRow=new Grid();scanRow.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});scanRow.ColumnDefinitions.Add(new ColumnDefinition());
         scanRow.Children.Add(ring);var scanCopy=Form(scanProgressLabel,scanServiceState);scanCopy.Margin=new Thickness(9,0,0,0);Grid.SetColumn(scanCopy,1);scanRow.Children.Add(scanCopy);
         scanPanel.Children.Add(scanRow);scanPanel.Children.Add(scanServiceDetail);
@@ -651,7 +651,7 @@ internal sealed partial class MainWindow
         previewArea.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1.5,GridUnitType.Star)});
         previewArea.ColumnDefinitions.Add(new ColumnDefinition());
         var previewCard=Card(inlinePreview,new Thickness(8),new Thickness(0,0,8,0));
-        var evidenceCard=Card(Scroll(Form(SectionTitle("检测结果",""),evidenceSummary,details)),new Thickness(8),new Thickness(0));
+        var evidenceCard=Card(Scroll(Form(SectionTitle("检测结果"),evidenceSummary,details)),new Thickness(8),new Thickness(0));
         details.IsExpanded=true;
         previewArea.Children.Add(previewCard);Grid.SetColumn(evidenceCard,1);previewArea.Children.Add(evidenceCard);
         Grid.SetRow(previewArea,1);analysis.Children.Add(previewArea);

@@ -142,7 +142,7 @@ internal sealed partial class MainWindow
         return new Border{Width=72,Height=64,CornerRadius=new CornerRadius(9),Background=Tone("#E7F1FF"),Child=canvas};
     }
 
-    private static TextBlock SectionTitle(string title,string glyph)
+    private static TextBlock SectionTitle(string title)
     {
         // Text remains accessible and selectable; decorative glyphs never carry state.
         return new TextBlock{Text=title,FontSize=16,FontWeight=FontWeights.SemiBold,Foreground=Brush("Ink"),Margin=new Thickness(0,4,0,8)};

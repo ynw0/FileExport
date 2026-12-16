@@ -31,7 +31,7 @@ internal sealed partial class MainWindow
             selectedTask.Text=table.SelectedItem is ExportRow row?$"{row.Number} · {row.Recipient}\n外发用途：{row.Purpose}":"未选中待输出申请。";
             deviceChip.Text=readiness.Text=="绑定盘已就绪。"?"已就绪":readiness.Text.Contains("等待安全弹出")?"待弹出":readiness.Text.Contains("等待归还")?"待归还":"请查看设备状态";
             deviceChip.Foreground=readiness.Text=="绑定盘已就绪。"?Brush("Success"):Brush("Muted");
-            lastTaskText.Text=lastTask is null?"":"最近执行："+lastTask.Number;
+            lastTaskText.Text=lastTask is null?"本次会话尚未执行输出。":"最近执行："+lastTask.Number;
             if (exportButton is not null) exportButton.IsEnabled = table.SelectedItem is ExportRow && readiness.Text == "绑定盘已就绪。";
             if (ejectButton is not null) ejectButton.IsEnabled = readiness.Text == "绑定盘已就绪。" ||
                 readiness.Text.Contains("等待安全弹出") || readiness.Text.Contains("安全弹出未完成") || readiness.Text.Contains("可以安全弹出");
@@ -163,14 +163,13 @@ internal sealed partial class MainWindow
         var tablePanel=new DockPanel();DockPanel.SetDock(empty,Dock.Bottom);tablePanel.Children.Add(empty);
         tablePanel.Children.Add(TableArea("待输出申请",table,Button("刷新任务",Refresh)));
         leftPanel.Children.Add(Card(tablePanel,new Thickness(12),new Thickness(0,0,0,10)));
-        var taskPanel=Form(SectionTitle("当前外发任务",""),selectedTask,exportButton,new Border{Height=1,Background=Brush("Line"),Margin=new Thickness(0,9,0,9)},SectionTitle("最近一次作业进度",""),lastTaskText,outputFlow,transferProgress,transferMessage);
-        if(lastTask is null)lastTaskText.Text="本次会话尚未执行输出。";
+        var taskPanel=Form(SectionTitle("当前外发任务"),selectedTask,exportButton,new Border{Height=1,Background=Brush("Line"),Margin=new Thickness(0,9,0,9)},SectionTitle("最近一次作业进度"),lastTaskText,outputFlow,transferProgress,transferMessage);
         taskPanel.Margin=new Thickness(0);
         var taskCard=Card(Scroll(taskPanel),new Thickness(12),new Thickness(0));Grid.SetRow(taskCard,1);leftPanel.Children.Add(taskCard);
         var rightPanel=new StackPanel();
         var mediaRow=new Grid();mediaRow.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});mediaRow.ColumnDefinitions.Add(new ColumnDefinition());
         mediaRow.Children.Add(DeviceMark());var deviceInfo=Form(deviceChip,bindingLabel);deviceInfo.Margin=new Thickness(10,0,0,0);Grid.SetColumn(deviceInfo,1);mediaRow.Children.Add(deviceInfo);
-        var device=Form(SectionTitle("专用 U 盘状态",""),mediaRow,readiness,Row(Button("检查设备",()=>CheckMedia(true)),ejectButton));device.Margin=new Thickness(0);
+        var device=Form(SectionTitle("专用 U 盘状态"),mediaRow,readiness,Row(Button("检查设备",()=>CheckMedia(true)),ejectButton));device.Margin=new Thickness(0);
         rightPanel.Children.Add(Card(device,new Thickness(12),new Thickness(0,0,0,10)));
         var historyPanel=Form(Label("任务操作记录"),taskHistory);historyPanel.Margin=new Thickness(0);
         rightPanel.Children.Add(Card(historyPanel,new Thickness(12),new Thickness(0,0,0,10)));
