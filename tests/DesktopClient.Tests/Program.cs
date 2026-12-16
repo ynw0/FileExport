@@ -32,6 +32,10 @@ internal static class Program
             else{if((mask&1)!=0)expected.Add("workbench");if((mask&2)!=0)expected.Add("reviews");if((mask&4)!=0)expected.Add("audit");if((mask&8)!=0){expected.Add("accounts");expected.Add("media-admin");}if((mask&3)!=0)expected.Add("notifications");}
             Assert(MainWindow.VisiblePages(outputMode,roles).SequenceEqual(expected),"Role navigation mask "+mask+" output "+outputMode);
         }
+        var fitted=MainWindow.FitColumnWidths(900,[150,120,80],[0,1,2]);
+        Assert(Math.Abs(fitted.Sum()-900)<.01 && fitted[0]==150 && fitted[2]>fitted[1],"Table fills viewport and reserves ID width");
+        var narrow=MainWindow.FitColumnWidths(240,[150,120,80],[0,1,2]);
+        Assert(narrow.SequenceEqual(new double[]{150,120,80}),"Narrow table keeps readable minimum widths");
         var actual = new MainWindow.BindingCandidateRow(new BindingCandidate(
             @"USB\VID_3535&PID_6300\819F32A7C030E663", "819F32A7C030E663", "test", "USB Mass Storage Device", 0, true));
         Assert(actual.Vid == "3535" && actual.Pid == "6300", "Hardware ID parsing");

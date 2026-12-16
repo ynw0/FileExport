@@ -237,9 +237,10 @@ internal sealed partial class MainWindow : Window
             Margin = new Thickness(16, 0, 18, 0), FontSize = 12
         });
         account.Children.Add(new Border { Width = 1, Height = 25, Background = Brush("Line"), Margin = new Thickness(0, 0, 16, 0) });
-        var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        identity.Children.Add(new TextBlock { Text = session.Login, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
-        identity.Children.Add(new TextBlock { Text = string.Join(" / ", session.Roles.Select(RoleName)), FontSize = 11, Foreground = Brush("Muted") });
+        var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin=new Thickness(9,0,12,0), MaxWidth=160 };
+        account.Children.Add(UserMark());
+        identity.Children.Add(new TextBlock { Text = session.Login, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), TextTrimming=TextTrimming.CharacterEllipsis, ToolTip=session.Login });
+        identity.Children.Add(new TextBlock { Text = string.Join(" / ", session.Roles.Select(RoleName)), FontSize = 11, Foreground = Brush("Muted"), TextTrimming=TextTrimming.CharacterEllipsis, ToolTip=string.Join(" / ", session.Roles.Select(RoleName)) });
         account.Children.Add(identity);
         account.Children.Add(Button("诊断日志", OpenClientLogs));
         account.Children.Add(Button("退出登录", async () =>
@@ -410,7 +411,6 @@ internal sealed partial class MainWindow : Window
             CornerRadius = new CornerRadius(9),
             Padding = padding,
             Margin = margin,
-            Effect = (System.Windows.Media.Effects.DropShadowEffect)Application.Current.FindResource("CardShadow"),
             Child = child
         };
     }
@@ -532,6 +532,7 @@ internal sealed partial class MainWindow : Window
     private static DataGrid Table(params (string Title, string Property)[] fields)
     {
         var table = new DataGrid { Foreground = Brush("Ink"), AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
+            HorizontalAlignment=HorizontalAlignment.Stretch, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
             SelectionMode = DataGridSelectionMode.Single, SelectionUnit = DataGridSelectionUnit.FullRow,
             MinHeight = 150, MaxHeight = 420, Margin = new Thickness(0, 8, 0, 10) };
         foreach (var (title, property) in fields)

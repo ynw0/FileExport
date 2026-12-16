@@ -57,7 +57,9 @@ internal sealed partial class MainWindow
         requests.Columns[0].Width = 160;
         foreach(var column in requests.Columns) column.MinWidth=64;
         StatusColumn(requests,6,"ScanSummary");StatusColumn(requests,7,"DisplayState");
-        var search = new TextBox { Width = 180, ToolTip = "搜索接收方、用途或文件名" };
+        FitTable(requests,[155,137,90,100,58,84,99,95],[0,0,2,3,0,0,0,0]);
+        FitTable(files,[118,80,105],[3,0,2]);
+        var search = new TextBox { Width = 190, ToolTip = "搜索接收方、用途或文件名" };
         var states = new ComboBox { Width = 145, ItemsSource = new[] { "全部状态", "草稿", "检测中", "待审批", "审批已通过", "已导出", "已驳回", "已撤销", "待核对", "正在导出" }, SelectedIndex = 0 };
         var count = Hint("");
         var detail = Hint("请选择申请。");
@@ -68,6 +70,7 @@ internal sealed partial class MainWindow
         Button? add = null, submit = null, cancel = null, revision = null;
         var scanServiceState = Hint("正在读取检测服务状态…");
         var scanServiceDetail = Hint("");
+        var scanResultHeadline=Hint("尚未选择申请。");
         var scanProgressLabel = Hint("选择申请查看文件检测进度。");
         Button? newRequestButton=null;
         var recentRequests = new StackPanel();
@@ -96,6 +99,12 @@ internal sealed partial class MainWindow
                     (incomplete > 0 ? $" · {incomplete} 个文件检测不完整" : "");
 
             }
+            scanResultHeadline.Text=selected is null?"尚未选择申请。":
+                selected.Files.Length==0?"尚未添加文件。":
+                selected.Files.Any(file=>file.ScanStatus=="Pending")?"部分文件尚未完成检测":
+                selected.Files.Any(file=>file.ScanStatus=="Incomplete")?"存在检测不完整的文件":
+                selected.Files.Any(file=>file.Matches.Length>0)?"发现敏感关键词，请查看检测结果":"检测完成，未发现配置的关键词";
+            scanResultHeadline.Foreground=selected?.Files.Any(file=>file.ScanStatus=="Incomplete"||file.Matches.Length>0)==true?Brush("Warning"):Brush("Ink");
             var currentStatus = selected?.Status;
             int stage=currentStatus switch { null=>-1,"Scanning"=>1,"Review"=>2,"Approved" or "Exporting" or "Delivered"=>3,_=>0 };
             if(currentStatus is "Rejected" or "Canceled" or "NeedsReview") stage=-1;
@@ -357,22 +366,34 @@ internal sealed partial class MainWindow
         });
         revision = Button("创建新版", () => requests.SelectedItem is RequestRow row ? NewRequest(row) : Task.CompletedTask);
         var view = new Grid();
-        view.RowDefinitions.Add(new RowDefinition { Height=new GridLength(1,GridUnitType.Star),MinHeight=155 });
+        view.RowDefinitions.Add(new RowDefinition { Height=new GridLength(.88,GridUnitType.Star),MinHeight=180 });
         view.RowDefinitions.Add(new RowDefinition { Height=new GridLength(1.15,GridUnitType.Star),MinHeight=190 });
-        var tabs=Row(Button("我的申请",()=>{states.SelectedIndex=0;return Task.CompletedTask;}),
-            Button("待审批",()=>{states.SelectedIndex=Array.IndexOf((string[])states.ItemsSource,"待审批");return Task.CompletedTask;}),
-            Button("待输出",()=>{states.SelectedIndex=Array.IndexOf((string[])states.ItemsSource,"审批已通过");return Task.CompletedTask;}));
+        var allTab=Button("我的申请",()=>{states.SelectedIndex=0;return Task.CompletedTask;});
+        var reviewTab=Button("待审批",()=>{states.SelectedIndex=Array.IndexOf((string[])states.ItemsSource,"待审批");return Task.CompletedTask;});
+        var outputTab=Button("待输出",()=>{states.SelectedIndex=Array.IndexOf((string[])states.ItemsSource,"审批已通过");return Task.CompletedTask;});
+        void UpdateTabs()
+        {
+            foreach(var item in new[]{(allTab,"全部状态"),(reviewTab,"待审批"),(outputTab,"审批已通过")})
+            {
+                bool active=Equals(states.SelectedItem,item.Item2);
+                item.Item1.Background=active?Brush("AccentSoft"):Brush("Surface");
+                item.Item1.Foreground=active?Brush("Accent"):Brush("Ink");
+                item.Item1.BorderBrush=active?Brush("Accent"):Brush("Line");
+            }
+        }
+        states.SelectionChanged+=(_,_)=>UpdateTabs();UpdateTabs();
+        var tabs=Row(allTab,reviewTab,outputTab);
         var listHeader=new DockPanel();
         newRequestButton=Button("新建申请",()=>NewRequest());
-        DockPanel.SetDock(newRequestButton,Dock.Right);listHeader.Children.Add(newRequestButton);listHeader.Children.Add(Label("申请单列表"));
+        DockPanel.SetDock(newRequestButton,Dock.Right);listHeader.Children.Add(newRequestButton);listHeader.Children.Add(SectionTitle("申请单列表",""));
         var top=new DockPanel();
         DockPanel.SetDock(listHeader,Dock.Top);top.Children.Add(listHeader);
-        var filters=Row(tabs,search,states,Button("刷新",Refresh),count);
+        var filters=Row(tabs,SearchField(search,"搜索申请编号、文件名"),states,Button("刷新",Refresh),count);
         DockPanel.SetDock(filters,Dock.Top);top.Children.Add(filters);
         top.Children.Add(requests);requests.MinHeight=0;requests.MaxHeight=double.PositiveInfinity;
         var topCard=Card(top,new Thickness(10),new Thickness(0,0,0,10));view.Children.Add(topCard);
         var bottom=new DockPanel();
-        var bottomTitle=Label("申请工作台");DockPanel.SetDock(bottomTitle,Dock.Top);bottom.Children.Add(bottomTitle);
+        var bottomTitle=SectionTitle("申请工作台","");DockPanel.SetDock(bottomTitle,Dock.Top);bottom.Children.Add(bottomTitle);
         DockPanel.SetDock(workflowSlot,Dock.Top);bottom.Children.Add(workflowSlot);
         var resultButton=Button("查看检测结果",()=>
         {
@@ -397,9 +418,9 @@ internal sealed partial class MainWindow
         detail.FontSize=11;detail.Margin=new Thickness(0,3,0,3);detail.MaxHeight=34;
         DockPanel.SetDock(detail,Dock.Bottom);bottom.Children.Add(detail);
         var columns=new Grid();
-        columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-        columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1.55,GridUnitType.Star)});
-        columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(.85,GridUnitType.Star)});
+        columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(.83,GridUnitType.Star)});
+        columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1.75,GridUnitType.Star)});
+        columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(.82,GridUnitType.Star)});
         var info=Card(Scroll(Form(Label("申请信息"),infoText)),new Thickness(7),new Thickness(0,0,7,0));
         var filePanel=TableArea("文件列表",files);
         var fileCard2=Card(filePanel,new Thickness(7),new Thickness(0,0,7,0));Grid.SetColumn(fileCard2,1);
@@ -411,10 +432,12 @@ internal sealed partial class MainWindow
 
         var rightRail=new StackPanel();
         var scanPanel=new StackPanel();
-        scanPanel.Children.Add(Label("检测进度与结果"));
+        scanPanel.Children.Add(SectionTitle("检测进度与结果",""));
         var scanRow=new Grid();scanRow.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});scanRow.ColumnDefinitions.Add(new ColumnDefinition());
         scanRow.Children.Add(ring);var scanCopy=Form(scanProgressLabel,scanServiceState);scanCopy.Margin=new Thickness(9,0,0,0);Grid.SetColumn(scanCopy,1);scanRow.Children.Add(scanCopy);
-        scanPanel.Children.Add(scanRow);scanPanel.Children.Add(scanServiceDetail);scanPanel.Children.Add(fileSummary);
+        scanPanel.Children.Add(scanRow);scanPanel.Children.Add(scanServiceDetail);
+        var scanResult=Form(scanResultHeadline,fileSummary);scanResult.Margin=new Thickness(0);
+        scanPanel.Children.Add(new Border{Background=Brush("AccentSoft"),CornerRadius=new CornerRadius(6),Padding=new Thickness(9),Child=scanResult});
         rightRail.Children.Add(Card(scanPanel,new Thickness(12),new Thickness(0,0,0,10)));
         var currentPanel=Form(Label("本人待输出申请"),pendingSummary,Hint("请在输出端领取本人已批准的文件。"));currentPanel.Margin=new Thickness(0);
         rightRail.Children.Add(Card(currentPanel,new Thickness(12),new Thickness(0,0,0,10)));
@@ -466,7 +489,9 @@ internal sealed partial class MainWindow
         files.Columns[2].Width = new DataGridLength(2, DataGridLengthUnitType.Star);
         reviews.Columns[0].Width = 170;
         StatusColumn(reviews,5,"State");
+        FitTable(reviews,[155,92,110,150,62,110],[0,1,2,4,0,0]);
         var evidence = new TreeView { BorderThickness = new Thickness(0), MaxHeight = 155 };
+        var evidenceSummary=Hint("请选择文件。");
         var details = new Expander { Header = "检测明细", Content = evidence, Margin = new Thickness(0, 6, 0, 4) };
         var comment = new TextBox { MaxLength = 2000, MinWidth = 180, Height = 112, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
         var count = Hint("");
@@ -487,9 +512,12 @@ internal sealed partial class MainWindow
         void Clear()
         {
             evidence.Items.Clear();
+            evidenceSummary.Text="请选择文件。";
             details.Visibility = Visibility.Collapsed;
             if (files.SelectedItem is FileRow file)
             {
+                evidenceSummary.Text=file.Name+"\n"+file.Result;
+                evidenceSummary.Foreground=file.ScanStatus=="Incomplete"||file.Matches.Length>0?Brush("Warning"):Brush("Ink");
                 var groups = file.Matches.GroupBy(hit => hit.Location.Contains(" / ")
                     ? hit.Location[..hit.Location.LastIndexOf(" / ", StringComparison.Ordinal)] : file.Name);
                 foreach (var group in groups)
@@ -544,6 +572,7 @@ internal sealed partial class MainWindow
         previewButton = Button("查看文件", PreviewFile);
         // 文件名单击预览，下载单独操作，读取点击行而非上一次选中的行。
         var download = new FrameworkElementFactory(typeof(Button));
+        download.SetValue(Control.MinHeightProperty,26d);download.SetValue(Control.PaddingProperty,new Thickness(10,3,10,3));
         download.SetValue(ContentControl.ContentProperty, "下载");
         download.AddHandler(System.Windows.Controls.Button.ClickEvent, new RoutedEventHandler(async (sender, e) =>
         {
@@ -560,7 +589,8 @@ internal sealed partial class MainWindow
         }));
         files.Columns.Add(new DataGridTemplateColumn { Header = "操作", Width = 90,
             CellTemplate = new DataTemplate { VisualTree = download } });
-        var fileNameStyle = new Style(typeof(DataGridCell));
+        FitTable(files,[190,88,155,94],[3,0,2,0]);
+        var fileNameStyle = new Style(typeof(DataGridCell),(Style)FindResource(typeof(DataGridCell)));
         fileNameStyle.Setters.Add(new Setter(CursorProperty, System.Windows.Input.Cursors.Hand));
         fileNameStyle.Setters.Add(new EventSetter(MouseLeftButtonUpEvent, new System.Windows.Input.MouseButtonEventHandler(
             async (sender, _) =>
@@ -621,7 +651,7 @@ internal sealed partial class MainWindow
         previewArea.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1.5,GridUnitType.Star)});
         previewArea.ColumnDefinitions.Add(new ColumnDefinition());
         var previewCard=Card(inlinePreview,new Thickness(8),new Thickness(0,0,8,0));
-        var evidenceCard=Card(Scroll(Form(Label("检测结果"),details)),new Thickness(8),new Thickness(0));
+        var evidenceCard=Card(Scroll(Form(SectionTitle("检测结果",""),evidenceSummary,details)),new Thickness(8),new Thickness(0));
         details.IsExpanded=true;
         previewArea.Children.Add(previewCard);Grid.SetColumn(evidenceCard,1);previewArea.Children.Add(evidenceCard);
         Grid.SetRow(previewArea,1);analysis.Children.Add(previewArea);

@@ -95,11 +95,77 @@ internal sealed partial class MainWindow
         return grid;
     }
 
+    // Explicit pixel widths prevent WPF star columns from collapsing when a table
+    // is first measured inside a nested workbench. Narrow windows scroll instead.
+    internal static double[] FitColumnWidths(double available, double[] minimum, double[] weights)
+    {
+        if(minimum.Length!=weights.Length || weights.Any(w=>w<0))throw new ArgumentException("Invalid column layout");
+        double extra=Math.Max(0,available-minimum.Sum()), total=weights.Sum();
+        return minimum.Select((m,i)=>m+(total>0?extra*weights[i]/total:0)).ToArray();
+    }
+    private static void FitTable(DataGrid grid,double[] minimum,double[] weights)
+    {
+        if(grid.Columns.Count!=minimum.Length)throw new ArgumentException("Column layout mismatch");
+        void Resize()
+        {
+            if(grid.ActualWidth<=0)return;
+            var widths=FitColumnWidths(Math.Max(0,grid.ActualWidth-20),minimum,weights);
+            for(int i=0;i<widths.Length;i++)
+            {
+                grid.Columns[i].MinWidth=minimum[i];
+                if(!grid.Columns[i].Width.IsAbsolute || Math.Abs(grid.Columns[i].Width.Value-widths[i])>.5)
+                    grid.Columns[i].Width=new DataGridLength(widths[i]);
+            }
+        }
+        for(int i=0;i<minimum.Length;i++){grid.Columns[i].MinWidth=minimum[i];grid.Columns[i].Width=minimum[i];}
+        grid.SizeChanged+=(_,_)=>Resize();grid.Loaded+=(_,_)=>Resize();
+    }
+
+    private static FrameworkElement UserMark()
+    {
+        var canvas=new Canvas{Width=32,Height=32};
+        canvas.Children.Add(new Ellipse{Width=32,Height=32,Fill=Tone("#578AD8")});
+        var head=new Ellipse{Width=10,Height=10,Fill=Brushes.White};Canvas.SetLeft(head,11);Canvas.SetTop(head,6);canvas.Children.Add(head);
+        var body=new Path{Data=Geometry.Parse("M6,26 C6,15 26,15 26,26 Z"),Fill=Brushes.White};canvas.Children.Add(body);
+        return canvas;
+    }
+
+    private static FrameworkElement DeviceMark()
+    {
+        var canvas=new Canvas{Width=62,Height=54};
+        var shell=new Rectangle{Width=47,Height=26,RadiusX=5,RadiusY=5,Fill=new LinearGradientBrush(Color.FromRgb(154,174,197),Color.FromRgb(65,86,113),90),Stroke=Tone("#7288A4"),StrokeThickness=1};
+        Canvas.SetLeft(shell,7);Canvas.SetTop(shell,19);canvas.Children.Add(shell);
+        var plug=new Rectangle{Width=17,Height=20,RadiusX=2,RadiusY=2,Fill=Tone("#C6D6E8"),Stroke=Tone("#8399B4"),StrokeThickness=1};
+        Canvas.SetLeft(plug,42);Canvas.SetTop(plug,5);canvas.Children.Add(plug);
+        var stripe=new Rectangle{Width=24,Height=4,RadiusX=2,RadiusY=2,Fill=Tone("#DCE8F5")};
+        Canvas.SetLeft(stripe,13);Canvas.SetTop(stripe,27);canvas.Children.Add(stripe);
+        return new Border{Width=72,Height=64,CornerRadius=new CornerRadius(9),Background=Tone("#E7F1FF"),Child=canvas};
+    }
+
+    private static TextBlock SectionTitle(string title,string glyph)
+    {
+        // Text remains accessible and selectable; decorative glyphs never carry state.
+        return new TextBlock{Text=title,FontSize=16,FontWeight=FontWeights.SemiBold,Foreground=Brush("Ink"),Margin=new Thickness(0,4,0,8)};
+    }
+
+    private static Grid SearchField(TextBox input,string placeholder)
+    {
+        var grid=new Grid{Width=input.Width};
+        input.Width=double.NaN;input.Padding=new Thickness(10,7,28,7);
+        grid.Children.Add(input);
+        var hint=new TextBlock{Text=placeholder,FontSize=12,Foreground=Brush("Muted"),VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(10,0,24,0),TextTrimming=TextTrimming.CharacterEllipsis,IsHitTestVisible=false};
+        var icon=new TextBlock{Text="\uE721",FontFamily=new FontFamily("Segoe MDL2 Assets"),FontSize=14,Foreground=Brush("Muted"),HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,9,0),IsHitTestVisible=false};
+        grid.Children.Add(hint);grid.Children.Add(icon);
+        void Refresh()=>hint.Visibility=input.Text.Length==0&&!input.IsKeyboardFocused?Visibility.Visible:Visibility.Collapsed;
+        input.TextChanged+=(_,_)=>Refresh();input.IsKeyboardFocusWithinChanged+=(_,_)=>Refresh();Refresh();
+        return grid;
+    }
+
     private static void StatusColumn(DataGrid grid, int index, string property)
     {
         var border = new FrameworkElementFactory(typeof(Border));
         border.SetValue(Border.CornerRadiusProperty,new CornerRadius(4));
-        border.SetValue(Border.PaddingProperty,new Thickness(6,3,6,3));
+        border.SetValue(Border.PaddingProperty,new Thickness(7,3,7,3));
         border.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Left);
         var style=new Style(typeof(Border));
         style.Setters.Add(new Setter(Border.BackgroundProperty,Tone("#E5EBF4")));
@@ -108,6 +174,7 @@ internal sealed partial class MainWindow
         text.SetValue(TextBlock.FontSizeProperty,12d);
         text.SetValue(TextBlock.TextTrimmingProperty,TextTrimming.CharacterEllipsis);
         text.SetValue(TextBlock.ForegroundProperty,Brush("Ink"));
+        border.SetBinding(FrameworkElement.ToolTipProperty,new System.Windows.Data.Binding(property));
         foreach(var (value,color) in new[]{("检测中","#DCEAFF"),("检测完成","#DDF1E6"),("审批通过","#DDF1E6"),("已导出","#DDF1E6"),("待审批","#FFF0D6"),("待检测","#FFF0D6"),("检测不完整","#FFF0D6"),("已驳回","#FCE2E3"),("待核对","#FFF0D6")})
         {
             var trigger=new DataTrigger { Binding=new System.Windows.Data.Binding(property),Value=value };
