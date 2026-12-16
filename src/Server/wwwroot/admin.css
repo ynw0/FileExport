@@ -118,3 +118,5 @@ dialog h2{font-size:21px;margin-bottom:8px}
   .role-card{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.audit-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px 12px}.audit-filters .field{margin:0 0 10px;max-width:none}.audit-filters label{font-size:12px;color:var(--muted)}.audit-detail{padding:10px;background:#fff}.audit-detail>.actions{margin-bottom:8px}.audit-detail .hint{white-space:pre-wrap}.audit-expanded>td{background:#f4f8fd;padding:10px}.audit-detail details{min-width:60px}.audit-detail details p{max-width:360px;white-space:pre-wrap}

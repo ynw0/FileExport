@@ -65,6 +65,9 @@ internal static class Program
         using var gateway = new Gateway(new Uri("https://localhost:7443/"));
         var main = new MainWindow(gateway, false);
         var output = new MainWindow(gateway, true);
+        Assert(main.Icon!=null && output.Icon!=null && !Equals(main.Icon,output.Icon),"Distinct terminal icons");
+        var auditFile=new AuditFileRow("技术资料.zip",1024,"检测不完整","部分成员无法检测","[]",[1,2]);
+        Assert(auditFile.OutputState.Contains("第 1、2 次") && auditFile.Evidence.Contains("部分成员"),"Audit file evidence and verification attempts");
         foreach (var (owner, name, required) in new (MainWindow, string, string[])[]
         {
             (main, "RequestScreen", ["新建申请","提交审批","添加文件","查看检测结果"]),
@@ -111,7 +114,7 @@ internal static class Program
                 grids[0].SelectedIndex = 0;
             }
             else if (name == "AuditScreen")
-                grids[0].ItemsSource = new[] { new AuditRow(time,"Bind",id,"admin",id,"USB-001",null,[]),new AuditRow(time,"Delivered",id,"applicant",id,"USB-001",null,["设备检测报告.html"]) };
+                grids[0].ItemsSource = new[] { new AuditRecordRow(id,"20261211-applicant-0001",time,"applicant","合作单位","USB-001",2,3390000,2,"已完成","已安全弹出，待归还",time,"",0),new AuditRecordRow(null,"",time,"admin","","USB-001",0,0,0,"介质操作","绑定专用盘",time,"",1) };
             else if (name is "AccountScreen" or "NotificationsScreen" or "MediaAdministrationScreen")
             {
                 string record = name == "AccountScreen" ? "AccountRow" : name == "NotificationsScreen" ? "NotificationRow" : "MediaRow";

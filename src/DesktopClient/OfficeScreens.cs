@@ -654,20 +654,80 @@ internal sealed partial class MainWindow
 
     private (FrameworkElement, Func<Task>) AuditScreen()
     {
-        var table = Table(("时间", "LocalTime"), ("动作", "Description"), ("人员", "User"), ("盘号", "Asset"),
-            ("文件", "FileNames"), ("申请编号", "Number"), ("处置原因", "Reason"));
-        var person = new TextBox { MinWidth = 120 };
-        var asset = new TextBox { MinWidth = 120 };
-        var file = new TextBox { MinWidth = 200 };
-        var since = new DatePicker();
+        var table=Table(("申请时间","LocalTime"),("申请编号","DisplayNumber"),("申请人 / 操作人","Person"),
+            ("文件数及大小","FileSummary"),("状态 / 当前阶段","StatusText"),("介质编号","Asset"));
+        FitTable(table,[135,190,110,130,190,150],[0,2,0,0,3,1]);
+        table.MinHeight=0;table.MaxHeight=double.PositiveInfinity;
+        var since=new DatePicker{Width=128,Height=36,Language=System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN")};
+        var until=new DatePicker{Width=128,Height=36,Language=System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN")};
+        var person=new TextBox{Width=116,Height=36};var asset=new TextBox{Width=155,Height=36};
+        var file=new TextBox{Width=156,Height=36};var number=new TextBox{Width=166,Height=36};
+        var state=new ComboBox{Width=120,Height=36,ItemsSource=new[]{"全部状态","进行中","已完成","已撤销","已驳回","异常","介质操作"},SelectedIndex=0};
+        var count=Hint("");count.Margin=new Thickness(8,0,0,0);count.VerticalAlignment=VerticalAlignment.Center;
+        var body=new Grid();body.RowDefinitions.Add(new RowDefinition());body.RowDefinitions.Add(new RowDefinition{Height=new GridLength(0)});
+        body.Children.Add(table);
+        var detailHost=new ContentControl{Margin=new Thickness(0,8,0,0)};
+        Grid.SetRow(detailHost,1);body.Children.Add(detailHost);
+        int page=1;
+        Button? prev=null,next=null,expand=null;
+        void CloseDetail(){detailHost.Content=null;body.RowDefinitions[1].Height=new GridLength(0);if(expand is not null)expand.Content="展开详情";}
         async Task Load()
         {
-            var after = since.SelectedDate is DateTime date ? new DateTimeOffset(date).ToString("O") : "";
-            var path = $"audit/events?person={Uri.EscapeDataString(person.Text)}&asset={Uri.EscapeDataString(asset.Text)}&file={Uri.EscapeDataString(file.Text)}";
-            if (after.Length > 0) path += "&since=" + Uri.EscapeDataString(after);
-            table.ItemsSource = await api.GetAsync<AuditRow[]>(path);
+            CloseDetail();
+            var path=$"audit/records?page={page}&person={Uri.EscapeDataString(person.Text.Trim())}&asset={Uri.EscapeDataString(asset.Text.Trim())}&file={Uri.EscapeDataString(file.Text.Trim())}&number={Uri.EscapeDataString(number.Text.Trim())}&state={Uri.EscapeDataString(state.SelectedIndex==0?"":state.SelectedItem?.ToString()??"")}";
+            if(since.SelectedDate is DateTime start)path+="&since="+Uri.EscapeDataString(new DateTimeOffset(start).ToString("O"));
+            if(until.SelectedDate is DateTime end)path+="&until="+Uri.EscapeDataString(new DateTimeOffset(end.AddDays(1)).ToString("O"));
+            var result=await api.GetAsync<AuditPage>(path);
+            table.ItemsSource=result.Records;
+            count.Text=$"第 {page} 页 · {result.Records.Length} 条记录";
+            if(prev is not null)prev.IsEnabled=page>1;if(next is not null)next.IsEnabled=result.HasMore;
         }
-        return (ListPage(Form(Row(Field("起始日期", since), Field("人员账号", person), Field("介质编号", asset), Field("文件名", file)), Row(Button("查询", Load), Button("清除筛选", async () => { since.SelectedDate = null; person.Clear(); asset.Clear(); file.Clear(); await Load(); }))),table),Load);
+        async Task Search(){page=1;await Load();}
+        async Task Expand()
+        {
+            if(detailHost.Content is not null){CloseDetail();return;}
+            if(table.SelectedItem is not AuditRecordRow row)return;
+            if(row.Request is not Guid id)
+                detailHost.Content=Scroll(Form(Label(row.Stage),Hint($"操作人：{row.Person}    介质编号：{row.Asset}\n{row.LocalTime:yyyy-MM-dd HH:mm:ss}\n处置原因：{row.Reason}")));
+            else
+            {
+                var detail=await api.GetAsync<AuditDetailRow>($"audit/records/{id:D}");
+                var filesGrid=Table(("文件名","Name"),("大小","SizeText"),("检测结果","ScanResult"),("输出核验","OutputState"));
+                FitTable(filesGrid,[180,82,180,140],[3,0,2,1]);filesGrid.MinHeight=0;filesGrid.MaxHeight=double.PositiveInfinity;
+                var evidence=Hint("选择文件查看关键词命中位置及检测说明。");
+                evidence.Margin=new Thickness(4,6,4,6);
+                filesGrid.SelectionChanged+=(_,_)=>evidence.Text=filesGrid.SelectedItem is AuditFileRow selected?(
+                    string.IsNullOrWhiteSpace(selected.Evidence)?"没有记录其他检测说明。":selected.Evidence):"选择文件查看检测说明。";
+                int filePage=0;var fileCount=Hint("");Button? back=null,forward=null;
+                void ShowFiles(){filesGrid.ItemsSource=detail.Files.Skip(filePage*50).Take(50).ToArray();fileCount.Text=$"共 {detail.Files.Length} 个文件 · 第 {filePage+1} 页";if(back is not null)back.IsEnabled=filePage>0;if(forward is not null)forward.IsEnabled=(filePage+1)*50<detail.Files.Length;}
+                back=Button("上一页",()=>{filePage--;ShowFiles();return Task.CompletedTask;});
+                forward=Button("下一页",()=>{filePage++;ShowFiles();return Task.CompletedTask;});ShowFiles();
+                var filePanel=new DockPanel();var fileTools=Row(back,forward,fileCount);DockPanel.SetDock(fileTools,Dock.Top);filePanel.Children.Add(fileTools);
+                var evidenceScroll=Scroll(evidence);evidenceScroll.MaxHeight=106;DockPanel.SetDock(evidenceScroll,Dock.Bottom);filePanel.Children.Add(evidenceScroll);filePanel.Children.Add(filesGrid);
+                var events=Table(("时间","LocalTime"),("操作","Action"),("人员","User"),("输出次数","AttemptText"),("介质编号","Asset"),("文件","File"));
+                FitTable(events,[145,165,90,85,150,125],[0,3,0,0,1,2]);events.ItemsSource=detail.Events;events.MinHeight=0;events.MaxHeight=double.PositiveInfinity;
+                var info=Scroll(Form(Label("申请信息"),Hint($"申请编号：{detail.Number}\n申请人：{detail.Requester}    审批人：{detail.Reviewer}\n接收方：{detail.Recipient}\n外发用途：{detail.Purpose}"),Label("审批信息"),
+                    Hint(string.IsNullOrWhiteSpace(detail.Decision)?"尚无审批意见":detail.Decision),
+                    Hint(string.IsNullOrWhiteSpace(detail.Signer)?"":$"签名：{detail.Signer}    {detail.DecidedAt?.ToLocalTime():yyyy-MM-dd HH:mm}")));
+                detailHost.Content=new TabControl{Items={new TabItem{Header="文件明细",Content=filePanel},new TabItem{Header="流程记录",Content=events},new TabItem{Header="申请详情",Content=info}},SelectedIndex=0};
+            }
+            body.RowDefinitions[1].Height=new GridLength(1.1,GridUnitType.Star);
+            if(expand is not null)expand.Content="收起详情";
+        }
+        expand=Button("展开详情",Expand);expand.IsEnabled=false;
+        table.SelectionChanged+=(_,_)=>{CloseDetail();expand.IsEnabled=table.SelectedItem is AuditRecordRow;};
+        table.MouseDoubleClick+=async (_,_)=>{if(table.SelectedItem is AuditRecordRow)await RunAsync(Expand);};
+        prev=Button("上一页",async()=>{page=Math.Max(1,page-1);await Load();});prev.IsEnabled=false;
+        next=Button("下一页",async()=>{page++;await Load();});next.IsEnabled=false;
+        var search=Button("查询",Search);search.Style=(Style)FindResource("PrimaryButton");
+        var clear=Button("清除筛选",async()=>{since.SelectedDate=until.SelectedDate=null;person.Clear();asset.Clear();file.Clear();number.Clear();state.SelectedIndex=0;await Search();});
+        var fields=new WrapPanel{Orientation=Orientation.Horizontal};
+        foreach(var item in new[]{("起始日期",(Control)since),("结束日期",until),("人员账号",person),("介质编号",asset),("文件名",file),("申请编号",number),("流程状态",state)})
+        {
+            var field=new StackPanel{Margin=new Thickness(0,0,10,4)};field.Children.Add(new TextBlock{Text=item.Item1,FontSize=12,Foreground=Brush("Muted"),Margin=new Thickness(0,0,0,4)});field.Children.Add(item.Item2);fields.Children.Add(field);
+        }
+        var toolbar=new StackPanel();toolbar.Children.Add(fields);toolbar.Children.Add(Row(search,clear,expand,prev,next,count));
+        return (ListPage(toolbar,body),Load);
     }
 
     private static string[] Markers(FileRow file) =>

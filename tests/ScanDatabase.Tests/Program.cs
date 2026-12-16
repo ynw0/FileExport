@@ -106,6 +106,15 @@ try
     var retention = new FileRetentionWorker(scanner,files,0,NullLogger<FileRetentionWorker>.Instance);
     await retention.MarkExpiredAsync(ct);
     Assert(await Scalar("SELECT purge_started_at IS NOT NULL FROM export_request WHERE id=$1",plain) is true,"retention works with column-level privileges");
-    Console.WriteLine("Scanner PostgreSQL permissions, complete scan, manual archive approval and retention: PASS");
+    var grouped=await AuditApi.ReadRecordsAsync(api,null,null,null,null,null,null,null,1,ct);
+    Assert(grouped.Records.Count(r=>r.Request==archive)==1,"one audit row per request");
+    Assert(grouped.Records.Any(r=>r.Request==archive&&r.Stage=="介质已归还"),"returned delivery state");
+    Assert(grouped.Records.Any(r=>r.Request==plain&&r.Category=="已撤销"),"canceled request remains visible");
+    Assert(grouped.Records.Any(r=>r.Request==own&&r.Category=="已驳回"),"rejected request remains visible");
+    var groupedFile=await AuditApi.ReadRecordsAsync(api,null,null,null,null,"sample",null,null,1,ct);
+    Assert(groupedFile.Records.Count==1&&groupedFile.Records[0].Request==archive,"partial filename returns request");
+    var audit=await AuditApi.ReadDetailAsync(api,archive,ct);
+    Assert(audit is not null&&audit.Files.Count==1&&audit.Files[0].VerifiedAttempts.SequenceEqual(new[]{1})&&audit.Events.Any(e=>e.Action=="介质归还完成"),"real verification and return events");
+    Console.WriteLine("Scanner PostgreSQL permissions, audit grouping, complete scan, manual archive approval and retention: PASS");
 }
 finally { Directory.Delete(root,true); }
