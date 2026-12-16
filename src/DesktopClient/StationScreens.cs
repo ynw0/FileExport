@@ -17,6 +17,8 @@ internal sealed partial class MainWindow
         var transferProgress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 10, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 8, 0, 8) };
         var transferMessage = Hint("");
         var selectedTask=Hint("请选择一项待输出申请。");
+        var lastTaskText=Hint("");
+        var bindingLabel=Hint("尚未读取绑定信息。");
         ExportRow? lastTask=null;
         var returnState=Hint("尚未确认设备状态。");
         var taskHistory=Hint("暂无本次会话的输出操作。");
@@ -24,7 +26,8 @@ internal sealed partial class MainWindow
         bool automaticCheck = false;
         void UpdateExport()
         {
-            selectedTask.Text=(table.SelectedItem as ExportRow ?? lastTask) is ExportRow row?$"{row.Number}\n\n接收方：{row.Recipient}\n\n外发用途：{row.Purpose}":"请选择一项待输出申请。";
+            selectedTask.Text=table.SelectedItem is ExportRow row?$"{row.Number} · {row.Recipient}\n外发用途：{row.Purpose}":"未选中待输出申请。";
+            lastTaskText.Text=lastTask is null?"":"最近执行："+lastTask.Number;
             if (exportButton is not null) exportButton.IsEnabled = table.SelectedItem is ExportRow && readiness.Text == "绑定盘已就绪。";
             if (ejectButton is not null) ejectButton.IsEnabled = readiness.Text == "绑定盘已就绪。" ||
                 readiness.Text.Contains("等待安全弹出") || readiness.Text.Contains("安全弹出未完成") || readiness.Text.Contains("可以安全弹出");
@@ -38,6 +41,16 @@ internal sealed partial class MainWindow
             }
             try {
                 readiness.Text = await Gateway.StationAsync(new { action = "Status" });
+                if(manual)
+                {
+                    try
+                    {
+                        var binding=await Gateway.StationAsync(new { action="Binding" });
+                        var parts=binding.Split('|',2);
+                        bindingLabel.Text=binding=="none"?"尚未绑定专用 U 盘。":parts.Length==2&&Guid.TryParse(parts[0],out _)?"绑定介质："+parts[1]:"暂时无法读取介质编号及文件系统。";
+                    }
+                    catch(Exception error) when(error is not OutOfMemoryException){bindingLabel.Text="暂时无法读取绑定信息。";}
+                }
                 returnState.Text=readiness.Text;
                 if(readiness.Text.Contains("等待安全弹出",StringComparison.Ordinal))SetOutputStage(3);
                 else if(readiness.Text.Contains("等待归还",StringComparison.Ordinal))SetOutputStage(3,true);
@@ -68,6 +81,7 @@ internal sealed partial class MainWindow
             if (MessageBox.Show(this, $"确认将发送给“{row.Recipient}”的文件写入专用盘？", "确认领取",
                 MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
             lastTask=row;
+            UpdateExport();
             SetOutputStage(0);
             transferProgress.Value = 0;
             transferProgress.Visibility = Visibility.Visible;
@@ -145,11 +159,11 @@ internal sealed partial class MainWindow
         var tablePanel=new DockPanel();DockPanel.SetDock(empty,Dock.Bottom);tablePanel.Children.Add(empty);
         tablePanel.Children.Add(TableArea("待输出申请",table,Button("刷新任务",Refresh)));
         leftPanel.Children.Add(Card(tablePanel,new Thickness(12),new Thickness(0,0,0,10)));
-        var taskPanel=Form(Label("当前外发任务"),outputFlow,selectedTask,Label("写入与校验进度"),transferProgress,transferMessage,exportButton);
+        var taskPanel=Form(Label("当前外发任务"),selectedTask,exportButton,Label("最近一次作业进度"),lastTaskText,outputFlow,transferProgress,transferMessage);
         taskPanel.Margin=new Thickness(0);
         var taskCard=Card(Scroll(taskPanel),new Thickness(12),new Thickness(0));Grid.SetRow(taskCard,1);leftPanel.Children.Add(taskCard);
         var rightPanel=new StackPanel();
-        var device=Form(Label("专用 U 盘状态"),readiness,Row(Button("检查设备",()=>CheckMedia(true)),ejectButton));device.Margin=new Thickness(0);
+        var device=Form(Label("专用 U 盘状态"),bindingLabel,readiness,Row(Button("检查设备",()=>CheckMedia(true)),ejectButton));device.Margin=new Thickness(0);
         rightPanel.Children.Add(Card(device,new Thickness(12),new Thickness(0,0,0,10)));
         var historyPanel=Form(Label("任务操作记录"),taskHistory);historyPanel.Margin=new Thickness(0);
         rightPanel.Children.Add(Card(historyPanel,new Thickness(12),new Thickness(0,0,0,10)));

@@ -374,7 +374,25 @@ internal sealed partial class MainWindow
         var bottom=new DockPanel();
         var bottomTitle=Label("申请工作台");DockPanel.SetDock(bottomTitle,Dock.Top);bottom.Children.Add(bottomTitle);
         DockPanel.SetDock(workflowSlot,Dock.Top);bottom.Children.Add(workflowSlot);
-        var actions=Row(add,submit,cancel,revision);
+        var resultButton=Button("查看检测结果",()=>
+        {
+            if(requests.SelectedItem is not RequestRow row)return Task.CompletedTask;
+            var detailList=new StackPanel{Margin=new Thickness(12)};
+            var chosen=files.SelectedItem as FileRow;
+            foreach(var file in chosen is null?row.Files:new[]{chosen})
+            {
+                detailList.Children.Add(Label(file.Name));
+                detailList.Children.Add(Hint(file.Result));
+                if(!string.IsNullOrWhiteSpace(file.ScanMessage))detailList.Children.Add(Hint(file.ScanMessage));
+                foreach(var hit in file.Matches.GroupBy(m=>new{m.Marker,m.Location}).Take(100))
+                    detailList.Children.Add(Hint($"{hit.Key.Marker} · {hit.Key.Location} · {hit.Count()} 处"));
+                detailList.Children.Add(new Border{Height=1,Background=Brush("Line")});
+            }
+            if(row.Files.Length==0)detailList.Children.Add(Hint("当前申请尚未添加文件。"));
+            var dialog=new Window{Owner=this,Title="文件检测结果",Width=680,Height=520,WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=Scroll(detailList)};
+            dialog.ShowDialog();return Task.CompletedTask;
+        });
+        var actions=Row(add,submit,cancel,revision,resultButton);
         DockPanel.SetDock(actions,Dock.Bottom);bottom.Children.Add(actions);
         detail.FontSize=11;detail.Margin=new Thickness(0,3,0,3);detail.MaxHeight=34;
         DockPanel.SetDock(detail,Dock.Bottom);bottom.Children.Add(detail);
@@ -452,6 +470,8 @@ internal sealed partial class MainWindow
         var details = new Expander { Header = "检测明细", Content = evidence, Margin = new Thickness(0, 6, 0, 4) };
         var comment = new TextBox { MaxLength = 2000, MinWidth = 180, Height = 112, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
         var count = Hint("");
+        var reviewFilter=new ComboBox{Width=115,ItemsSource=new[]{"待审批","审批记录"},SelectedIndex=0};
+        RequestRow[] reviewRows=[];
         var summary = Hint("请选择一项申请。");
         Button? approveButton = null, rejectButton = null, previewButton = null;
 
@@ -492,15 +512,21 @@ internal sealed partial class MainWindow
             }
             Update();
         }
-        async Task Refresh()
+        void FilterReviews()
         {
             var selected = (reviews.SelectedItem as RequestRow)?.Id;
-            var rows = (await api.GetAsync<RequestRow[]>("reviews")).Where(r => r.Status is "Review").ToArray();
-            reviews.ItemsSource = rows;
-            reviews.SelectedItem = rows.FirstOrDefault(r => r.Id == selected) ?? rows.FirstOrDefault();
-            count.Text = $"待审批 {rows.Length} 项";
+            var rows=reviewRows.Where(r=>reviewFilter.SelectedIndex==0?r.Status=="Review":r.Status!="Review").ToArray();
+            reviews.ItemsSource=rows;
+            reviews.SelectedItem=rows.FirstOrDefault(r=>r.Id==selected)??rows.FirstOrDefault();
+            count.Text=$"共 {rows.Length} 项";
             Update();
         }
+        async Task Refresh()
+        {
+            reviewRows=await api.GetAsync<RequestRow[]>("reviews");
+            FilterReviews();
+        }
+        reviewFilter.SelectionChanged+=(_,_)=>FilterReviews();
         reviews.SelectionChanged += (_, _) =>
         {
             files.ItemsSource = (reviews.SelectedItem as RequestRow)?.Files;
@@ -601,7 +627,7 @@ internal sealed partial class MainWindow
         Grid.SetRow(previewArea,1);analysis.Children.Add(previewArea);
         var main=new Grid();main.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star),MinHeight=145});
         main.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1.8,GridUnitType.Star),MinHeight=240});
-        main.Children.Add(Card(TableArea("分配给我的审批",reviews,Button("刷新",Refresh),count),new Thickness(10),new Thickness(0,0,0,10)));
+        main.Children.Add(Card(TableArea("分配给我的审批",reviews,reviewFilter,Button("刷新",Refresh),count),new Thickness(10),new Thickness(0,0,0,10)));
         var lower=Card(analysis,new Thickness(10),new Thickness(0));Grid.SetRow(lower,1);main.Children.Add(lower);
         var decision=Form(Label("审批处理"),summary,Label("审批意见（选填）"),comment,Row(approveButton,rejectButton));
         decision.Margin=new Thickness(0);
