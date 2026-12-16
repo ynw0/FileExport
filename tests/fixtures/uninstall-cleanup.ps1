@@ -16,7 +16,7 @@ foreach ($dir in $dirs) {
     Set-Content -LiteralPath (Join-Path $dir 'fixture.txt') -Value 'fixture'
 }
 $copy=Join-Path $env:RUNNER_TEMP 'FileExport-uninstall-test.ps1'
-Get-Content -LiteralPath $script -Raw -Encoding UTF8 | Set-Content -LiteralPath $copy -Encoding UTF8
+Get-Content -LiteralPath $script -Raw -Encoding UTF8 | Set-Content -LiteralPath $copy -Encoding utf8BOM
 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $copy -AppDir $app
 if($LASTEXITCODE -ne 0){throw "Uninstall fixture failed: $LASTEXITCODE"}
 foreach($dir in $dirs|Where-Object{$_ -ne $unrelated}){
@@ -40,9 +40,9 @@ $dist=Join-Path $stageRoot 'dist'
 New-Item -ItemType Directory -Path $stage,$dist -Force|Out-Null
 $source=Join-Path $PSScriptRoot '../../deploy/windows'
 foreach($name in @('FileExportSetup.iss','Install-FileExportVm.ps1','Register-FileExportService.ps1','ServiceRegistration.ps1','WindowsServerIdentity.ps1','Set-FileExportUsbPolicy.ps1','Initialize-FileExportDiagnostics.ps1','Update-FileExport.ps1','Uninstall-FileExport.ps1')){
-    Get-Content -LiteralPath (Join-Path $source $name) -Raw -Encoding UTF8 | Set-Content -LiteralPath (Join-Path $stage $name) -Encoding UTF8
+    Get-Content -LiteralPath (Join-Path $source $name) -Raw -Encoding UTF8 | Set-Content -LiteralPath (Join-Path $stage $name) -Encoding utf8BOM
 }
-Set-Content -LiteralPath (Join-Path $stage 'release.json') -Value '{"version":"0.2.17","postgresql":"17.12"}' -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $stage 'release.json') -Value '{"version":"0.2.18","postgresql":"17.12"}' -Encoding utf8BOM
 Set-Content -LiteralPath (Join-Path $stageRoot '部署与设备接入.md') -Value 'fixture'
 $postgres=Join-Path $stageRoot 'postgresql.exe'; Set-Content -LiteralPath $postgres -Value 'fixture'
 foreach($component in @('desktop','server','station')){
@@ -50,9 +50,9 @@ foreach($component in @('desktop','server','station')){
     $name=switch($component){'desktop'{'DesktopClient.exe'} 'server'{'Server.exe'} 'station'{'StationService.exe'}}
     Set-Content -LiteralPath (Join-Path $dir $name) -Value 'fixture'
 }
-& $compiler '/DAppVersion=0.2.17' "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$dist" (Join-Path $stage 'FileExportSetup.iss')
+& $compiler '/DAppVersion=0.2.18' "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$dist" (Join-Path $stage 'FileExportSetup.iss')
 if($LASTEXITCODE -ne 0){throw 'Uninstall test installer compile failed'}
-$exe=Join-Path $dist 'FileExport-Setup-x64-0.2.17.exe'
+$exe=Join-Path $dist 'FileExport-Setup-x64-0.2.18.exe'
 $testInstall=Join-Path $stageRoot 'installed'
 $install=Start-Process -FilePath $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TYPE=office',('/DIR="'+$testInstall+'"')) -Wait -PassThru
 if($install.ExitCode -ne 0){throw "Office install failed: $($install.ExitCode)"}
