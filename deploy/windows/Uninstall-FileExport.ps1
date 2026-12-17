@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$AppDir)
+param([Parameter(Mandatory)][string]$AppDir,[switch]$KeepData)
 $ErrorActionPreference = 'Stop'
 # Inno launches Windows PowerShell 5.1. Do not inherit PS7 module directories
 # (for example from an automated installation), which can register incompatible type data.
@@ -181,6 +181,25 @@ try {
             $restart=$true
         }
         if ($ids.Count) { $restart=$true }
+    }
+
+    if ($KeepData) {
+        # Retain the dedicated database engine and its data together for reinstall.
+        if (Test-Path -LiteralPath $stationExe) {
+            $settings=Join-Path $AppDir 'station\appsettings.json'
+            if (Test-Path -LiteralPath $settings) {
+                Copy-Item -LiteralPath $settings -Destination (Join-Path $root 'retained-station.json') -Force
+            }
+        }
+        foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
+        foreach ($path in @($diagnostics,(Join-Path $AppDir 'desktop'),(Join-Path $AppDir 'server'),(Join-Path $AppDir 'station'),(Join-Path $AppDir 'upgrade-history'))) {
+            Remove-ProductPath $path
+        }
+        foreach ($key in @($deviceKey,$usbKey)) {
+            if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
+        }
+        if ($restart) { exit 3010 }
+        exit 0
     }
 
     # Remove the isolated EDB installation using its own uninstaller first.
