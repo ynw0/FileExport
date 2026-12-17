@@ -1,6 +1,9 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$AppDir)
 $ErrorActionPreference = 'Stop'
+# Inno launches Windows PowerShell 5.1. Do not inherit PS7 module directories
+# (for example from an automated installation), which can register incompatible type data.
+$env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')
 $consoleEncoding = [Text.UTF8Encoding]::new($false)
 $errorWriter = [IO.StreamWriter]::new([Console]::OpenStandardError(), $consoleEncoding, 1024, $true)
 $errorWriter.AutoFlush = $true
@@ -100,7 +103,8 @@ try {
     }
     # Cert: is registered by the Security module, which is not always auto-loaded
     # in a fresh noninteractive Windows PowerShell process.
-    Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+    $securityManifest = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'
+    Import-Module -Name $securityManifest -ErrorAction Stop
     if (!(Get-PSDrive -Name Cert -ErrorAction SilentlyContinue)) {
         New-PSDrive -Name Cert -PSProvider Certificate -Root '\' -Scope Script | Out-Null
     }
