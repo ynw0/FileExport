@@ -142,7 +142,7 @@ if($LASTEXITCODE -ne 0){throw 'Cannot register foreign fixture service'}
 if((Invoke-Helper $testInstall) -eq 0){throw 'Foreign service accepted'}
 # Confirm the actual installer aborts without removing its own registration or helper on cleanup failure.
 $failureLog=Join-Path $stageRoot 'expected-uninstall-failure.log'
-$failed=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$failureLog+'"')) -Wait -PassThru
+$failed=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/PURGEDATA',('/LOG="'+$failureLog+'"')) -Wait -PassThru
 if($failed.ExitCode -eq 0){throw 'Uninstaller reported success despite an ownership conflict'}
 Assert-Exists $helper
 Assert-Exists $uninstaller.FullName
@@ -204,7 +204,7 @@ Write-Host 'PASS: USB driver policy restored; locked file failure retains uninst
 
 # Actual Inno uninstall must remove product data and leave unrelated paths/certs untouched.
 $log=Join-Path $stageRoot 'uninstall-test.log'
-$remove=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$log+'"')) -Wait -PassThru
+$remove=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/PURGEDATA',('/LOG="'+$log+'"')) -Wait -PassThru
 if($remove.ExitCode -notin @(0,3010)){Get-Content -LiteralPath $log | Write-Host; throw "Office uninstall failed: $($remove.ExitCode)"}
 foreach($path in $dirs+@($diagnostics,$runtime,$server,$helper,(Join-Path $testInstall 'tools'),$uninstallKey,$caMy,$caRoot,$ownPath)){
     Assert-Removed $path
@@ -229,9 +229,13 @@ Assert-Exists $uninstallKey
 Assert-Exists (Join-Path $unrelated 'keep.txt')
 $againUninstaller=Get-ChildItem -LiteralPath $testInstall -Filter 'unins*.exe' | Select-Object -First 1
 if(!$againUninstaller){throw 'Missing reinstalled uninstaller'}
+$retainedFixture=Join-Path $env:LOCALAPPDATA 'FileExport\retained.txt'
+New-Item -ItemType Directory -Path (Split-Path -Parent $retainedFixture) -Force | Out-Null
+Set-Content -LiteralPath $retainedFixture -Value 'retained'
 $againRemove=Start-Process -FilePath $againUninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
 if($againRemove.ExitCode -notin @(0,3010)){throw "Second uninstall failed: $($againRemove.ExitCode)"}
 Assert-Removed $uninstallKey
 Assert-Removed (Join-Path $testInstall 'desktop')
 Assert-Exists (Join-Path $unrelated 'keep.txt')
-Write-Host 'PASS: reinstall and repeated uninstall at the same path.'
+Assert-Exists $retainedFixture
+Write-Host 'PASS: reinstall and repeated uninstall at the same path; default uninstall preserves user data.'
