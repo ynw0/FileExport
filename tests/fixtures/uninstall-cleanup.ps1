@@ -171,6 +171,37 @@ $caRoot='Cert:\LocalMachine\Root\'+$ca.Thumbprint
 $ownPath='Cert:\LocalMachine\My\'+$ownCert.Thumbprint
 $foreignPath='Cert:\LocalMachine\My\'+$foreignCert.Thumbprint
 
+# Exercise the saved USB driver policy restoration and retry after a failed cleanup.
+$usbKey='HKLM:\SOFTWARE\FileExport\UsbPolicy'
+$originalStarts=@{}
+foreach($driver in @('USBSTOR','UASPStor')){
+    $key="HKLM:\SYSTEM\CurrentControlSet\Services\$driver"
+    $originalStarts[$driver]=(Get-ItemProperty -LiteralPath $key -Name Start).Start
+}
+New-Item -Path $usbKey -Force | Out-Null
+foreach($driver in $originalStarts.Keys){
+    New-ItemProperty -LiteralPath $usbKey -Name $driver -Value $originalStarts[$driver] -PropertyType DWord -Force | Out-Null
+    Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$driver" -Name Start -Value 4
+}
+try {
+    $locked= [IO.File]::Open($runtime,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+    try {
+        if((Invoke-Helper $testInstall) -ne 1){throw 'Locked file cleanup did not report failure'}
+        Assert-Exists $helper
+        Assert-Exists $uninstallKey
+    } finally { $locked.Dispose() }
+    foreach($driver in $originalStarts.Keys){
+        if((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$driver" -Name Start).Start -ne $originalStarts[$driver]){
+            throw "USB driver configuration was not restored: $driver"
+        }
+    }
+} finally {
+    foreach($driver in $originalStarts.Keys){
+        Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$driver" -Name Start -Value $originalStarts[$driver]
+    }
+}
+Write-Host 'PASS: USB driver policy restored; locked file failure retains uninstall entry for retry.'
+
 # Actual Inno uninstall must remove product data and leave unrelated paths/certs untouched.
 $log=Join-Path $stageRoot 'uninstall-test.log'
 $remove=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$log+'"')) -Wait -PassThru
