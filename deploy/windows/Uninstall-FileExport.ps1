@@ -14,7 +14,22 @@ $restart = $false
 
 # Never recurse through a junction/symlink, or delete the entire arbitrary
 # installation parent. All callers below name FileExport-owned locations.
+function Assert-NoRedirectedParent([string]$Path) {
+    $parent = Split-Path -Parent ([IO.Path]::GetFullPath($Path))
+    while ($parent) {
+        if (Test-Path -LiteralPath $parent) {
+            $entry = Get-Item -LiteralPath $parent -Force
+            if (!$entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "目录的上级路径存在重解析点或不是目录，无法安全清理：$parent"
+            }
+        }
+        $next = Split-Path -Parent $parent
+        if (!$next -or $next -eq $parent) { break }
+        $parent = $next
+    }
+}
 function Remove-ProductPath([string]$Path) {
+    Assert-NoRedirectedParent $Path
     if (!(Test-Path -LiteralPath $Path)) { return }
     $item = Get-Item -LiteralPath $Path -Force
     if ($item.PSIsContainer) {
@@ -27,19 +42,29 @@ function Remove-ProductPath([string]$Path) {
     Remove-Item -LiteralPath $Path -Force
     if (Test-Path -LiteralPath $Path) { throw "无法删除：$Path" }
 }
-function Stop-OwnedService([string]$Name,[string]$Exe) {
+function Assert-OwnedService([string]$Name,[string]$Exe) {
     $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (!$service) { return }
     try {
-        $image = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -Name ImagePath).ImagePath
-        if ($image -notmatch ('^"?' + [regex]::Escape($Exe) + '(?:"|\s|$)')) { throw "服务 $Name 不属于本安装目录。" }
+        $image = [Environment]::ExpandEnvironmentVariables([string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -Name ImagePath).ImagePath)
+        if ($image -notmatch ('^\s*(?:"' + [regex]::Escape($Exe) + '"|' + [regex]::Escape($Exe) + ')(?:\s|$)')) {
+            throw "服务 $Name 不属于本安装目录，未执行卸载。"
+        }
+    } finally { $service.Dispose() }
+}
+function Stop-OwnedService([string]$Name,[string]$Exe) {
+    Assert-OwnedService $Name $Exe
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (!$service) { return }
+    try {
         if ($service.Status -ne 'Stopped') {
             Stop-Service -Name $Name -ErrorAction Stop
             $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
         }
     } finally { $service.Dispose() }
 }
-function Delete-OwnedService([string]$Name) {
+function Delete-OwnedService([string]$Name,[string]$Exe) {
+    Assert-OwnedService $Name $Exe
     $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (!$service) { return }
     $service.Dispose()
@@ -55,6 +80,31 @@ function Delete-OwnedService([string]$Name) {
 }
 
 try {
+    # Require the registered installation; do not accept an arbitrary target directory.
+    $installKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1'
+    $installed = Get-ItemProperty -LiteralPath $installKey
+    $registeredPath = if ($installed.'Inno Setup: App Path') { [string]$installed.'Inno Setup: App Path' } else { [string]$installed.InstallLocation }
+    if (!$registeredPath -or [IO.Path]::GetFullPath($registeredPath).TrimEnd('\') -ine $AppDir -or
+        $AppDir -ieq [IO.Path]::GetPathRoot($AppDir).TrimEnd('\')) {
+        throw '卸载目录与本机安装记录不一致，未执行卸载。'
+    }
+    foreach ($path in @($AppDir,$root,$pgHome,$diagnostics,(Join-Path $AppDir 'tools'))) {
+        Assert-NoRedirectedParent $path
+        if ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "专属目录被重定向，未执行卸载：$path"
+        }
+    }
+    $serverExe=Join-Path $AppDir 'server\Server.exe'
+    $stationExe=Join-Path $AppDir 'station\StationService.exe'
+    $servicePaths=[ordered]@{
+        FileExportStation=$stationExe
+        FileExportUsbProvisioner=$stationExe
+        FileExportScan=$serverExe
+        FileExportApi=$serverExe
+        'FileExportVM-PostgreSQL'=(Join-Path $pgHome 'bin\pg_ctl.exe')
+    }
+    # Check all service paths before stopping processes or changing machine state.
+    foreach ($name in $servicePaths.Keys) { Assert-OwnedService $name $servicePaths[$name] }
     # Stop only executables belonging to this installation, including other login sessions.
     $desktop = Join-Path $AppDir 'desktop\DesktopClient.exe'
     foreach ($process in Get-Process -Name DesktopClient -ErrorAction SilentlyContinue) {
@@ -66,16 +116,6 @@ try {
             }
         } finally { $process.Dispose() }
     }
-    $serverExe=Join-Path $AppDir 'server\Server.exe'
-    $stationExe=Join-Path $AppDir 'station\StationService.exe'
-    $servicePaths=[ordered]@{
-        FileExportStation=$stationExe
-        FileExportUsbProvisioner=$stationExe
-        FileExportScan=$serverExe
-        FileExportApi=$serverExe
-        'FileExportVM-PostgreSQL'=(Join-Path $pgHome 'bin\pg_ctl.exe')
-    }
-    # Validate every service path before deleting any registration.
     foreach ($name in $servicePaths.Keys) { Stop-OwnedService $name $servicePaths[$name] }
 
     # Find only device instances explicitly configured by FileExport.
@@ -132,11 +172,13 @@ try {
     # Remove the isolated EDB installation using its own uninstaller first.
     $pgUninstaller=Join-Path $pgHome 'uninstall-postgresql.exe'
     if (Test-Path -LiteralPath $pgUninstaller -PathType Leaf) {
+        Assert-NoRedirectedParent $pgUninstaller
+        if ((Get-Item -LiteralPath $pgUninstaller -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '专用 PostgreSQL 卸载程序被重定向。' }
         $process=Start-Process -FilePath $pgUninstaller -ArgumentList @('--mode','unattended','--unattendedmodeui','none') -Wait -PassThru -WindowStyle Hidden
         if ($process.ExitCode -eq 3010) { $restart=$true }
         elseif ($process.ExitCode -ne 0) { throw "专用 PostgreSQL 卸载失败，退出码 $($process.ExitCode)。" }
     }
-    foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name }
+    foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
 
     # Only the installation's private CA and certificates issued by that CA.
     # Never delete arbitrary localhost certificates or shared trusted roots.
@@ -150,7 +192,9 @@ try {
         if (Test-Path -LiteralPath $certPath) { throw "无法清除 FileExport 证书 $($cert.Thumbprint)。" }
     }
     foreach ($cert in @(Get-ChildItem Cert:\LocalMachine\Root | Where-Object {$_.Subject -eq $caName -and $_.Issuer -eq $caName})) {
-        Remove-Item -LiteralPath ('Cert:\LocalMachine\Root\'+$cert.Thumbprint) -Force
+        $certPath='Cert:\LocalMachine\Root\'+$cert.Thumbprint
+        Remove-Item -LiteralPath $certPath -Force
+        if (Test-Path -LiteralPath $certPath) { throw "无法清除 FileExport 根证书 $($cert.Thumbprint)。" }
     }
     foreach ($source in @('FileExport-Api','FileExport-Scan')) {
         if ([Diagnostics.EventLog]::SourceExists($source)) { Remove-EventLog -Source $source }
@@ -191,31 +235,8 @@ try {
     $logKey='HKLM:\SOFTWARE\FileExport\SetupLogs'
     if (Test-Path -LiteralPath $logKey) {
         foreach ($log in (Get-Item -LiteralPath $logKey).GetValueNames()) {
-            if ((Split-Path -Leaf $log) -match '^Setup Log \d{4}-\d{2}-\d{2} #\d+\.txt    Remove-ProductPath $pgHome
-    Remove-ProductPath $diagnostics
-    # Old reinstall script produced these exact timestamped backup names.
-    foreach ($base in @($root,$pgHome,$AppDir)) {
-        $parent=Split-Path -Parent $base
-        if (!(Test-Path -LiteralPath $parent -PathType Container)) { continue }
-        $pattern='^'+[regex]::Escape((Split-Path -Leaf $base))+'\.backup-\d{8}-\d{6}-[0-9a-f]{8}$'
-        foreach ($backup in Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object {$_.Name -match $pattern}) {
-            Remove-ProductPath $backup.FullName
-        }
-    }
-    foreach ($relative in @('desktop','server','station','upgrade-history','release.json','部署与设备接入.md')) {
-        Remove-ProductPath (Join-Path $AppDir $relative)
-    }
-    # Keep the uninstaller and helper available until Inno finishes its own file removal.
-    foreach ($key in @($deviceKey,$usbKey,'HKLM:\SOFTWARE\FileExport','HKLM:\SOFTWARE\WOW6432Node\FileExport')) {
-        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
-    }
-    if ($restart) { exit 3010 }
-    exit 0
-} catch {
-    [Console]::Error.WriteLine('FILEEXPORT_UNINSTALL_FAILED: '+$_.Exception.GetBaseException().Message)
-    exit 1
-}
- -and
+            Assert-NoRedirectedParent $log
+            if ((Split-Path -Leaf $log) -match '^Setup Log \d{4}-\d{2}-\d{2} #\d+\.txt$' -and
                 (Test-Path -LiteralPath $log -PathType Leaf) -and
                 (Select-String -LiteralPath $log -Pattern 'FileExport-Setup-x64-|71803F8E-48B3-48C4-AC3A-4591BD162050' -Quiet)) {
                 Remove-ProductPath $log
@@ -236,6 +257,16 @@ try {
     }
     foreach ($relative in @('desktop','server','station','upgrade-history','release.json','部署与设备接入.md')) {
         Remove-ProductPath (Join-Path $AppDir $relative)
+    }
+    # Keep the helper for retry; Inno removes it after successful cleanup.
+    $toolsDir = Join-Path $AppDir 'tools'
+    Assert-NoRedirectedParent $toolsDir
+    if (Test-Path -LiteralPath $toolsDir) {
+        $toolsItem = Get-Item -LiteralPath $toolsDir -Force
+        if ($toolsItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '卸载工具目录被重定向。' }
+        foreach ($child in Get-ChildItem -LiteralPath $toolsDir -Force) {
+            if ($child.Name -ine 'Uninstall-FileExport.ps1') { Remove-ProductPath $child.FullName }
+        }
     }
     # Keep the uninstaller and helper available until Inno finishes its own file removal.
     foreach ($key in @($deviceKey,$usbKey,'HKLM:\SOFTWARE\FileExport','HKLM:\SOFTWARE\WOW6432Node\FileExport')) {

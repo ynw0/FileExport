@@ -68,7 +68,8 @@ Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.ex
 Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}\tools"
+Type: files; Name: "{app}\tools\Uninstall-FileExport.ps1"
+Type: dirifempty; Name: "{app}\tools"
 Type: dirifempty; Name: "{app}"
 
 [Code]
@@ -257,14 +258,16 @@ begin
   end;
   Script := ExpandConstant('{app}\tools\Uninstall-FileExport.ps1');
   if not FileExists(Script) then begin
-    MsgBox('缺少卸载清理程序，请重新安装本版本后再卸载。', mbError, MB_OK);
+    Log('Missing complete uninstall helper.');
+    SuppressibleMsgBox('缺少卸载清理程序，请重新安装本版本后再卸载。', mbError, MB_OK, IDOK);
     Abort;
   end;
   Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + Script +
     '" -AppDir "' + ExpandConstant('{app}') + '"';
   if not ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, Captured) then begin
-    MsgBox('无法启动彻底卸载程序。', mbError, MB_OK);
+    Log('Could not start complete uninstall helper.');
+    SuppressibleMsgBox('无法启动彻底卸载程序。', mbError, MB_OK, IDOK);
     Abort;
   end;
   if (Code <> 0) and (Code <> 3010) then begin
@@ -273,7 +276,8 @@ begin
       Log(Captured.StdErr[Index]);
       if Failure = '' then Failure := Captured.StdErr[Index];
     end;
-    MsgBox('卸载尚未完成。请处理以下问题后重新卸载：' + #13#10 + Failure, mbError, MB_OK);
+    if Failure = '' then Failure := '清理程序退出码：' + IntToStr(Code);
+    SuppressibleMsgBox('卸载尚未完成。请处理以下问题后重新卸载：' + #13#10 + Failure, mbError, MB_OK, IDOK);
     Abort;
   end;
   CleanupNeedsRestart := Code = 3010;
