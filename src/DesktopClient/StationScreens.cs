@@ -277,7 +277,11 @@ internal sealed partial class MainWindow
                     selection.Device.DeviceInstanceId,
                     selection.Device.HardwareSerial
                 });
-                status.Text = "已登记。各办公电脑会自动配置这只专用盘的驱动，其他 U 盘不受影响。";
+                status.Text = await Gateway.StationAsync(new
+                {
+                    action = "ApplyRegisteredDevice", token = api.Token,
+                    selection.Device.DeviceInstanceId, selection.Device.HardwareSerial
+                });
             }
             catch (Exception error)
             {

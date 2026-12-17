@@ -179,7 +179,10 @@ public sealed class PrivateUsbMedia : IDisposable
         var value = attached;
         using var cancellation=value.Disk.RegisterCancellation(ct);
         ct.ThrowIfCancellationRequested();
-        var observedReturn = ledger is { Removed: true, Cleaned: false } && checkout == ledger.Job && Matches(value, ledger);
+        // 本机写过的盘必须先拔出再插入。换到另一台电脑时没有这份本地记录，服务器给出的借出周期加上当前私有接口就是归还证据。
+        bool loanOnThisPc = ledger is { Cleaned: false } && checkout == ledger.Job;
+        var observedReturn = loanOnThisPc && ledger is { Removed: true } && Matches(value, ledger)
+            || checkout is Guid && !loanOnThisPc;
         var observation=new MediaObservation(current.InstanceId,value.Disk.Serial,true,observedReturn?checkout:null);
         try
         {

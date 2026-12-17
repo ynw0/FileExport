@@ -122,6 +122,7 @@ internal sealed class StationCoordinator
             return input.Action switch
             {
                 "Bind" or "Release" => await ChangeBindingAsync(input, ct, progress),
+                "ApplyRegisteredDevice" => await ApplyRegisteredDeviceAsync(input, ct),
                 "CancelPreparation" => await CancelPreparationAsync(input.Token, ct),
                 "Export" when input.RequestId is Guid request && !string.IsNullOrEmpty(input.Token) =>
                     await ExportWithCancellationAsync(request, input.Token, ct, progress),
@@ -177,7 +178,7 @@ internal sealed class StationCoordinator
         response.EnsureSuccessStatusCode();
     }
 
-    // 拉取管理员登记的专用盘，并只为这些实例配置驱动。未登记的 U 盘保持原样。
+    // 只预置尚未插入的已登记实例。已经以普通磁盘出现的盘不在这里改驱动，避免插盘后再切换。
     internal async Task ApplyExportDevicePolicyAsync(CancellationToken ct)
     {
         if (!await gate.WaitAsync(0, ct)) return;
@@ -187,22 +188,13 @@ internal sealed class StationCoordinator
             if (!response.IsSuccessStatusCode) return;
             var instances = await response.Content.ReadFromJsonAsync<string[]>(ct);
             if (instances is null) return;
-            var needingDriver = bridge.ListEligibleMedia(ct)
-                .Where(device => device.NeedsConfiguration)
-                .Select(device => device.DeviceInstanceId)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var instance in instances)
             {
                 if (!ExportDeviceIdentity.TryParse(instance, out _, out _, out _)) continue;
-                try
-                {
-                    await UsbProvisioningClient.StageAsync(instance, ct);
-                    if (needingDriver.Contains(instance))
-                        await UsbProvisioningClient.ConfigureAsync(instance, ct);
-                }
+                try { await UsbProvisioningClient.StageAsync(instance, ct); }
                 catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException or System.ComponentModel.Win32Exception)
                 {
-                    logger.LogWarning("专用盘驱动策略未完成：{Diagnostic}", FileExport.Diagnostics.DiagnosticLogProvider.DescribeException(error));
+                    logger.LogWarning("专用盘预置未完成：{Diagnostic}", FileExport.Diagnostics.DiagnosticLogProvider.DescribeException(error));
                 }
             }
         }
@@ -463,6 +455,25 @@ internal sealed class StationCoordinator
                 ? error.Message : code;
             return new([], $"{stage}失败：{detail}。请查看输出服务诊断日志。");
         }
+    }
+
+    // 管理员正在这台电脑上登记手里的盘时，只配置这一只。其他电脑仍只做插入前预置。
+    private async Task<string> ApplyRegisteredDeviceAsync(StationCommand input, CancellationToken ct)
+    {
+        if (input.DeviceInstanceId is not { Length: > 0 } instance || input.HardwareSerial is not { Length: > 0 } serial)
+            return "请选择要配置的专用盘。";
+        using var response = await api.GetAsync($"{StationPath}/export-devices", ct);
+        if (!response.IsSuccessStatusCode) return "无法读取已登记专用盘。";
+        var instances = await response.Content.ReadFromJsonAsync<string[]>(ct) ?? [];
+        if (!instances.Any(item => item.Equals(instance, StringComparison.OrdinalIgnoreCase)))
+            return "这只盘尚未登记，不能配置驱动。";
+        await UsbProvisioningClient.StageAsync(instance, ct);
+        var candidate = bridge.ListEligibleMedia(ct).SingleOrDefault(device =>
+            device.NeedsConfiguration &&
+            device.DeviceInstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase) &&
+            device.HardwareSerial.Equals(serial, StringComparison.OrdinalIgnoreCase));
+        if (candidate is not null) await bridge.ConfigureSelectedMediaAsync(candidate, ct);
+        return "已登记。这台电脑已配置手里的这只专用盘；其他电脑会在它插入前预置同一实例。";
     }
 
     private async Task<string> CancelPreparationAsync(string? token, CancellationToken ct)
