@@ -264,6 +264,27 @@ internal sealed partial class MainWindow
                     bindingState.Text.Contains("可以安全弹出")||bindingState.Text.Contains("等待安全弹出");
             }
         }
+        async Task Register()
+        {
+            status.Text = "请选择要登记的专用 U 盘。";
+            var selection = SelectBindingCandidate("NTFS", registerOnly: true);
+            if (selection is null) { status.Text = "已取消登记。"; return; }
+            try
+            {
+                await api.PostAsync("media-management/devices", new
+                {
+                    selection.Device.AssetTag,
+                    selection.Device.DeviceInstanceId,
+                    selection.Device.HardwareSerial
+                });
+                status.Text = "已登记。各办公电脑会自动配置这只专用盘的驱动，其他 U 盘不受影响。";
+            }
+            catch (Exception error)
+            {
+                status.Text = error.Message;
+                MessageBox.Show(this, error.Message, "专用盘登记未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
         async Task Bind()
         {
             status.Text = "请选择要绑定的 U 盘。";
@@ -309,6 +330,7 @@ internal sealed partial class MainWindow
             status.Text = await Gateway.StationAsync(new { action = "CancelPreparation", token = api.Token });
             await Refresh();
         }
+        var registerButton = Button("登记专用盘", Register);
         bindButton = Button("绑定介质", Bind);
         releaseButton = Button("解除绑定", Release);
         bindButton.IsEnabled = releaseButton.IsEnabled = false;
@@ -323,8 +345,8 @@ internal sealed partial class MainWindow
             await Refresh();
         });
         safeEjectButton.IsEnabled=false;
-        var mediaView = Scroll(Form(PageHeading("介质管理", "外发专用 U 盘的登记、更换和状态检查。"),
-            Row(bindButton, releaseButton, Button("刷新绑定", Refresh),safeEjectButton),
+        var mediaView = Scroll(Form(PageHeading("介质管理", "管理员登记专用盘后，各办公电脑自动配置驱动。多只专用盘可以在多台电脑上使用，其他 U 盘保持原样。"),
+            Row(registerButton, bindButton, releaseButton, Button("刷新绑定", Refresh),safeEjectButton),
             currentGroup, recoveryGroup));
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         bool refreshing = false;
@@ -342,7 +364,7 @@ internal sealed partial class MainWindow
     }
 
     private sealed record BindingDefaults(string DefaultFileSystem);
-    private BindingSelection? SelectBindingCandidate(string defaultFormat)
+    private BindingSelection? SelectBindingCandidate(string defaultFormat, bool registerOnly = false)
     {
         var table = Table(("设备名称", "Device.Model"), ("VID", "Vid"), ("PID", "Pid"), ("硬件序列号", "Device.HardwareSerial"), ("容量", "Capacity"));
         table.Columns[0].Width = new DataGridLength(1.6, DataGridLengthUnitType.Star);
@@ -360,22 +382,30 @@ internal sealed partial class MainWindow
         var consent = new CheckBox { Content = "我已核对设备，并同意删除盘内数据", Margin = new Thickness(0, 8, 0, 8) };
         var refresh = new Button { Content = "刷新列表", Margin = new Thickness(0, 0, 12, 0), Padding = new Thickness(10, 5, 10, 5) };
         var fileSystem = new ComboBox { ItemsSource = new[] { "NTFS", "exFAT", "FAT32" }, SelectedItem = defaultFormat, Width = 180, HorizontalAlignment = HorizontalAlignment.Left };
-        var confirm = new Button { Content = "确认格式化并绑定", Margin = new Thickness(0, 0, 12, 0),
+        var confirm = new Button { Content = registerOnly ? "登记这只专用盘" : "确认格式化并绑定", Margin = new Thickness(0, 0, 12, 0),
             Padding = new Thickness(10, 5, 10, 5), IsEnabled = false, IsDefault = true };
         var cancel = new Button { Content = "取消", IsCancel = true, Padding = new Thickness(10, 5, 10, 5) };
+        var formatRow = Row(Field("格式化后的文件系统", fileSystem));
+        if (registerOnly)
+        {
+            formatRow.Visibility = Visibility.Collapsed;
+            warning.Visibility = Visibility.Collapsed;
+            consent.Visibility = Visibility.Collapsed;
+        }
         var dialog = new Window
         {
-            Owner = this, Title = "绑定介质", Width = Math.Min(980, SystemParameters.WorkArea.Width - 40), MaxHeight = SystemParameters.WorkArea.Height - 40, SizeToContent = SizeToContent.Height,
+            Owner = this, Title = registerOnly ? "登记专用盘" : "绑定介质", Width = Math.Min(980, SystemParameters.WorkArea.Width - 40), MaxHeight = SystemParameters.WorkArea.Height - 40, SizeToContent = SizeToContent.Height,
             Foreground = Brush("Ink"), Background = System.Windows.Media.Brushes.White,
             ResizeMode = ResizeMode.CanResizeWithGrip, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = Scroll(Form(PageHeading("绑定外发专用 U 盘", "核对设备名称、VID、PID 和硬件序列号后再选择。"),
-                Row(refresh), table, message, details, Row(Field("格式化后的文件系统", fileSystem)),
-                warning, consent, Row(confirm, cancel)))
+            Content = Scroll(Form(PageHeading(registerOnly ? "登记外发专用 U 盘" : "绑定外发专用 U 盘",
+                registerOnly ? "核对设备后登记。各办公电脑会自动配置这只盘的驱动。" : "核对设备名称、VID、PID 和硬件序列号后再选择。"),
+                Row(refresh), table, message, details, formatRow, warning, consent, Row(confirm, cancel)))
         };
         BindingSelection? selected = null;
         confirm.Style = (Style)FindResource("PrimaryButton");
         bool loading = false, closed = false;
-        void UpdateConfirm() => confirm.IsEnabled = !closed && consent.IsChecked == true && table.SelectedItem is BindingCandidateRow;
+        void UpdateConfirm() => confirm.IsEnabled = !closed && table.SelectedItem is BindingCandidateRow &&
+            (registerOnly || consent.IsChecked == true);
         var poll = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
 
         async Task Load(bool manual = false)
@@ -416,11 +446,17 @@ internal sealed partial class MainWindow
         consent.Unchecked += (_, _) => UpdateConfirm();
         confirm.Click += (_, _) =>
         {
-            if (closed || consent.IsChecked != true || table.SelectedItem is not BindingCandidateRow item) return;
+            if (closed || table.SelectedItem is not BindingCandidateRow item) return;
+            if (!registerOnly && consent.IsChecked != true) return;
             if (fileSystem.SelectedItem is not string format) return;
             var device = item.Device;
             poll.Stop();
-            if (MessageBox.Show(dialog,
+            if (registerOnly)
+            {
+                if (MessageBox.Show(dialog, $"登记以下专用盘？\n\n{item.Details}\n\n登记后各办公电脑自动配置驱动，其他 U 盘不受影响。",
+                    "确认登记", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) { poll.Start(); return; }
+            }
+            else if (MessageBox.Show(dialog,
                     $"将格式化以下 U 盘为 {format}：\n\n{item.Details}\n\n盘内全部数据将被删除，是否继续？",
                     "确认格式化", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) { poll.Start(); return; }
             selected = new BindingSelection(device, format);

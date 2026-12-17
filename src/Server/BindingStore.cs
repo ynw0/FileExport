@@ -21,6 +21,12 @@ internal sealed class BindingStore(NpgsqlDataSource database)
         if (!ExportDeviceIdentity.TryParse(input.DeviceInstanceId, out _, out _, out var identity) ||
             !identity.Equals(input.HardwareSerial, StringComparison.OrdinalIgnoreCase))
             return Results.Conflict("专用盘实例与硬件序列号不一致。");
+        await using var registered = Command(connection, tx, """
+            SELECT 1 FROM export_device WHERE enabled
+            AND upper(device_instance)=upper($1) AND upper(hardware_serial)=upper($2)
+            """, input.DeviceInstanceId, input.HardwareSerial);
+        if (await registered.ExecuteScalarAsync(ct) is null)
+            return Results.Conflict("这只 U 盘尚未登记。请管理员先登记专用盘。");
         if (input.PreviousBindingId is Guid replacing)
         {
             var current = await ReadCurrentAsync(connection, tx, stationId, ct);
@@ -181,7 +187,8 @@ internal sealed class BindingStore(NpgsqlDataSource database)
                 VALUES ($1,$2,$3,$4,$5,'Available',$6)
                 """, request.BindingId, stationId, request.AssetTag, request.DeviceInstanceId, request.HardwareSerial, request.FileSystem);
             await insert.ExecuteNonQueryAsync(ct);
-            await SaveExportDeviceAsync(connection, transaction, request.AssetTag, serial, request.DeviceInstanceId, vid, pid, ct);
+            if (!await SaveExportDeviceAsync(connection, transaction, request.AssetTag, serial, request.DeviceInstanceId, vid, pid, ct))
+                return Results.Conflict("这只 U 盘尚未登记。请管理员先登记专用盘。");
             await AuditAsync(connection, transaction, request.BindingId, admin.Value, "Bind", ct);
             await using var complete = Command(connection, transaction, """
                 UPDATE media_preparation SET state='Complete', completed_at=clock_timestamp(), capacity_bytes=$2, finished_by=$3 WHERE id=$1
@@ -256,19 +263,14 @@ internal sealed class BindingStore(NpgsqlDataSource database)
         return Results.Ok(items);
     }
 
-    private static async Task SaveExportDeviceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    private static async Task<bool> SaveExportDeviceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         string asset, string serial, string instance, string vid, string pid, CancellationToken ct)
     {
         await using var update = Command(connection, transaction, """
             UPDATE export_device SET enabled=true, asset_tag=$2, device_instance=$3, vid=$4, pid=$5
             WHERE upper(hardware_serial)=upper($1)
             """, serial, asset, instance, vid, pid);
-        if (await update.ExecuteNonQueryAsync(ct) > 0) return;
-        await using var insert = Command(connection, transaction, """
-            INSERT INTO export_device(id,asset_tag,hardware_serial,device_instance,vid,pid)
-            VALUES ($1,$2,$3,$4,$5,$6)
-            """, Guid.NewGuid(), asset, serial, instance, vid, pid);
-        await insert.ExecuteNonQueryAsync(ct);
+        return await update.ExecuteNonQueryAsync(ct) > 0;
     }
 
     private static async Task<BindingView?> ReadCurrentAsync(NpgsqlConnection connection,

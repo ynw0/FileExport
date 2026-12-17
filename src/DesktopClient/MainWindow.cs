@@ -453,7 +453,7 @@ internal sealed partial class MainWindow : Window
     {
         var button = new Button { Content = caption, Margin = new Thickness(0, 5, 8, 5),
             HorizontalAlignment = HorizontalAlignment.Left };
-        if (caption is "登录" or "新建申请" or "新增用户" or "提交审批" or "批准" or "导出所选申请" or "绑定介质" or "保存账号设置")
+        if (caption is "登录" or "新建申请" or "新增用户" or "提交审批" or "批准" or "导出所选申请" or "登记专用盘" or "绑定介质" or "保存账号设置")
             button.Style = (Style)FindResource("PrimaryButton");
         else if (caption is "撤销申请" or "驳回" or "解除绑定" or "挂失并解除绑定" or "隔离退役并解除绑定")
             button.Style = (Style)FindResource("DangerButton");

@@ -18,7 +18,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
-        Task.WhenAll(ListenAsync(stoppingToken), ListenAsync(stoppingToken,true), PollAsync(stoppingToken), HeartbeatAsync(stoppingToken), MonitorPhysicalRemovalAsync(stoppingToken));
+        Task.WhenAll(ListenAsync(stoppingToken), ListenAsync(stoppingToken,true), PollAsync(stoppingToken), HeartbeatAsync(stoppingToken), PolicyAsync(stoppingToken), MonitorPhysicalRemovalAsync(stoppingToken));
 
     private async Task HeartbeatAsync(CancellationToken ct)
     {
@@ -34,6 +34,24 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
             catch (Exception error) when (!ct.IsCancellationRequested)
             {
                 logger.LogWarning("输出服务心跳未确认：{Diagnostic}", DiagnosticLogProvider.DescribeException(error));
+            }
+        } while (await timer.WaitForNextTickAsync(ct));
+    }
+
+    private async Task PolicyAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        do
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(60));
+                await station.ApplyExportDevicePolicyAsync(timeout.Token);
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning("专用盘驱动策略未确认：{Diagnostic}", DiagnosticLogProvider.DescribeException(error));
             }
         } while (await timer.WaitForNextTickAsync(ct));
     }

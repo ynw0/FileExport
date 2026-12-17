@@ -1,3 +1,4 @@
+using FileExport.MediaPolicy;
 using Npgsql;
 
 namespace FileExport.Server;
@@ -8,6 +9,7 @@ internal static class MediaAdministration
     {
         var routes = RequestApi.UserRoutes(app, "/media-management");
         routes.MapGet("/", ListAsync);
+        routes.MapPost("/devices", RegisterDeviceAsync);
         routes.MapPost("/{stationId:guid}/{bindingId:guid}/retire", RetireAsync);
     }
 
@@ -39,6 +41,37 @@ internal static class MediaAdministration
                 reader.IsDBNull(8) ? null : reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9),reader.IsDBNull(10) ? null : reader.GetString(10), reader.GetString(11)));
         }
         return Results.Ok(result);
+    }
+
+    // 管理员只登记身份。各办公电脑随后自行拉取这份清单并配置对应实例的驱动。
+    private static async Task<IResult> RegisterDeviceAsync(HttpContext http, ExportDeviceRegistration input,
+        NpgsqlDataSource database, CancellationToken ct)
+    {
+        var actor = RequestApi.User(http);
+        if (!actor.Has("Admin")) return Results.StatusCode(403);
+        if (!ExportDeviceIdentity.TryParse(input.DeviceInstanceId, out var vid, out var pid, out var serial) ||
+            !serial.Equals(input.HardwareSerial, StringComparison.OrdinalIgnoreCase) ||
+            !BindRequest.ValidText(input.AssetTag, 120))
+            return Results.BadRequest();
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var update = connection.Command(null, """
+            UPDATE export_device SET enabled=true, asset_tag=$2, device_instance=$3, vid=$4, pid=$5
+            WHERE upper(hardware_serial)=upper($1)
+            """, serial, input.AssetTag, input.DeviceInstanceId, vid, pid);
+        if (await update.ExecuteNonQueryAsync(ct) > 0) return Results.NoContent();
+        await using var insert = connection.Command(null, """
+            INSERT INTO export_device(id,asset_tag,hardware_serial,device_instance,vid,pid)
+            VALUES ($1,$2,$3,$4,$5,$6)
+            """, Guid.NewGuid(), input.AssetTag, serial, input.DeviceInstanceId, vid, pid);
+        try
+        {
+            await insert.ExecuteNonQueryAsync(ct);
+            return Results.NoContent();
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            return Results.Conflict("这只专用盘刚刚已登记。");
+        }
     }
 
     private static async Task<IResult> RetireAsync(HttpContext http, Guid stationId, Guid bindingId,
@@ -96,6 +129,7 @@ internal static class MediaAdministration
         (action, state) is ("ReportLost", "Available" or "CheckedOut" or "NeedsReview") or
             ("Quarantine", "NeedsReview");
 
+    private sealed record ExportDeviceRegistration(string AssetTag, string DeviceInstanceId, string HardwareSerial);
     private sealed record RetireMedia(Guid OperationId, string Action, string ExpectedState, string Reason);
     private sealed record MediaView(Guid StationId, Guid BindingId, string AssetTag, string State, DateTime? ReleasedAt,
         Guid? LastJob, Guid? LastRequest, string? DeliveryState, string? LastOperator, string? Reason, string? Number, string StationNumber);

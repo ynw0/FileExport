@@ -175,25 +175,38 @@ internal sealed class StationCoordinator
     {
         using var response = await api.PostAsync($"{StationPath}/heartbeat", null, ct);
         response.EnsureSuccessStatusCode();
-        await StageExportDevicesAsync(ct);
     }
 
-    // 把已登记专用盘预置到本机。盘不在本机时写入 WinUSB 实例；已经插上的盘不在心跳里改驱动。
-    private async Task StageExportDevicesAsync(CancellationToken ct)
+    // 拉取管理员登记的专用盘，并只为这些实例配置驱动。未登记的 U 盘保持原样。
+    internal async Task ApplyExportDevicePolicyAsync(CancellationToken ct)
     {
-        using var response = await api.GetAsync($"{StationPath}/export-devices", ct);
-        if (!response.IsSuccessStatusCode) return;
-        var instances = await response.Content.ReadFromJsonAsync<string[]>(ct);
-        if (instances is null) return;
-        foreach (var instance in instances)
+        if (!await gate.WaitAsync(0, ct)) return;
+        try
         {
-            if (!ExportDeviceIdentity.TryParse(instance, out _, out _, out _)) continue;
-            try { await UsbProvisioningClient.StageAsync(instance, ct); }
-            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException)
+            using var response = await api.GetAsync($"{StationPath}/export-devices", ct);
+            if (!response.IsSuccessStatusCode) return;
+            var instances = await response.Content.ReadFromJsonAsync<string[]>(ct);
+            if (instances is null) return;
+            var needingDriver = bridge.ListEligibleMedia(ct)
+                .Where(device => device.NeedsConfiguration)
+                .Select(device => device.DeviceInstanceId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var instance in instances)
             {
-                logger.LogWarning("专用盘预置未完成：{Diagnostic}", FileExport.Diagnostics.DiagnosticLogProvider.DescribeException(error));
+                if (!ExportDeviceIdentity.TryParse(instance, out _, out _, out _)) continue;
+                try
+                {
+                    await UsbProvisioningClient.StageAsync(instance, ct);
+                    if (needingDriver.Contains(instance))
+                        await UsbProvisioningClient.ConfigureAsync(instance, ct);
+                }
+                catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException or System.ComponentModel.Win32Exception)
+                {
+                    logger.LogWarning("专用盘驱动策略未完成：{Diagnostic}", FileExport.Diagnostics.DiagnosticLogProvider.DescribeException(error));
+                }
             }
         }
+        finally { gate.Release(); }
     }
 
     internal async Task PollAsync(CancellationToken ct)
@@ -498,7 +511,13 @@ internal sealed class StationCoordinator
             reserve.Content = JsonContent.Create(new { previousBindingId = input.BindingId,
                 disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem });
             using var reserved = await api.SendAsync(reserve, ct);
-            if (!reserved.IsSuccessStatusCode) return $"{stage}失败：{BindingError(reserved.StatusCode)}";
+            if (!reserved.IsSuccessStatusCode)
+            {
+                var body = (await reserved.Content.ReadAsStringAsync(ct)).Trim().Trim('"');
+                var detail = body is { Length: > 0 and <= 200 } && !body.Contains('\n') && !body.Contains('<')
+                    ? body : BindingError(reserved.StatusCode);
+                return $"{stage}失败：{detail}";
+            }
             var reservation = await reserved.Content.ReadFromJsonAsync<BindingPreparation>(ct)
                 ?? throw new IOException("服务端未返回介质配置资格。");
             if (reservation.Id == Guid.Empty)
