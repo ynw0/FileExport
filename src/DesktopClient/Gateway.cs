@@ -245,5 +245,37 @@ internal sealed record AuditRow(DateTime Time, string Action, Guid? Request, str
     };
 }
 
+internal sealed record AuditPage(AuditRecordRow[] Records,bool HasMore);
+internal sealed record AuditRecordRow(Guid? Request,string Number,DateTime Time,string Person,string Recipient,string Asset,
+    int FileCount,long TotalSize,int Verified,string Category,string Stage,DateTime Activity,string Reason,long EventId)
+{
+    public DateTime LocalTime=>Time.ToLocalTime();
+    public string DisplayNumber=>Request.HasValue?Number:"介质操作";
+    public string FileSummary=>Request.HasValue?$"{FileCount} 个 · {AuditFileRow.FormatSize(TotalSize)}":"—";
+    public string StatusText=>Category=="介质操作"?Stage:Category+" · "+Stage;
+}
+internal sealed record AuditDetailRow(string Number,string Requester,string Reviewer,string Recipient,string Purpose,
+    string Decision,string Signer,DateTime? DecidedAt,AuditFileRow[] Files,AuditEventRow[] Events);
+internal sealed record AuditFileRow(string Name,long Length,string ScanResult,string ScanMessage,string Findings,int[] VerifiedAttempts)
+{
+    internal static string FormatSize(long n)=>n<1024?$"{n} B":n<1048576?$"{n/1024d:0.##} KB":n<1073741824?$"{n/1048576d:0.##} MB":$"{n/1073741824d:0.##} GB";
+    public string SizeText=>FormatSize(Length);
+    public string OutputState=>VerifiedAttempts.Length==0?"未确认写入":$"第 {string.Join("、",VerifiedAttempts)} 次已核验";
+    public string Evidence
+    {
+        get
+        {
+            var matches=JsonSerializer.Deserialize<Match[]>(Findings,Gateway.Json)??[];
+            return string.Join("\n",new[]{ScanMessage}.Where(s=>!string.IsNullOrWhiteSpace(s)).Concat(
+                matches.GroupBy(m=>new{m.Marker,m.Location,m.Note}).Select(g=>$"{g.Key.Marker} · {g.Key.Location} · {g.Count()} 处"+(g.Key.Note is null?"":" · "+g.Key.Note))));
+        }
+    }
+}
+internal sealed record AuditEventRow(DateTime Time,string Action,string User,string Asset,int Attempt,string File)
+{
+    public DateTime LocalTime=>Time.ToLocalTime();
+    public string AttemptText=>Attempt==0?"":$"第 {Attempt} 次";
+}
+
 internal sealed record AccountImportReply(int Imported, int Skipped, int Failed, AccountImportRow[] Rows);
 internal sealed record AccountImportRow(int Row, string Login, string Status, string Message);

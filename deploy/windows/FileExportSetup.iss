@@ -67,8 +67,8 @@ Source: "{#PostgreSqlInstaller}"; DestDir: "{code:InstallRoot}\tools"; DestName:
 [Icons]
 Name: "{group}\服务端管理网页"; Filename: "https://localhost:7443/"; Components: vm
 Name: "{group}\诊断日志（管理员）"; Filename: "{commonappdata}\FileExportDiagnostics"
-Name: "{group}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; Components: desktop
-Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "https://localhost:7443/ --station"; Components: vm
+Name: "{group}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Office"; Components: desktop
+Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "https://localhost:7443/ --station"; IconFilename: "{app}\desktop\output.ico"; AppUserModelID: "FileExport.Output"; Components: vm
 Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
 
 [UninstallDelete]

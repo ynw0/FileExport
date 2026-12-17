@@ -94,12 +94,50 @@ function retireDialog(row,action){
  d.append(form);document.body.append(d);d.onclose=()=>d.remove();
  form.onsubmit=async e=>{e.preventDefault();if(!reason.value.trim()){err.textContent="请填写处置原因。";return}save.disabled=true;try{await api("/media-management/"+row.stationId+"/"+row.bindingId+"/retire","POST",{operationId,action,expectedState:row.state,reason:reason.value.trim()});d.close();await navigate("media");notice("介质处置已完成。")}catch(e){err.textContent=e.message}finally{save.disabled=false}};d.showModal();
 }
-const auditLabels={ReviewDownload:"审批人请求下载原件",Submit:"提交申请",Review:"进入审批",ScanBlocked:"检测未完成",Approve:"批准",Reject:"驳回",Cancel:"撤销",CancelRequested:"请求撤销",Writing:"写入文件",ReadyToEject:"等待弹出",Delivered:"已交付",NeedsReview:"待核对",Bind:"绑定",Release:"解除绑定",ReportLost:"挂失",Quarantine:"隔离退役",FileContentPurged:"清理到期文件"};
+function auditSize(n){return n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":n<1073741824?(n/1048576).toFixed(1)+" MB":(n/1073741824).toFixed(2)+" GB"}
+function auditDetail(d,searchName=""){
+ const holder=el("div","audit-detail"),nav=el("div","actions"),content=el("div");
+ function showFiles(){
+  const files=searchName?[...d.files].sort((a,b)=>Number(b.name.toLowerCase().includes(searchName.toLowerCase()))-Number(a.name.toLowerCase().includes(searchName.toLowerCase()))):d.files;
+  let page=0;const rows=el("div"),info=el("span","hint"),prev=btn("上一页",()=>{page--;render()}),next=btn("下一页",()=>{page++;render()});
+  function render(){info.textContent="共 "+d.files.length+" 个文件 · 第 "+(page+1)+" 页";prev.disabled=page===0;next.disabled=(page+1)*50>=d.files.length;
+   rows.replaceChildren(table(["文件名","大小","检测结果","输出核验","检测明细"],files.slice(page*50,(page+1)*50).map(f=>{
+    const evidence=el("details");evidence.append(el("summary",null,"查看"));
+    let matches=[];try{matches=JSON.parse(f.findings||"[]")}catch{}
+    const groups=new Map();for(const m of matches){const k=[m.marker,m.location,m.note].filter(Boolean).join(" · ");groups.set(k,(groups.get(k)||0)+1)}
+    evidence.append(el("p","hint",[f.scanMessage,...Array.from(groups,([k,n])=>k+" · "+n+" 处")].filter(Boolean).join("\n")||"没有记录其他检测说明。"));
+    return [searchName&&f.name.toLowerCase().includes(searchName.toLowerCase())?el("strong",null,f.name):f.name,auditSize(f.length),f.scanResult,f.verifiedAttempts.length?"第 "+f.verifiedAttempts.join("、")+" 次已核验":"未确认写入",evidence];
+   })));
+  }render();content.replaceChildren(add(el("div","actions"),prev,next,info),rows);
+ }
+ function showEvents(){content.replaceChildren(table(["时间","操作","人员","输出次数","介质编号","文件"],d.events.map(e=>[time(e.time),e.action,e.user,e.attempt?"第 "+e.attempt+" 次":"—",e.asset,e.file])))}
+ function showInfo(){content.replaceChildren(table(["项目","内容"],[["申请编号",d.number],["申请人",d.requester],["审批人",d.reviewer],["接收方",d.recipient],["外发用途",d.purpose],["审批意见",d.decision||"尚无审批意见"],["签名",d.signer],["审批时间",d.decidedAt?time(d.decidedAt):"—"]]))}
+ const tabs=[["文件明细",showFiles],["流程记录",showEvents],["申请详情",showInfo]];
+ for(const [name,show] of tabs)nav.append(btn(name,()=>{for(const b of nav.children)b.className=b.textContent===name?"primary":"secondary";show()}));
+ nav.firstChild.className="primary";showFiles();return add(holder,nav,content)
+}
 async function audit(root){
- const date=el("input"),person=el("input"),asset=el("input"),file=el("input"),results=el("div");
- date.type="date";for(const [input,label] of [[date,"起始日期"],[person,"人员账号"],[asset,"介质编号"],[file,"文件名"]]){input.placeholder=label;input.setAttribute("aria-label",label)}
- async function load(){const params=new URLSearchParams({person:person.value.trim(),asset:asset.value.trim(),file:file.value.trim()});if(date.value)params.set("since",new Date(date.value+"T00:00:00").toISOString());const rows=await api("/audit/events?"+params);results.replaceChildren(el("p","hint","显示 "+rows.length+" 条记录（最多 500 条）"),table(["时间","操作","人员","介质","文件","申请编号","原因"],rows.map(r=>[time(r.time),auditLabels[r.action]||r.action,r.user,r.asset,(r.files||[]).join("、"),r.number,r.reason])))}
- root.append(header("审计记录","按时间、账号、介质或文件名称查询。"),panel("操作记录",add(el("div","filters"),date,person,asset,file,btn("查询",load,"primary"),btn("清除",async()=>{date.value=person.value=asset.value=file.value="";await load()})),results));await load();
+ const since=el("input"),until=el("input"),person=el("input"),asset=el("input"),file=el("input"),number=el("input"),state=el("select"),results=el("div"),count=el("span","hint");
+ since.type=until.type="date";const filters=el("div","audit-filters");
+ for(const [input,label] of [[since,"起始日期"],[until,"结束日期"],[person,"人员账号"],[asset,"介质编号"],[file,"文件名"],[number,"申请编号"],[state,"流程状态"]]){input.setAttribute("aria-label",label);filters.append(field(label,input))}
+ for(const value of ["全部状态","进行中","已完成","已撤销","已驳回","异常","介质操作"])state.append(el("option",null,value));
+ let page=1,opened=null,openButton=null;
+ const prev=btn("上一页",async()=>{page--;await load()}),next=btn("下一页",async()=>{page++;await load()});
+ async function load(){
+  const params=new URLSearchParams({page:String(page),person:person.value.trim(),asset:asset.value.trim(),file:file.value.trim(),number:number.value.trim(),state:state.selectedIndex?state.value:""});
+  if(since.value)params.set("since",new Date(since.value+"T00:00:00").toISOString());if(until.value){const d=new Date(until.value+"T00:00:00");d.setDate(d.getDate()+1);params.set("until",d.toISOString())}
+  const result=await api("/audit/records?"+params);opened=openButton=null;prev.disabled=page===1;next.disabled=!result.hasMore;count.textContent="第 "+page+" 页 · "+result.records.length+" 条记录";
+  const main=table(["申请时间","申请编号","申请人 / 操作人","文件数及大小","状态 / 当前阶段","介质编号","操作"],result.records.map(r=>{
+   const button=btn("展开详情",async()=>{
+    if(opened){opened.remove();if(openButton===button){opened=openButton=null;button.textContent="展开详情";return}openButton.textContent="展开详情";opened=openButton=null}
+    const content=r.request?auditDetail(await api("/audit/records/"+r.request),file.value.trim()):el("p","hint",r.stage+" · "+r.person+" · "+(r.reason||"无其他处置说明"));
+    const tr=el("tr","audit-expanded"),td=el("td");td.colSpan=7;td.append(content);tr.append(td);button.closest("tr").after(tr);opened=tr;openButton=button;button.textContent="收起详情";
+   });
+   return [time(r.time),r.request?r.number:"介质操作",r.person,r.request?r.fileCount+" 个 · "+auditSize(r.totalSize):"—",r.category==="介质操作"?r.stage:r.category+" · "+r.stage,r.asset,button]
+  }));results.replaceChildren(main)
+ }
+ async function search(){page=1;await load()}
+ root.append(header("审计记录","按申请查看完整外发流程，展开查看文件及操作明细。"),panel("筛选条件",filters,add(el("div","actions"),btn("查询",search,"primary"),btn("清除筛选",async()=>{since.value=until.value=person.value=asset.value=file.value=number.value="";state.selectedIndex=0;await search()}),prev,next,count)),panel("审计记录",results));await load();
 }
 async function settings(root){
  const s=await api("/management/settings");
