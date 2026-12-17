@@ -15,6 +15,10 @@ internal sealed class StationCoordinator
     private readonly string root;
     private readonly ILogger<StationCoordinator> logger;
     private readonly SemaphoreSlim gate = new(1);
+    private sealed record CleaningStatus(BindingView Binding, string Detail);
+    private volatile CleaningStatus? cleaning;
+    private static string BindingDescription(BindingView binding) =>
+        $"{binding.BindingId:D}|{binding.AssetTag} · {binding.FileSystem}";
     private readonly object exportLock = new();
     private CancellationTokenSource? activeExport;
     private Guid activeRequest;
@@ -35,13 +39,23 @@ internal sealed class StationCoordinator
 
     internal async Task<string> HandleAsync(StationCommand input, CancellationToken ct, Action<int, string>? progress = null)
     {
-        await gate.WaitAsync(ct);
+        // 归还格式化独占介质。只读查询直接返回进度，不排在长时间写盘操作之后。
+        if (input.Action is "Binding" or "Status")
+        {
+            while (true)
+            {
+                if (cleaning is { } progressState)
+                    return input.Action == "Binding" ? BindingDescription(progressState.Binding) : progressState.Detail;
+                if (await gate.WaitAsync(150, ct)) break;
+            }
+        }
+        else await gate.WaitAsync(ct);
         try
         {
             if (input.Action == "Binding")
             {
                 var binding = await CurrentAsync(ct);
-                return binding is null ? "none" : $"{binding.BindingId:D}|{binding.AssetTag} · {binding.FileSystem}";
+                return binding is null ? "none" : BindingDescription(binding);
             }
             if (input.Action == "Eject")
             {
@@ -76,6 +90,8 @@ internal sealed class StationCoordinator
                 if (current is null) return "输出机未绑定专用 U 盘。";
                 try
                 {
+                    if (current.Binding.State == MediaState.Cleaning) return "归还清理中，正在确认清理结果。";
+                    if (current.Binding.State == MediaState.NeedsReview) return "介质待核对，请联系管理员。";
                     if (current.Binding.State == MediaState.CheckedOut && current.Binding.CheckoutId is Guid job &&
                         bridge.PendingEject(job) is not null)
                         return "文件已导出，等待安全弹出。可重试弹出或使用 Windows 安全删除硬件。";
@@ -178,6 +194,7 @@ internal sealed class StationCoordinator
                 != InsertionDecision.RequestReturnCleaning || string.IsNullOrWhiteSpace(connected.Attachment)) return;
 
             var pending = new Journal(job, current, connected.Attachment, "StartingReturn");
+            cleaning = new(current, "归还清理中，正在确认归还记录。");
             Save(pending);
             var input = ReturnData(pending, "Begin");
             using var begin = await api.PostAsJsonAsync($"{StationPath}/returns/{job:D}", input, ct);
@@ -187,11 +204,17 @@ internal sealed class StationCoordinator
                 begin.EnsureSuccessStatusCode();
             }
             Save(pending with { Phase = "Cleaning" });
-            await bridge.ExecuteAsync(Operation(pending, "Clean"), ct);
+            await bridge.ExecuteAsync(Operation(pending, "Clean"), ct,
+                (_, detail) => cleaning = new(current, $"归还清理中，{detail}。请勿拔出 U 盘。"));
+            cleaning = new(current, "归还清理中，正在提交清理结果。");
             Save(pending with { Phase = "Cleaned" });
             await RecoverAsync(ct);
         }
-        finally { try { bridge.ReleaseIdleHandle(); } finally { gate.Release(); } }
+        finally
+        {
+            cleaning = null;
+            try { bridge.ReleaseIdleHandle(); } finally { gate.Release(); }
+        }
     }
 
     private async Task<string> ExportAsync(Guid requestId, string token, CancellationToken ct, Action<int,string>? progress)

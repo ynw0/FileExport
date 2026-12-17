@@ -20,7 +20,7 @@ $source=Join-Path $PSScriptRoot '../../deploy/windows'
 foreach($name in @('FileExportSetup.iss','Install-FileExportVm.ps1','Register-FileExportService.ps1','ServiceRegistration.ps1','WindowsServerIdentity.ps1','Set-FileExportUsbPolicy.ps1','Initialize-FileExportDiagnostics.ps1','Update-FileExport.ps1','Uninstall-FileExport.ps1')){
     Get-Content -LiteralPath (Join-Path $source $name) -Raw -Encoding UTF8 | Set-Content -LiteralPath (Join-Path $stage $name) -Encoding utf8BOM
 }
-Set-Content -LiteralPath (Join-Path $stage 'release.json') -Value '{"version":"0.2.18","postgresql":"17.12"}' -Encoding utf8BOM
+Set-Content -LiteralPath (Join-Path $stage 'release.json') -Value '{"version":"0.2.19","postgresql":"17.12"}' -Encoding utf8BOM
 Set-Content -LiteralPath (Join-Path $stageRoot '部署与设备接入.md') -Value 'fixture'
 $postgres=Join-Path $stageRoot 'postgresql.exe'; Set-Content -LiteralPath $postgres -Value 'fixture'
 foreach($component in @('desktop','server','station')){
@@ -28,9 +28,14 @@ foreach($component in @('desktop','server','station')){
     $name=switch($component){'desktop'{'DesktopClient.exe'} 'server'{'Server.exe'} 'station'{'StationService.exe'}}
     Set-Content -LiteralPath (Join-Path $dir $name) -Value 'fixture'
 }
-& $compiler '/DAppVersion=0.2.18' "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$dist" (Join-Path $stage 'FileExportSetup.iss')
+foreach($bundle in @('LibreOffice','Tesseract','Poppler','Browser')){
+    $dir=Join-Path $payload ('server\Tools\'+$bundle)
+    New-Item -ItemType Directory -Path $dir -Force|Out-Null
+    Set-Content -LiteralPath (Join-Path $dir 'fixture.txt') -Value 'fixture'
+}
+& $compiler '/DAppVersion=0.2.19' "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$dist" (Join-Path $stage 'FileExportSetup.iss')
 if($LASTEXITCODE -ne 0){throw 'Uninstall test installer compile failed'}
-$exe=Join-Path $dist 'FileExport-Setup-x64-0.2.18.exe'
+$exe=Join-Path $dist 'FileExport-Setup-x64-0.2.19.exe'
 $testInstall=Join-Path $stageRoot 'installed'
 $install=Start-Process -FilePath $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TYPE=office',('/DIR="'+$testInstall+'"')) -Wait -PassThru
 if($install.ExitCode -ne 0){throw "Office install failed: $($install.ExitCode)"}
@@ -48,7 +53,10 @@ foreach($dir in @($unrelated,$external,(Join-Path $fake 'desktop'))){
     Set-Content -LiteralPath (Join-Path $dir 'keep.txt') -Value 'keep'
 }
 function Invoke-Helper([string]$Target){
-    $job=Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $helper),'-AppDir',('"{0}"' -f $Target)) -Wait -PassThru
+    $out=Join-Path $stageRoot 'helper-stdout.txt'
+    $err=Join-Path $stageRoot 'helper-stderr.txt'
+    $job=Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $helper),'-AppDir',('"{0}"' -f $Target)) -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+    Get-Content -LiteralPath $out,$err | Write-Host
     return $job.ExitCode
 }
 function Assert-Exists([string]$Path){ if(!(Test-Path -LiteralPath $Path)){throw "Expected retained: $Path"} }
@@ -118,6 +126,12 @@ $sc=Join-Path $env:SystemRoot 'System32\sc.exe'
 & $sc create FileExportApi binPath= "$env:SystemRoot\System32\cmd.exe" start= demand
 if($LASTEXITCODE -ne 0){throw 'Cannot register foreign fixture service'}
 if((Invoke-Helper $testInstall) -eq 0){throw 'Foreign service accepted'}
+# Confirm the actual installer aborts without removing its own registration or helper on cleanup failure.
+$failureLog=Join-Path $stageRoot 'expected-uninstall-failure.log'
+$failed=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$failureLog+'"')) -Wait -PassThru
+if($failed.ExitCode -eq 0){throw 'Uninstaller reported success despite an ownership conflict'}
+Assert-Exists $helper
+Assert-Exists $uninstaller.FullName
 Assert-Exists $runtime
 Assert-Exists $uninstallKey
 if(!(Get-Service -Name FileExportApi -ErrorAction SilentlyContinue)){throw 'Foreign service was removed'}
@@ -144,8 +158,9 @@ $ownPath='Cert:\LocalMachine\My\'+$ownCert.Thumbprint
 $foreignPath='Cert:\LocalMachine\My\'+$foreignCert.Thumbprint
 
 # Actual Inno uninstall must remove product data and leave unrelated paths/certs untouched.
-$remove=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
-if($remove.ExitCode -notin @(0,3010)){throw "Office uninstall failed: $($remove.ExitCode)"}
+$log=Join-Path $stageRoot 'uninstall-test.log'
+$remove=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$log+'"')) -Wait -PassThru
+if($remove.ExitCode -notin @(0,3010)){Get-Content -LiteralPath $log | Write-Host; throw "Office uninstall failed: $($remove.ExitCode)"}
 foreach($path in $dirs+@($diagnostics,$runtime,$server,$helper,(Join-Path $testInstall 'tools'),$uninstallKey,$caMy,$caRoot,$ownPath)){
     Assert-Removed $path
 }
