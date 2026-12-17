@@ -73,15 +73,66 @@ $pgHome=Join-Path $env:ProgramFiles 'FileExportVM-PostgreSQL'
 $localData=Join-Path $env:LOCALAPPDATA 'FileExport'
 $roamingData=Join-Path $env:APPDATA 'FileExport'
 
+# 镜像里的 PostgreSQL 17 会让 EDB 安装器进入升级模式，从而忽略专用目录和服务名。
+# 只移除这份预装实例，随后记录仍然存在的其他数据库服务。
+function Remove-RunnerPostgreSql17 {
+    $stock = Join-Path $env:ProgramFiles 'PostgreSQL\17'
+    $imageService = Get-Service -Name 'postgresql-x64-17' -ErrorAction SilentlyContinue
+    if ($imageService) {
+        try {
+            if ($imageService.Status -ne 'Stopped') {
+                Stop-Service -Name 'postgresql-x64-17' -Force -ErrorAction Stop
+                $imageService.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(60))
+            }
+        } finally { $imageService.Dispose() }
+    }
+    $imageUninstaller = Join-Path $stock 'uninstall-postgresql.exe'
+    if (Test-Path -LiteralPath $imageUninstaller -PathType Leaf) {
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $imageUninstaller
+        $start.Arguments = '--mode unattended --unattendedmodeui none'
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $process = [Diagnostics.Process]::Start($start)
+        if ($null -eq $process) { throw 'Could not start the image PostgreSQL uninstaller' }
+        try { $process.WaitForExit(); $code = $process.ExitCode } finally { $process.Dispose() }
+        Write-Host "Image PostgreSQL uninstaller exit code: $code"
+        if ($code -notin 0,3010) { throw "Image PostgreSQL uninstall failed: $code" }
+    }
+    foreach ($key in @(
+        'HKLM:\SOFTWARE\PostgreSQL\Installations\postgresql-x64-17',
+        'HKLM:\SOFTWARE\PostgreSQL\Services\postgresql-x64-17',
+        'HKLM:\SOFTWARE\WOW6432Node\PostgreSQL\Installations\postgresql-x64-17',
+        'HKLM:\SOFTWARE\WOW6432Node\PostgreSQL\Services\postgresql-x64-17'
+    )) {
+        if (!(Test-Path -LiteralPath $key)) { continue }
+        $values = Get-ItemProperty -LiteralPath $key
+        $recorded = @($values.'Base Directory',$values.'Data Directory',$values.'Install Location') | Where-Object { $_ }
+        $belongsToImage = (!$recorded) -or @($recorded | Where-Object { ([string]$_).TrimEnd('\') -like "$stock*" -or ([string]$_).TrimEnd('\') -ieq 'C:\PostgreSQL\17' -or ([string]$_) -like 'C:\PostgreSQL\17\*' }).Count
+        if ($belongsToImage) { Remove-Item -LiteralPath $key -Recurse -Force }
+    }
+    $remaining = Get-Service -Name 'postgresql-x64-17' -ErrorAction SilentlyContinue
+    if ($remaining) {
+        $remaining.Dispose()
+        & (Join-Path $env:SystemRoot 'System32\sc.exe') delete postgresql-x64-17 | Out-Null
+    }
+    if (Test-Path -LiteralPath $stock) { Remove-Item -LiteralPath $stock -Recurse -Force }
+    if ((Test-Path -LiteralPath $stock) -or (Get-Service -Name 'postgresql-x64-17' -ErrorAction SilentlyContinue) -or (Test-Path 'HKLM:\SOFTWARE\PostgreSQL\Installations\postgresql-x64-17')) {
+        throw 'The runner image PostgreSQL 17 is still registered. The EDB installer would ignore the dedicated prefix.'
+    }
+}
+
 # Optional integration: install exactly the same dedicated database distribution as the VM installer,
 # initialize and read a real table, then exercise its native uninstall from the Inno hook.
-$otherPgServices=@(Get-Service | Where-Object {$_.Name -match 'postgres' -and $_.Name -ne 'FileExportVM-PostgreSQL'} | Select-Object -ExpandProperty Name)
+$otherPgServices=@()
 if($PostgreSqlInstaller){
     if((Test-Path -LiteralPath $pgHome) -or (Get-Service -Name FileExportVM-PostgreSQL -ErrorAction SilentlyContinue)){
         throw 'Dedicated PostgreSQL fixture is not isolated'
     }
+    Remove-RunnerPostgreSql17
+    $otherPgServices=@(Get-Service | Where-Object {$_.Name -match 'postgres' -and $_.Name -ne 'FileExportVM-PostgreSQL'} | Select-Object -ExpandProperty Name)
     if(Get-NetTCPConnection -State Listen -LocalPort 55432 -ErrorAction SilentlyContinue){throw 'Fixture port is occupied'}
-    $secret='Fx!'+[Guid]::NewGuid().ToString('N')
+    $secret=[Guid]::NewGuid().ToString('N')
     $options=Join-Path $stageRoot 'postgres-options.txt'
     [IO.File]::WriteAllLines($options,[string[]]@(
         "prefix=$pgHome"
