@@ -96,9 +96,23 @@ if($PostgreSqlInstaller){
         'create_shortcuts=0'
     ),[Text.UTF8Encoding]::new($false))
     try{
-        $pgInstall=Start-Process -FilePath $PostgreSqlInstaller -ArgumentList @('--mode','unattended','--unattendedmodeui','none','--optionfile',('"{0}"' -f $options)) -Wait -PassThru
-        if($pgInstall.ExitCode -ne 0){throw "Dedicated PostgreSQL install failed: $($pgInstall.ExitCode)"}
-    }finally{Remove-Item -LiteralPath $options -Force}
+        $pgTrace=Join-Path $stageRoot 'postgres-install-trace.txt'
+        $pgInstall=Start-Process -FilePath $PostgreSqlInstaller -ArgumentList @(
+            '--mode','unattended','--unattendedmodeui','none','--optionfile',('"{0}"' -f $options),
+            '--prefix',('"{0}"' -f $pgHome),'--datadir',('"{0}"' -f (Join-Path $vmData 'postgres')),
+            '--serverport','55432','--servicename','FileExportVM-PostgreSQL','--debugtrace',('"{0}"' -f $pgTrace)
+        ) -Wait -PassThru
+        if($pgInstall.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $pgHome 'bin\psql.exe') -PathType Leaf)){
+            Write-Host "Dedicated PostgreSQL installer exit code: $($pgInstall.ExitCode); expected location: $pgHome"
+            Get-ChildItem -LiteralPath $env:ProgramFiles -Directory | Where-Object {$_.Name -match 'postgres'} | Select-Object -ExpandProperty FullName | Write-Host
+            Get-Service | Where-Object {$_.Name -match 'postgres'} | Select-Object Name,Status | Out-String | Write-Host
+            if(Test-Path -LiteralPath $pgTrace){
+                # Do not publish the entire EDB trace, which can contain connection secrets.
+                Get-Content -LiteralPath $pgTrace | Where-Object {$_ -match 'error|fail|prefix|datadir|service.?name' -and $_ -notmatch 'password|secret|optionfile'} | ForEach-Object {$_.Replace($secret,'[redacted]')} | Select-Object -Last 25 | Write-Host
+            }
+            throw 'Dedicated PostgreSQL installer did not create the expected database instance.'
+        }
+    }finally{Remove-Item -LiteralPath $options -Force; Remove-Item -LiteralPath $pgTrace -Force -ErrorAction SilentlyContinue}
     $env:PGPASSWORD=$secret
     try{
         $psql=Join-Path $pgHome 'bin\psql.exe'
