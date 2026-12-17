@@ -111,8 +111,8 @@ if ($retained) {
     Register-VirtualService $scanService $server ('scan --config "{0}"' -f $scanConfig)
     & icacls.exe (Split-Path -Parent $station) '/setowner' '*S-1-5-32-544' '/T' '/Q' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw '无法设置输出服务目录所有者。' }
+    & (Join-Path $AppDir 'tools\Register-FileExportService.ps1') -Mode Station -Executable $station -StationData $stationData -ReuseStationData
     Copy-Item -LiteralPath $stationConfig -Destination (Join-Path $AppDir 'station\appsettings.json') -Force
-    & (Join-Path $AppDir 'tools\Register-FileExportService.ps1') -Mode Station -Executable $station -StationData $stationData
     Set-PrivatePath -Path (Join-Path $AppDir 'station\appsettings.json') -Accounts @("NT SERVICE\$stationService")
     & (Join-Path $PSScriptRoot 'Initialize-FileExportDiagnostics.ps1') -Services
     foreach ($name in @($databaseService,$apiService,$scanService,$stationService)) {
