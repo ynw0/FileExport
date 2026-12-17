@@ -43,7 +43,8 @@ $apiService = 'FileExportApi'
 $scanService = 'FileExportScan'
 $stationService = 'FileExportStation'
 $usbProvisioner = 'FileExportUsbProvisioner'
-if ((Test-Path -LiteralPath $pgHome) -or
+$retained = Test-Path -LiteralPath (Join-Path $root 'retained-station.json')
+if (((Test-Path -LiteralPath $pgHome) -and !$retained) -or
     (Get-Service -Name $databaseService,$apiService,$scanService,$stationService,$usbProvisioner -ErrorAction SilentlyContinue)) {
     throw '检测到旧版服务或数据库程序尚未完成卸载，请查看本次安装日志。'
 }
@@ -91,6 +92,35 @@ function New-Secret {
     $secret = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
     $privateValues.Add($secret)
     return $secret
+}
+
+if ($retained) {
+    Set-SetupPhase 'restore-retained-data'
+    $apiConfig=Join-Path $root 'api.json'
+    $scanConfig=Join-Path $root 'scan.json'
+    $stationConfig=Join-Path $root 'retained-station.json'
+    foreach ($path in @($apiConfig,$scanConfig,$stationConfig,(Join-Path $pgData 'PG_VERSION'),(Join-Path $pgHome 'bin\pg_ctl.exe'))) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "保留的数据不完整：$path" }
+    }
+    . (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
+    . (Join-Path $PSScriptRoot 'WindowsServerIdentity.ps1')
+    Initialize-FileExportEventLog
+    & (Join-Path $pgHome 'bin\pg_ctl.exe') register -N $databaseService -D $pgData -U 'NT AUTHORITY\NetworkService' -S auto
+    if ($LASTEXITCODE -ne 0) { throw '无法恢复专用数据库服务。' }
+    Register-VirtualService $apiService $server ('--config "{0}"' -f $apiConfig)
+    Register-VirtualService $scanService $server ('scan --config "{0}"' -f $scanConfig)
+    & icacls.exe (Split-Path -Parent $station) '/setowner' '*S-1-5-32-544' '/T' '/Q' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '无法设置输出服务目录所有者。' }
+    Copy-Item -LiteralPath $stationConfig -Destination (Join-Path $AppDir 'station\appsettings.json') -Force
+    & (Join-Path $AppDir 'tools\Register-FileExportService.ps1') -Mode Station -Executable $station -StationData $stationData
+    Set-PrivatePath -Path (Join-Path $AppDir 'station\appsettings.json') -Accounts @("NT SERVICE\$stationService")
+    & (Join-Path $PSScriptRoot 'Initialize-FileExportDiagnostics.ps1') -Services
+    foreach ($name in @($databaseService,$apiService,$scanService,$stationService)) {
+        Start-Service -Name $name
+        Set-Service -Name $name -StartupType Automatic
+    }
+    Remove-Item -LiteralPath $stationConfig -Force
+    exit 0
 }
 
 Set-SetupPhase 'data-directory'
