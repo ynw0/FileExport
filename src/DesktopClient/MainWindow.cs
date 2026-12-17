@@ -292,7 +292,8 @@ internal sealed partial class MainWindow : Window
         if (notificationTab is not null) notificationTab.IsSelected = first.Key == "notifications";
         SetNavigationSelection(firstButton);
         SetPage(first.Screen.View, first.Label);
-        await RunAsync(first.Screen.Load);
+        // 登录已经在 RunAsync 内部，首屏直接加载，避免被重复操作检查跳过。
+        await first.Screen.Load();
         if (notificationTab is not null)
         {
             try { await RefreshNotificationCountAsync(notificationTab); }

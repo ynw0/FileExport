@@ -328,7 +328,8 @@ public sealed class PrivateUsbMedia : IDisposable
         catch (IOException) { }
     }
 
-    public void Clean(Guid job, string instance, string serial, string attachment, CancellationToken ct)
+    public void Clean(Guid job, string instance, string serial, string attachment, CancellationToken ct,
+        Action<int, string>? progress = null)
     {
         var current = RequireAttachment(instance, serial, attachment);
         var previous = ReadLedger();
@@ -339,7 +340,7 @@ public sealed class PrivateUsbMedia : IDisposable
         if (previous.Layout is null)
             throw new InvalidOperationException("旧版借出记录缺少分区信息，请由管理员核对介质。");
         using var cancellation = current.Disk.RegisterCancellation(ct);
-        new ExportVolume(current.Disk).Clean(previous.Layout, ct);
+        new ExportVolume(current.Disk).Clean(previous.Layout, ct, progress);
         SaveLedger(previous with { Cleaned = true });
     }
 

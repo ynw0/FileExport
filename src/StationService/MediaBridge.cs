@@ -73,7 +73,7 @@ internal sealed class MediaBridge(string stationData) : IDisposable
                 await media.EjectAsync(job, instance, serial, attachment, UsbProvisioningClient.EjectAsync, ct);
                 break;
             case "Clean":
-                media.Clean(job, instance, serial, attachment, ct);
+                media.Clean(job, instance, serial, attachment, ct, progress);
                 break;
             default:
                 throw new InvalidDataException("无效的受控介质操作。");

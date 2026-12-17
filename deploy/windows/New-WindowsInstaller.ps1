@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)] [string] $PublishedPayload,
     [Parameter(Mandatory)] [string] $PostgreSqlInstaller,
     [Parameter(Mandatory)] [string] $OutputDirectory,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.2.17',
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.2.18',
     [ValidatePattern('^[0-9]+\.[0-9]+$')] [string] $PostgresVersion = '17.12'
 )
 $ErrorActionPreference = 'Stop'
@@ -46,9 +46,14 @@ Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) '部署与�
 
 # 完整清单随包发布，升级时按本机已安装版本生成实际变化列表。
 $inventory = foreach ($file in Get-ChildItem -LiteralPath $payload -File -Recurse) {
-    [ordered]@{ path = [IO.Path]::GetRelativePath($payload, $file.FullName); bytes = $file.Length }
+    $relative = [IO.Path]::GetRelativePath($payload, $file.FullName)
+    $item = [ordered]@{ path = $relative; bytes = $file.Length }
+    if ($relative.StartsWith('server\Tools\') -and $file.Extension -in '.exe','.dll') {
+        $item.version = $file.VersionInfo.FileVersion
+    }
+    $item
 }
-[ordered]@{version=$Version; postgresql=$PostgresVersion; files=$inventory} |
+[ordered]@{version=$Version; postgresql=$PostgresVersion; toolsRelease=[IO.File]::ReadAllText((Join-Path $payload 'server/Tools/THIRD-PARTY.txt')); files=$inventory} |
     ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stage 'release.json') -Encoding utf8
 try {
     & $compiler "/DAppVersion=$Version" "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$output" (Join-Path $stage 'FileExportSetup.iss')
