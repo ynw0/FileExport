@@ -347,15 +347,27 @@ public sealed class PrivateUsbMedia : IDisposable
     {
         var current = RequireAttachment(instance, serial, attachment);
         var previous = ReadLedger();
-        if (previous is not { Removed: true } || previous.Job != job || !Matches(current, previous) ||
-            previous.EjectAttachment == attachment)
-            throw new InvalidOperationException("未取得此绑定盘在本借出周期内重新插入的物理证据。");
-        if (previous.Cleaned) return;
-        if (previous.Layout is null)
-            throw new InvalidOperationException("旧版借出记录缺少分区信息，请由管理员核对介质。");
+        if (previous is { Cleaned: true, Job: var done } && done == job &&
+            previous.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) && previous.Serial == serial)
+            return;
+        // 本机写出的盘仍要先拔出再插入。其他电脑没有这份记录，按盘上现有的单一数据分区清理。
+        bool loanOnThisPc = previous is { Cleaned: false, Job: var loan } && loan == job &&
+            previous.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) && previous.Serial == serial;
+        VolumeLayout layout;
+        if (loanOnThisPc)
+        {
+            if (previous is not { Removed: true } || !Matches(current, previous) || previous.EjectAttachment == attachment)
+                throw new InvalidOperationException("未取得此绑定盘在本借出周期内重新插入的物理证据。");
+            layout = previous.Layout ?? throw new InvalidOperationException("旧版借出记录缺少分区信息，请由管理员核对介质。");
+        }
+        else
+            layout = new ExportVolume(current.Disk).InspectLayout();
         using var cancellation = current.Disk.RegisterCancellation(ct);
-        new ExportVolume(current.Disk).Clean(previous.Layout, ct, progress);
-        SaveLedger(previous with { Cleaned = true });
+        new ExportVolume(current.Disk).Clean(layout, ct, progress);
+        SaveLedger(loanOnThisPc
+            ? previous! with { Cleaned = true }
+            : new PhysicalLedger(job, instance, serial, current.Hub, current.Interface.Port, attachment,
+                true, true, true, true, layout));
     }
 
     private Attachment RequireAttachment(string instance, string serial, string attachment)
