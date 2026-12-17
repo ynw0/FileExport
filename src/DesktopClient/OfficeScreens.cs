@@ -93,10 +93,12 @@ internal sealed partial class MainWindow
                 int total = selected.Files.Length;
                 int finished = selected.Files.Count(file => file.ScanStatus is "Complete" or "Incomplete");
                 int incomplete = selected.Files.Count(file => file.ScanStatus == "Incomplete");
-                double percent=total==0?0:finished*100d/total;
+                double percent=total==0?0:selected.Files.Sum(file=>file.ScanPercent)/(double)total;
+                var current=selected.Files.LastOrDefault(file=>file.ScanStatus=="Pending" && !string.IsNullOrEmpty(file.ProgressDetail));
                 ring.Set(percent,incomplete>0);
                 scanProgressLabel.Text = total == 0 ? "该申请尚未添加文件。" :
                     $"{finished}/{total} 个文件已有检测结果 · {percent:0}%" +
+                    (current is null ? "" : $" · {current.ProgressDetail}") +
                     (incomplete > 0 ? $" · {incomplete} 个文件检测不完整" : "");
 
             }

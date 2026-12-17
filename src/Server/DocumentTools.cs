@@ -40,7 +40,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
     };
 
     internal async Task<int> RenderAsync(string original, string extension, string previewDirectory,
-        Action<string,string> evidence, Action<string> incomplete, CancellationToken ct)
+        Action<string,string> evidence, Action<string> incomplete, CancellationToken ct, ScanReport? report = null)
     {
         string work = Path.Combine(previewDirectory, "work");
         Directory.CreateDirectory(work);
@@ -161,10 +161,19 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             }
             // 页面与内嵌图片共用并发上限，避免大量 OCR 进程同时启动。
             var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(2, Environment.ProcessorCount), CancellationToken = ct };
+            int steps = images.Length + embeddedImages.Count;
+            var pages = new PortionProgress(Math.Max(steps, 1), report);
             await Parallel.ForEachAsync(Enumerable.Range(0, images.Length), parallel, async (page, _) =>
-                await InspectImage(images[page], $"第 {page + 1} 页 OCR", IsImage(extension), markPage: true));
-            await Parallel.ForEachAsync(embeddedImages, parallel, async (item, _) =>
-                await InspectImage(item.Path, $"Office 内嵌图片：{item.Location}", false));
+            {
+                await InspectImage(images[page], $"第 {page + 1} 页 OCR", IsImage(extension), markPage: true);
+                await pages.For(page, $"第 {page + 1}/{images.Length} 页")(100, "");
+            });
+            await Parallel.ForEachAsync(Enumerable.Range(0, embeddedImages.Count), parallel, async (index, _) =>
+            {
+                var item = embeddedImages[index];
+                await InspectImage(item.Path, $"Office 内嵌图片：{item.Location}", false);
+                await pages.For(images.Length + index, $"内嵌图片 {index + 1}/{embeddedImages.Count}")(100, "");
+            });
             return images.Length;
         }
         finally { Directory.Delete(work, recursive: true); }

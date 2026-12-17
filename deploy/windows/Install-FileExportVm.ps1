@@ -188,6 +188,7 @@ GRANT USAGE ON SCHEMA public TO fileexport_api,fileexport_scan;
 GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA public TO fileexport_api;
 GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO fileexport_api,fileexport_scan;
 GRANT SELECT,UPDATE ON export_request,request_file TO fileexport_scan;
+GRANT SELECT,INSERT,UPDATE,DELETE ON scan_live_progress TO fileexport_scan;
 GRANT INSERT ON workflow_audit,approval_notification TO fileexport_scan;
 GRANT SELECT (request_id,occurred_at,action) ON workflow_audit TO fileexport_scan;
 GRANT SELECT (id,request_id,binding_id) ON delivery TO fileexport_scan;

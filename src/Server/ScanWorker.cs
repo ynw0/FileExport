@@ -59,6 +59,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             ORDER BY r.created_at,f.id LIMIT 1 FOR UPDATE OF f SKIP LOCKED
             """);
         Guid request;
+        LiveProgress? live = null;
         await using var reader = await lookup.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return false;
         request = reader.GetGuid(5);
@@ -80,6 +81,8 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             int fileTimeout = options.FileTimeoutSeconds;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(fileTimeout));
+            live = new LiveProgress(database, file);
+            await live.Reset(deadline.Token);
             try
             {
                 if (!File.Exists(original))
@@ -88,7 +91,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
                 {
                     await using var payload = File.OpenRead(original);
                     var actual = Convert.ToHexString(await SHA256.HashDataAsync(payload, deadline.Token));
-                    scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, activeTools, deadline.Token)
+                    scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, activeTools, deadline.Token, report: live.Report)
                         : new("", names, "原件完整性核验失败。");
                 }
                 deadline.Token.ThrowIfCancellationRequested();
@@ -140,6 +143,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
             """, request);
         await finish.ExecuteNonQueryAsync(ct);
         await transaction.CommitAsync(ct);
+        if (live is not null) await live.Clear();
         logger.LogInformation("检测事务已提交。申请 {RequestId}", request);
         if (obsolete is { } old)
         {
