@@ -8,11 +8,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <StartupObject>FileExport.DesktopClient.Program</StartupObject>
+    <ApplicationIcon>office.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
     <ProjectReference Include="../MediaPolicy/MediaPolicy.csproj" />
     <InternalsVisibleTo Include="DesktopClient.Tests" />
+    <None Update="office.ico;output.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

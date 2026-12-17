@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)] [ValidateSet('Api', 'Scan', 'Station')] [string] $Mode,
     [Parameter(Mandatory)] [string] $Executable,
     [PSCredential] $ServiceCredential,
-    [string] $StationData
+    [string] $StationData,
+    [switch] $ReuseStationData
 )
 $ErrorActionPreference = 'Stop'
 $file = Get-Item -LiteralPath $Executable -Force
@@ -74,7 +75,7 @@ function Assert-StationProgramTree {
 if ($PSCmdlet.ShouldProcess($name, '注册服务')) {
     if ($Mode -eq 'Station') {
         if ($StationData -notmatch '^[A-Za-z]:[\\/]' -or
-            (Test-Path -LiteralPath $StationData) -or
+            ((Test-Path -LiteralPath $StationData) -and !$ReuseStationData) -or
             [System.IO.DriveInfo]::new([IO.Path]::GetPathRoot($StationData)).DriveType -ne 'Fixed') {
             throw '请为输出服务指定受保护父目录下新的绝对数据目录。'
         }
@@ -94,7 +95,7 @@ if ($PSCmdlet.ShouldProcess($name, '注册服务')) {
                 $identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
             $acl.AddAccessRule($rule)
         }
-        $directory = New-Item -ItemType Directory -Path $StationData
+        $directory = New-Item -ItemType Directory -Path $StationData -Force
         Set-Acl -LiteralPath $directory.FullName -AclObject $acl
         $provisioner = 'FileExportUsbProvisioner'
         if (Get-Service -Name $provisioner -ErrorAction SilentlyContinue) { throw "服务 $provisioner 已存在。" }

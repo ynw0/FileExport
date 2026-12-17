@@ -13,7 +13,8 @@ const sample={
  "/accounts":[{login:"admin",enabled:true,roles:["Admin","Auditor"]},{login:"applicant",enabled:true,roles:["Applicant"]},{login:"reviewer",enabled:true,roles:["Approver"]},{login:"test-user",enabled:false,roles:["Applicant"]}],
  "/management/roles":[{id:"Admin",name:"管理员",description:"用户、角色、系统设置与介质管理"},{id:"Applicant",name:"申请人",description:"提交外发申请、查询本人任务、领取批准文件"},{id:"Approver",name:"审批人",description:"审核分配的申请及文件预览"},{id:"Auditor",name:"审计员",description:"查看业务及外发审计记录"}],
  "/media-management":[{stationId:id,bindingId:id,assetTag:"USB-001",state:"Available",lastOperator:"applicant",deliveryState:"Delivered"},{stationId:id,bindingId:id,assetTag:"USB-002",state:"NeedsReview",lastOperator:"applicant",deliveryState:"NeedsReview"}],
- "/audit/events":[{time:date,action:"Delivered",user:"applicant",asset:"USB-001",files:["设备检测报告.html"],request:id},{time:date,action:"Approve",user:"reviewer",request:id,files:[]}]
+ "/audit/records":{records:[{request:id,number:"20261211-applicant-0001",time:date,person:"applicant",fileCount:2,totalSize:3390000,category:"已完成",stage:"已安全弹出，待归还",asset:"USB-001"},{request:null,time:date,person:"admin",category:"介质操作",stage:"绑定专用盘",asset:"USB-001"}],hasMore:false},
+ ["/audit/records/"+id]:{number:"20261211-applicant-0001",requester:"applicant",reviewer:"reviewer",recipient:"合作单位",purpose:"联调",decision:"同意外发",files:[{name:"设备检测报告.html",length:3380000,scanResult:"未发现关键词",scanMessage:"",findings:"[]",verifiedAttempts:[1]},{name:"技术资料.zip",length:10000,scanResult:"检测不完整",scanMessage:"部分成员无法检测",findings:"[]",verifiedAttempts:[1]}],events:[{time:date,action:"审批通过",user:"reviewer",asset:"",attempt:0,file:""},{time:date,action:"确认安全弹出",user:"applicant",asset:"USB-001",attempt:1,file:""}]}
 };
 const server=http.createServer((req,res)=>{
  const url=new URL(req.url,"http://localhost").pathname;
@@ -37,6 +38,7 @@ const server=http.createServer((req,res)=>{
  await p.waitForFunction(()=>document.querySelector("#pageContent").getAttribute("aria-busy")==="false");
  if(await p.locator("#notice.error").isVisible())throw Error(await p.locator("#notice").innerText());
  await save(name);
+ if(name==="audit"){await p.getByRole("button",{name:"展开详情",exact:true}).first().click();await p.getByText("技术资料.zip",{exact:true}).waitFor();await save("audit-expanded");await p.getByRole("button",{name:"流程记录",exact:true}).click();await p.getByText("确认安全弹出",{exact:true}).waitFor();await p.getByRole("button",{name:"收起详情",exact:true}).click();}
  if(name==="accounts"){await p.getByRole("button",{name:"新增用户",exact:true}).click();await p.locator("dialog[open]").waitFor();await save("new-user");await p.getByRole("button",{name:"取消",exact:true}).click();}
  }
  } finally{await b.close();server.close();}
