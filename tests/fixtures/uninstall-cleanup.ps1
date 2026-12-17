@@ -1,3 +1,4 @@
+param([string]$PostgreSqlInstaller)
 $ErrorActionPreference='Stop'
 $script=Join-Path $PSScriptRoot '../../deploy/windows/Uninstall-FileExport.ps1'
 $errors=$null;$tokens=$null
@@ -63,6 +64,44 @@ $diagnostics=Join-Path $env:ProgramData 'FileExportDiagnostics'
 $pgHome=Join-Path $env:ProgramFiles 'FileExportVM-PostgreSQL'
 $localData=Join-Path $env:LOCALAPPDATA 'FileExport'
 $roamingData=Join-Path $env:APPDATA 'FileExport'
+
+# Optional integration: install exactly the same dedicated database distribution as the VM installer,
+# initialize and read a real table, then exercise its native uninstall from the Inno hook.
+$otherPgServices=@(Get-Service | Where-Object {$_.Name -match 'postgres' -and $_.Name -ne 'FileExportVM-PostgreSQL'} | Select-Object -ExpandProperty Name)
+if($PostgreSqlInstaller){
+    if((Test-Path -LiteralPath $pgHome) -or (Get-Service -Name FileExportVM-PostgreSQL -ErrorAction SilentlyContinue)){
+        throw 'Dedicated PostgreSQL fixture is not isolated'
+    }
+    if(Get-NetTCPConnection -State Listen -LocalPort 55432 -ErrorAction SilentlyContinue){throw 'Fixture port is occupied'}
+    $secret='Fx!'+[Guid]::NewGuid().ToString('N')
+    $options=Join-Path $stageRoot 'postgres-options.txt'
+    [IO.File]::WriteAllLines($options,[string[]]@(
+        "prefix=$pgHome"
+        "datadir=$(Join-Path $vmData 'postgres')"
+        'serverport=55432'
+        'servicename=FileExportVM-PostgreSQL'
+        'superaccount=postgres'
+        "superpassword=$secret"
+        'serviceaccount=NT AUTHORITY\NetworkService'
+        'enable_acledit=1'
+        'disable-components=pgAdmin,stackbuilder'
+        'create_shortcuts=0'
+    ),[Text.UTF8Encoding]::new($false))
+    try{
+        $pgInstall=Start-Process -FilePath $PostgreSqlInstaller -ArgumentList @('--mode','unattended','--unattendedmodeui','none','--optionfile',('"{0}"' -f $options)) -Wait -PassThru
+        if($pgInstall.ExitCode -ne 0){throw "Dedicated PostgreSQL install failed: $($pgInstall.ExitCode)"}
+    }finally{Remove-Item -LiteralPath $options -Force}
+    $env:PGPASSWORD=$secret
+    try{
+        $psql=Join-Path $pgHome 'bin\psql.exe'
+        & $psql -X -w -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U postgres -d postgres -c 'CREATE TABLE uninstall_fixture(id int); INSERT INTO uninstall_fixture VALUES (42);'
+        if($LASTEXITCODE -ne 0){throw 'Dedicated PostgreSQL fixture write failed'}
+        $actual=& $psql -X -w -At -h 127.0.0.1 -p 55432 -U postgres -d postgres -c 'SELECT id FROM uninstall_fixture;'
+        if($LASTEXITCODE -ne 0 -or $actual -ne '42'){throw 'Dedicated PostgreSQL fixture read failed'}
+    }finally{Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue}
+    Write-Host 'PASS: actual EDB dedicated PostgreSQL database installed and queried.'
+}
+
 $backup=$testInstall+'.backup-20261216-123456-abcdef12'
 $unrelatedBackup=$testInstall+'.backup-user'
 $dirs=@($vmData,$pgHome,$localData,$roamingData,$backup,(Join-Path $testInstall 'upgrade-history'),(Join-Path $testInstall 'tools\generated'))
@@ -114,3 +153,25 @@ if(Get-Service -Name FileExportApi -ErrorAction SilentlyContinue){throw 'Owned s
 foreach($path in @((Join-Path $unrelated 'keep.txt'),(Join-Path $external 'keep.txt'),(Join-Path $unrelatedBackup 'fixture.txt'),$foreignPath)){Assert-Exists $path}
 Remove-Item -LiteralPath $foreignPath -DeleteKey -Force
 Write-Host 'PASS: registered-path guard, service ownership, full Inno uninstall, private certificates, junction isolation, backups and user data.'
+
+if($PostgreSqlInstaller){
+    if(Get-Service -Name FileExportVM-PostgreSQL -ErrorAction SilentlyContinue){throw 'Dedicated PostgreSQL service remains'}
+    foreach($name in $otherPgServices){if(!(Get-Service -Name $name -ErrorAction SilentlyContinue)){throw "Unrelated PostgreSQL service $name was removed"}}
+    foreach($key in @('HKLM:\SOFTWARE\PostgreSQL\Services\FileExportVM-PostgreSQL','HKLM:\SOFTWARE\WOW6432Node\PostgreSQL\Services\FileExportVM-PostgreSQL')){Assert-Removed $key}
+    Write-Host 'PASS: dedicated EDB PostgreSQL uninstaller ran; data, binaries and service are gone, other PostgreSQL services remain.'
+}
+
+# Reinstall after complete uninstall (including same directory with unrelated retained data).
+$again=Start-Process -FilePath $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TYPE=office',('/DIR="'+$testInstall+'"')) -Wait -PassThru
+if($again.ExitCode -ne 0){throw "Reinstall failed: $($again.ExitCode)"}
+Assert-Exists (Join-Path $testInstall 'desktop\DesktopClient.exe')
+Assert-Exists $uninstallKey
+Assert-Exists (Join-Path $unrelated 'keep.txt')
+$againUninstaller=Get-ChildItem -LiteralPath $testInstall -Filter 'unins*.exe' | Select-Object -First 1
+if(!$againUninstaller){throw 'Missing reinstalled uninstaller'}
+$againRemove=Start-Process -FilePath $againUninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
+if($againRemove.ExitCode -notin @(0,3010)){throw "Second uninstall failed: $($againRemove.ExitCode)"}
+Assert-Removed $uninstallKey
+Assert-Removed (Join-Path $testInstall 'desktop')
+Assert-Exists (Join-Path $unrelated 'keep.txt')
+Write-Host 'PASS: reinstall and repeated uninstall at the same path.'

@@ -74,6 +74,24 @@ jobs:
           dotnet-version: '10.0.x'
       - run: python3 tests/fixtures/init-scan-database.py
       - run: dotnet run --project tests/ScanDatabase.Tests/ScanDatabase.Tests.csproj -c Release
+  uninstall-postgres:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/complete-uninstall'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Obtain signed PostgreSQL installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $file=Join-Path $PWD 'postgresql.exe'
+          Invoke-WebRequest 'https://get.enterprisedb.com/postgresql/postgresql-17.12-3-windows-x64.exe' -OutFile $file
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ine 'e738477a0391b4c1c65a15ab1fc192b500262dd12a8e8dbeb49676c5ff73544e') { throw 'PostgreSQL checksum mismatch' }
+          $sig=Get-AuthenticodeSignature $file
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'EnterpriseDB') { throw 'PostgreSQL signature not valid' }
+      - name: Install and query dedicated PostgreSQL, then completely uninstall
+        shell: pwsh
+        run: ./tests/fixtures/uninstall-cleanup.ps1 -PostgreSqlInstaller (Resolve-Path ./postgresql.exe).Path
   test-installer:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]'))
     needs: [build-and-test, scan-database]
