@@ -52,7 +52,7 @@ internal sealed partial class MainWindow
         lastAlert = latest.CreatedAt;
         tray ??= new System.Windows.Forms.NotifyIcon
         {
-            Icon = System.Drawing.SystemIcons.Information, Text = "文件外发", Visible = true
+            Icon = trayIcon ??= new System.Drawing.Icon(TerminalIconPath), Text = station?"文件外发 · 输出端":"文件外发 · 办公端", Visible = true
         };
         tray.ShowBalloonTip(6000, latest.Message, $"{latest.Number}    共 {items.Length} 条未读通知",
             System.Windows.Forms.ToolTipIcon.Info);

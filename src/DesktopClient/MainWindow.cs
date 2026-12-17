@@ -24,6 +24,8 @@ internal sealed partial class MainWindow : Window
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
     private FrameworkElement? page;
     private bool busy;
+    private string TerminalIconPath=>Path.Combine(AppContext.BaseDirectory,station?"output.ico":"office.ico");
+    private System.Drawing.Icon? trayIcon;
     private string signedInLogin = "";
     private readonly System.Windows.Threading.DispatcherTimer alerts = new() { Interval = TimeSpan.FromSeconds(20) };
     private TabItem? notificationTab;
@@ -34,6 +36,7 @@ internal sealed partial class MainWindow : Window
         this.api = api;
         this.station = station;
         Title = station ? "文件外发管控系统 · 输出终端" : "文件外发管控系统 · 办公终端";
+        Icon=System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(TerminalIconPath,UriKind.Absolute));
         Width = 1480;
         Height = 920;
         MinWidth = 1180;
@@ -96,7 +99,7 @@ internal sealed partial class MainWindow : Window
             catch (TaskCanceledException) { }
             finally { polling = false; }
         };
-        Closed += (_, _) => { alerts.Stop(); tray?.Dispose(); };
+        Closed += (_, _) => { alerts.Stop(); tray?.Dispose(); trayIcon?.Dispose(); };
         ShowLogin();
     }
 
@@ -199,16 +202,19 @@ internal sealed partial class MainWindow : Window
         header.Children.Add(brand);
 
         var account = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        account.Children.Add(StatusChip(station ? "输出终端" : "办公终端", "AccentSoft", "Accent"));
+        var terminal=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
+        terminal.Children.Add(new Image{Source=Icon,Width=20,Height=20,Margin=new Thickness(0,0,6,0),VerticalAlignment=VerticalAlignment.Center});
+        terminal.Children.Add(new TextBlock{Text=station?"输出终端":"办公终端",FontSize=12,Foreground=Brush("Ink"),VerticalAlignment=VerticalAlignment.Center,FontWeight=FontWeights.SemiBold});
+        account.Children.Add(new Border{Child=terminal,Background=Brush("AccentSoft"),CornerRadius=new CornerRadius(6),Height=30,Padding=new Thickness(9,0,9,0),VerticalAlignment=VerticalAlignment.Center});
         account.Children.Add(new TextBlock
         {
             Text = "本机：" + Environment.MachineName,
             Foreground = Brush("Muted"), VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(16, 0, 18, 0), FontSize = 12
+            Margin = new Thickness(10, 0, 12, 0), FontSize = 12
         });
-        account.Children.Add(new Border { Width = 1, Height = 25, Background = Brush("Line"), Margin = new Thickness(0, 0, 16, 0) });
+        account.Children.Add(new Border { Width = 1, Height = 25, Background = Brush("Line"), Margin = new Thickness(0, 0, 10, 0),VerticalAlignment=VerticalAlignment.Center });
         var identity = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin=new Thickness(9,0,12,0), MaxWidth=160 };
-        account.Children.Add(UserMark());
+        var userMark=UserMark();userMark.VerticalAlignment=VerticalAlignment.Center;account.Children.Add(userMark);
         identity.Children.Add(new TextBlock { Text = session.Login, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), TextTrimming=TextTrimming.CharacterEllipsis, ToolTip=session.Login });
         identity.Children.Add(new TextBlock { Text = string.Join(" / ", session.Roles.Select(RoleName)), FontSize = 11, Foreground = Brush("Muted"), TextTrimming=TextTrimming.CharacterEllipsis, ToolTip=string.Join(" / ", session.Roles.Select(RoleName)) });
         account.Children.Add(identity);
@@ -218,6 +224,7 @@ internal sealed partial class MainWindow : Window
             try { await api.LogoutAsync(); }
             finally { ClientDiagnostics.Write("退出登录"); ShowLogin(); }
         }));
+        account.Margin=new Thickness(0,0,10,0);
         DockPanel.SetDock(account, Dock.Right);
         header.Children.Add(account);
 
@@ -292,7 +299,8 @@ internal sealed partial class MainWindow : Window
         if (notificationTab is not null) notificationTab.IsSelected = first.Key == "notifications";
         SetNavigationSelection(firstButton);
         SetPage(first.Screen.View, first.Label);
-        await RunAsync(first.Screen.Load);
+        // 登录已经在 RunAsync 内部，首屏直接加载，避免被重复操作检查跳过。
+        await first.Screen.Load();
         if (notificationTab is not null)
         {
             try { await RefreshNotificationCountAsync(notificationTab); }
@@ -314,7 +322,7 @@ internal sealed partial class MainWindow : Window
             string description = title switch
             {
                 "审批中心" => "核对申请资料与文件检测结果，记录审批意见。",
-                "审计日志" => "按人员、介质、文件和时间查询外发操作记录。",
+                "审计日志" => "按申请查看完整外发流程，展开查看文件及操作明细。",
                 "账号管理" => "维护用户身份、角色和账号状态。",
                 "介质管理" => "查看专用介质状态，处理挂失与退役。",
                 "通知" => "查看审批结果和需要处理的事项。",

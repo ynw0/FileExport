@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.2.17"
+  #define AppVersion "0.2.20"
 #endif
 [Setup]
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
@@ -18,7 +18,7 @@ Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
-UninstallLogging=yes
+UninstallLogging=no
 CloseApplications=yes
 CloseApplicationsFilter=DesktopClient.exe
 VersionInfoVersion={#AppVersion}
@@ -46,31 +46,58 @@ Name: "vm"; Description: "本地服务端、数据库与输出端"; Types: vm
 
 [Files]
 Source: "Update-FileExport.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "Uninstall-FileExport.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion
 Source: "release.json"; DestDir: "{code:InstallRoot}"; Flags: ignoreversion
 Source: "Initialize-FileExportDiagnostics.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
 Source: "{#Payload}\desktop\*"; DestDir: "{code:InstallRoot}\desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: desktop
-Source: "{#Payload}\server\*"; DestDir: "{code:InstallRoot}\server"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
+Source: "{#Payload}\server\*"; Excludes: "\Tools\LibreOffice\*,\Tools\Poppler\*,\Tools\Tesseract\*,\Tools\Browser\*"; DestDir: "{code:InstallRoot}\server"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
 Source: "{#Payload}\station\*"; DestDir: "{code:InstallRoot}\station"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
 Source: "Install-FileExportVm.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
 Source: "Register-FileExportService.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
 Source: "ServiceRegistration.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
 Source: "WindowsServerIdentity.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
 Source: "Set-FileExportUsbPolicy.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
-Source: "{#PostgreSqlInstaller}"; DestDir: "{code:InstallRoot}\tools"; DestName: "postgresql-installer.exe"; Flags: ignoreversion; Components: vm
 Source: "..\部署与设备接入.md"; DestDir: "{code:InstallRoot}"; Flags: ignoreversion
+Source: "{#Payload}\server\Tools\LibreOffice\*"; DestDir: "{code:InstallRoot}\server\Tools\LibreOffice"; Flags: ignoreversion recursesubdirs createallsubdirs solidbreak; Components: vm; Check: NeedBundle('LibreOffice')
+Source: "{#Payload}\server\Tools\Tesseract\*"; DestDir: "{code:InstallRoot}\server\Tools\Tesseract"; Flags: ignoreversion recursesubdirs createallsubdirs solidbreak; Components: vm; Check: NeedBundle('Tesseract')
+Source: "{#Payload}\server\Tools\Poppler\*"; DestDir: "{code:InstallRoot}\server\Tools\Poppler"; Flags: ignoreversion recursesubdirs createallsubdirs solidbreak; Components: vm; Check: NeedBundle('Poppler')
+Source: "{#Payload}\server\Tools\Browser\*"; DestDir: "{code:InstallRoot}\server\Tools\Browser"; Flags: ignoreversion recursesubdirs createallsubdirs solidbreak; Components: vm; Check: NeedBundle('Browser')
+Source: "{#PostgreSqlInstaller}"; DestDir: "{code:InstallRoot}\tools"; DestName: "postgresql-installer.exe"; Flags: ignoreversion solidbreak; Components: vm; Check: NeedBundle('PostgreSQL')
 
 [Icons]
 Name: "{group}\服务端管理网页"; Filename: "https://localhost:7443/"; Components: vm
 Name: "{group}\诊断日志（管理员）"; Filename: "{commonappdata}\FileExportDiagnostics"
-Name: "{group}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; Components: desktop
-Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "https://localhost:7443/ --station"; Components: vm
+Name: "{group}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Office"; Components: desktop
+Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "https://localhost:7443/ --station"; IconFilename: "{app}\desktop\output.ico"; AppUserModelID: "FileExport.Output"; Components: vm
 Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
+
+[UninstallDelete]
+Type: files; Name: "{app}\tools\Uninstall-FileExport.ps1"
+Type: dirifempty; Name: "{app}\tools"
+Type: dirifempty; Name: "{app}"
 
 [Code]
 var
   OptionsPage: TInputQueryWizardPage;
   Upgrading: Boolean;
-  PreviousVersion: String;
+  PreviousVersion, Bundles, UpgradeError: String;
+  CleanupNeedsRestart: Boolean;
+
+function NeedBundle(Name: String): Boolean;
+begin
+  Result := (not Upgrading) or (Pos('|' + Lowercase(Name) + '|', Bundles) > 0);
+end;
+
+procedure UpgradeProgress(const S: String; const Error, FirstLine: Boolean);
+begin
+  Log(S);
+  if Error and (UpgradeError = '') then UpgradeError := S;
+  if Pos('COMPARE=', S) = 1 then WizardForm.StatusLabel.Caption := '正在核对程序文件  ' + Copy(S, 9, 30)
+  else if Pos('COPY=', S) = 1 then WizardForm.StatusLabel.Caption := '正在更新文件  ' + Copy(S, 6, 30)
+  else if S = 'STEP=STOP' then WizardForm.StatusLabel.Caption := '正在停止旧版服务…'
+  else if S = 'STEP=DATABASE' then WizardForm.StatusLabel.Caption := '正在检查数据库版本…'
+  else if S = 'STEP=START' then WizardForm.StatusLabel.Caption := '正在启动新版服务…';
+end;
 
 function InstallRoot(Param: String): String;
 begin
@@ -83,6 +110,8 @@ var Source, Destination: String;
 begin
   Source := ExpandConstant('{log}');
   if (Source = '') or not FileExists(Source) then Exit;
+  if Pos('Setup Log ', ExtractFileName(Source)) = 1 then
+    RegWriteStringValue(HKLM64, 'SOFTWARE\FileExport\SetupLogs', Source, '');
   Destination := ExpandConstant('{commonappdata}\FileExportDiagnostics\Installer\') + Prefix + '-' + ExtractFileName(Source);
   if not FileCopy(Source, Destination, True) then Log('Could not preserve log at ' + Destination);
 end;
@@ -90,11 +119,6 @@ end;
 procedure DeinitializeSetup;
 begin
   SaveLifecycleLog('install');
-end;
-
-procedure DeinitializeUninstall;
-begin
-  SaveLifecycleLog('uninstall');
 end;
 
 procedure InitializeWizard;
@@ -151,7 +175,10 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   OldPath, Key: String;
-  WasServer: Boolean;
+  WasServer, Planned: Boolean;
+  Captured: TExecOutput;
+  Code, I: Integer;
+  Args: String;
 begin
   Result := '';
   Key := 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1';
@@ -165,6 +192,26 @@ begin
   WasServer := FileExists(ExpandConstant('{app}\server\Server.exe'));
   if WasServer <> WizardIsComponentSelected('vm') then
     Result := '请选用原安装类型升级。';
+  if (Result <> '') or not WasServer then Exit;
+  ExtractTemporaryFile('Update-FileExport.ps1');
+  ExtractTemporaryFile('release.json');
+  Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
+    ExpandConstant('{tmp}\Update-FileExport.ps1') + '" -Plan -AppDir "' + ExpandConstant('{app}') +
+    '" -Payload "' + ExpandConstant('{tmp}') + '" -PreviousVersion "' + PreviousVersion + '"';
+  Bundles := '|';
+  Planned := False;
+  if ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args,
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, Captured) and (Code = 0) then
+    for I := 0 to GetArrayLength(Captured.StdOut) - 1 do begin
+      if Captured.StdOut[I] = 'PLAN_OK' then Planned := True;
+      if Pos('BUNDLE=', Captured.StdOut[I]) = 1 then
+        Bundles := Bundles + Lowercase(Copy(Captured.StdOut[I], 8, 80)) + '|';
+    end;
+  if not Planned then begin
+    for I := 0 to GetArrayLength(Captured.StdErr) - 1 do Log(Captured.StdErr[I]);
+    Result := '无法读取已安装组件信息。' + SetupLogDescription;
+  end;
+  Log('Upgrade bundles: ' + Bundles);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -180,16 +227,13 @@ begin
     Args := '-NoProfile -ExecutionPolicy RemoteSigned -File "' +
       ExpandConstant('{tmp}\Update-FileExport.ps1') + '" -AppDir "' + ExpandConstant('{app}') +
       '" -Payload "' + ExpandConstant('{tmp}\next') + '" -PreviousVersion "' + PreviousVersion + '"';
-    Started := ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-      Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, Captured);
-    if not Started or (Code <> 0) then begin
-      Failure := '';
-      for Index := 0 to GetArrayLength(Captured.StdErr) - 1 do begin
-        Log(Captured.StdErr[Index]);
-        if Failure = '' then Failure := Captured.StdErr[Index];
-      end;
-      RaiseException('升级未完成。' + Failure + #13#10 + SetupLogDescription);
-    end;
+    UpgradeError := '';
+    WizardForm.ProgressGauge.Style := npbstMarquee;
+    Started := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, @UpgradeProgress);
+    WizardForm.ProgressGauge.Style := npbstNormal;
+    if not Started or (Code <> 0) then
+      RaiseException('升级未完成。' + UpgradeError + #13#10 + SetupLogDescription);
     Exit;
   end;
   if not WizardIsComponentSelected('vm') then Exit;
@@ -241,20 +285,73 @@ begin
   Result := True;
 end;
 
-procedure RemoveLocalService(Name: String);
-var Code: Integer;
+var
+  UninstallFailure: String;
+
+procedure UninstallProgress(const S: String; const Error, FirstLine: Boolean);
 begin
-  Exec(ExpandConstant('{sys}\sc.exe'), 'stop ' + Name, '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Exec(ExpandConstant('{sys}\sc.exe'), 'delete ' + Name, '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Log(S);
+  if Pos('FILEEXPORT_PROGRESS: ', S) = 1 then begin
+    UninstallProgressForm.StatusLabel.Caption := Copy(S, 22, Length(S));
+    UninstallProgressForm.Update;
+  end;
+  if Error and (UninstallFailure = '') then UninstallFailure := S;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code, Index, Choice: Integer;
+  KeepData, Started: Boolean;
+  Script, Args, Failure: String;
 begin
-  if (CurUninstallStep = usUninstall) and FileExists(ExpandConstant('{app}\tools\Install-FileExportVm.ps1')) then begin
-    RemoveLocalService('FileExportStation');
-    RemoveLocalService('FileExportUsbProvisioner');
-    RemoveLocalService('FileExportScan');
-    RemoveLocalService('FileExportApi');
-    Log('FileExport services removed. Diagnostic files and test database are retained.');
+  if CurUninstallStep <> usUninstall then Exit;
+  KeepData := True;
+  for Index := 1 to ParamCount do
+    if CompareText(ParamStr(Index), '/PURGEDATA') = 0 then KeepData := False;
+  if not UninstallSilent then begin
+    Choice := MsgBox('是否保留业务数据及配置？' + #13#10 +
+      '是：保留数据，供重新安装使用。' + #13#10 +
+      '否：彻底删除数据库、业务文件及配置。' + #13#10 +
+      '取消：退出卸载。', mbConfirmation, MB_YESNOCANCEL);
+    if Choice = IDCANCEL then Abort;
+    KeepData := Choice = IDYES;
+    if not KeepData then
+      if MsgBox('彻底删除的数据无法恢复，是否继续？', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Abort;
   end;
+  Script := ExpandConstant('{app}\tools\Uninstall-FileExport.ps1');
+  if not FileExists(Script) then begin
+    Log('Missing complete uninstall helper.');
+    SuppressibleMsgBox('缺少卸载清理程序，请重新安装本版本后再卸载。', mbError, MB_OK, IDOK);
+    Abort;
+  end;
+  Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + Script +
+    '" -AppDir "' + ExpandConstant('{app}') + '"';
+  if KeepData then Args := Args + ' -KeepData';
+  UninstallFailure := '';
+  UninstallProgressForm.StatusLabel.Caption := '正在准备卸载…';
+  UninstallProgressForm.ProgressBar.Style := npbstMarquee;
+  UninstallProgressForm.Update;
+  try
+    Started := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, @UninstallProgress);
+  finally
+    UninstallProgressForm.ProgressBar.Style := npbstNormal;
+  end;
+  if not Started then begin
+    Log('Could not start complete uninstall helper.');
+    SuppressibleMsgBox('无法启动彻底卸载程序。', mbError, MB_OK, IDOK);
+    Abort;
+  end;
+  if (Code <> 0) and (Code <> 3010) then begin
+    Failure := UninstallFailure;
+    if Failure = '' then Failure := '清理程序退出码：' + IntToStr(Code);
+    SuppressibleMsgBox('卸载尚未完成。请处理以下问题后重新卸载：' + #13#10 + Failure, mbError, MB_OK, IDOK);
+    Abort;
+  end;
+  CleanupNeedsRestart := Code = 3010;
+end;
+
+function UninstallNeedRestart: Boolean;
+begin
+  Result := CleanupNeedsRestart;
 end;

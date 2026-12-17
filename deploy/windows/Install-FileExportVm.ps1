@@ -43,9 +43,22 @@ $apiService = 'FileExportApi'
 $scanService = 'FileExportScan'
 $stationService = 'FileExportStation'
 $usbProvisioner = 'FileExportUsbProvisioner'
-if ((Test-Path -LiteralPath $pgHome) -or
-    (Get-Service -Name $databaseService,$apiService,$scanService,$stationService,$usbProvisioner -ErrorAction SilentlyContinue)) {
+$retained = Test-Path -LiteralPath (Join-Path $root 'retained-station.json')
+$serviceNames = @($databaseService,$apiService,$scanService,$stationService,$usbProvisioner)
+$existingServices = @(Get-Service -Name $serviceNames -ErrorAction SilentlyContinue | Where-Object { $_ })
+if (!$retained -and ((Test-Path -LiteralPath $pgHome) -or $existingServices)) {
+    foreach ($service in $existingServices) { $service.Dispose() }
     throw '检测到旧版服务或数据库程序尚未完成卸载，请查看本次安装日志。'
+}
+foreach ($service in $existingServices) {
+    try {
+        # 上次恢复中断时服务可能已在运行，先停掉才能确认端口属于本次安装。
+        if ($retained -and $service.Status -ne 'Stopped') {
+            Stop-Service -Name $service.Name -ErrorAction Stop
+            $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+        }
+    }
+    finally { $service.Dispose() }
 }
 foreach ($usedPort in @($port,7443)) {
     if (Get-NetTCPConnection -State Listen -LocalPort $usedPort -ErrorAction SilentlyContinue) {
@@ -91,6 +104,159 @@ function New-Secret {
     $secret = [Guid]::NewGuid().ToString('N') + [Guid]::NewGuid().ToString('N')
     $privateValues.Add($secret)
     return $secret
+}
+
+# 用已经拼好的命令行启动安装程序。不要走 Start-Process 的参数数组：
+# Windows PowerShell 5.1 会原样拼接，PowerShell 7 会再次加引号，专用数据库就会装到默认目录。
+function Start-HiddenProgram {
+    param([Parameter(Mandatory)][string]$FilePath,[Parameter(Mandatory)][string]$Arguments)
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $FilePath
+    $start.Arguments = $Arguments
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $process = [Diagnostics.Process]::Start($start)
+    if ($null -eq $process) { throw "无法启动：$FilePath" }
+    try {
+        $process.WaitForExit()
+        return $process.ExitCode
+    }
+    finally { $process.Dispose() }
+}
+
+function Test-ServicePresent {
+    param([Parameter(Mandatory)][string]$Name)
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (!$service) { return $false }
+    $service.Dispose()
+    return $true
+}
+
+function Get-MigrationSecret {
+    $upgradeKey = Join-Path $root 'migration.dpapi'
+    if (!(Test-Path -LiteralPath $upgradeKey -PathType Leaf)) { throw '缺少受保护的数据库管理凭据。' }
+    Add-Type -AssemblyName System.Security
+    $secret = [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect(
+        [IO.File]::ReadAllBytes($upgradeKey), $null, [Security.Cryptography.DataProtectionScope]::LocalMachine))
+    $privateValues.Add($secret)
+    return $secret
+}
+
+function Set-FileExportScanRecovery {
+    $sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
+    & $sc failure $scanService 'reset=' '86400' 'actions=' 'restart/5000/restart/15000/restart/60000' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '无法设置文件检测服务故障恢复。' }
+    & $sc failureflag $scanService '1' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '无法设置文件检测服务异常退出恢复。' }
+}
+
+function Wait-FileExportHttpsReady {
+    param([Parameter(Mandatory)][string]$Uri)
+    $ready = $false
+    $lastFailure = ''
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    for ($attempt = 0; $attempt -lt 30 -and !$ready; $attempt++) {
+        try {
+            $request = [Net.HttpWebRequest]::CreateHttp("$Uri/health/ready")
+            $request.Proxy = $null
+            $request.AllowAutoRedirect = $false
+            $request.Timeout = 2000
+            $response = $request.GetResponse()
+            try {
+                $ready = [int]$response.StatusCode -eq 204
+                if (!$ready) { $lastFailure = "HTTP $([int]$response.StatusCode)" }
+            }
+            finally { $response.Dispose() }
+        }
+        catch { $lastFailure = $_.Exception.GetBaseException().Message }
+        if (!$ready) { Start-Sleep -Seconds 1 }
+    }
+    if (!$ready) {
+        $status = (Get-Service -Name $apiService).Status
+        throw "API 服务状态 $status。HTTPS 检查失败：$lastFailure"
+    }
+}
+
+function Confirm-FileExportStationSeen {
+    param(
+        [Parameter(Mandatory)][string]$Psql,
+        [Parameter(Mandatory)][string]$DatabaseSecret,
+        [Parameter(Mandatory)][string]$StationId
+    )
+    $env:PGPASSWORD = $DatabaseSecret
+    try {
+        $confirmed = $false
+        for ($attempt = 0; $attempt -lt 12 -and !$confirmed; $attempt++) {
+            $result = & $Psql '-X' '-A' '-t' '-v' 'ON_ERROR_STOP=1' '-h' '127.0.0.1' '-p' $port '-U' 'postgres' '-d' 'fileexport' '-c' "SELECT EXISTS(SELECT 1 FROM station WHERE id='$StationId' AND last_seen_at > clock_timestamp()-interval '30 seconds');"
+            if ($LASTEXITCODE -ne 0) { throw '无法核验输出服务认证状态。' }
+            $confirmed = ($result -join '').Trim() -eq 't'
+            if (!$confirmed) { Start-Sleep -Seconds 3 }
+        }
+        if (!$confirmed) { throw '输出服务尚未通过证书认证，请查看服务端和输出服务诊断日志。' }
+    }
+    finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
+}
+
+function Assert-FileExportUsbDisabled {
+    foreach ($service in @('USBSTOR','UASPStor')) {
+        if ((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$service" -Name Start).Start -ne 4) {
+            throw "USB 防护未生效：$service。请拔出移动存储设备并在专用测试机重新配置。"
+        }
+    }
+}
+
+if ($retained) {
+    Set-SetupPhase 'restore-retained-data'
+    $apiConfig=Join-Path $root 'api.json'
+    $scanConfig=Join-Path $root 'scan.json'
+    $stationConfig=Join-Path $root 'retained-station.json'
+    $psql = Join-Path $pgHome 'bin\psql.exe'
+    foreach ($path in @($apiConfig,$scanConfig,$stationConfig,(Join-Path $root 'migration.dpapi'),(Join-Path $pgData 'PG_VERSION'),(Join-Path $pgHome 'bin\pg_ctl.exe'),$psql)) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "保留的数据不完整：$path" }
+    }
+    $retainedStationId = [string](ConvertFrom-Json ([IO.File]::ReadAllText($stationConfig))).StationId
+    if ($retainedStationId -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
+        throw '保留的输出站编号无效。'
+    }
+    . (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
+    . (Join-Path $PSScriptRoot 'WindowsServerIdentity.ps1')
+    Initialize-FileExportEventLog
+    if (!(Test-ServicePresent $databaseService)) {
+        & (Join-Path $pgHome 'bin\pg_ctl.exe') register -N $databaseService -D $pgData -U 'NT AUTHORITY\NetworkService' -S auto
+        if ($LASTEXITCODE -ne 0) { throw '无法恢复专用数据库服务。' }
+    }
+    if (!(Test-ServicePresent $apiService)) {
+        Register-VirtualService $apiService $server ('--config "{0}"' -f $apiConfig)
+    }
+    if (!(Test-ServicePresent $scanService)) {
+        Register-VirtualService $scanService $server ('scan --config "{0}"' -f $scanConfig)
+    }
+    # 每次恢复都重新禁用普通 USB 存储。服务已存在时注册脚本不会再执行。
+    & (Join-Path $PSScriptRoot 'Set-FileExportUsbPolicy.ps1')
+    if (!(Test-ServicePresent $stationService)) {
+        & icacls.exe (Split-Path -Parent $station) '/setowner' '*S-1-5-32-544' '/T' '/Q' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw '无法设置输出服务目录所有者。' }
+        & (Join-Path $AppDir 'tools\Register-FileExportService.ps1') -Mode Station -Executable $station -StationData $stationData -ReuseStationData
+    }
+    elseif (!(Test-ServicePresent $usbProvisioner)) { throw '保留的输出配置服务缺失。请彻底卸载后重新安装。' }
+    Copy-Item -LiteralPath $stationConfig -Destination (Join-Path $AppDir 'station\appsettings.json') -Force
+    Set-PrivatePath -Path (Join-Path $AppDir 'station\appsettings.json') -Accounts @("NT SERVICE\$stationService")
+    & (Join-Path $PSScriptRoot 'Initialize-FileExportDiagnostics.ps1') -Services
+    Set-FileExportScanRecovery
+    foreach ($name in @($databaseService,$apiService,$scanService,$stationService,$usbProvisioner)) {
+        $service = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if (!$service) { continue }
+        try {
+            Set-Service -Name $name -StartupType Automatic
+            if ($service.Status -ne 'Running') { Start-Service -Name $name }
+        }
+        finally { $service.Dispose() }
+    }
+    Wait-FileExportHttpsReady $uri
+    Confirm-FileExportStationSeen $psql (Get-MigrationSecret) $retainedStationId
+    Assert-FileExportUsbDisabled
+    Remove-Item -LiteralPath $stationConfig -Force
+    exit 0
 }
 
 Set-SetupPhase 'data-directory'
@@ -144,10 +310,11 @@ $optionFile = Join-Path $root 'postgres-install-options.txt'
 ), [Text.UTF8Encoding]::new($false))
 Set-PrivatePath -Path $optionFile
 try {
-    $job = Start-Process -FilePath $PostgreSqlInstaller -ArgumentList @(
-        '--mode','unattended','--unattendedmodeui','none','--optionfile',('"{0}"' -f $optionFile)
-    ) -Wait -PassThru -WindowStyle Hidden
-    if ($job.ExitCode -ne 0) { throw "PostgreSQL 初始化失败，退出码 $($job.ExitCode)。" }
+    # 选项文件路径不含空格，仍加引号，避免安装器把后续参数拼进路径。
+    $exitCode = Start-HiddenProgram -FilePath $PostgreSqlInstaller -Arguments "--mode unattended --unattendedmodeui none --optionfile `"$optionFile`""
+    if ($exitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $pgHome 'bin\pg_ctl.exe') -PathType Leaf) -or !(Test-ServicePresent $databaseService)) {
+        throw "PostgreSQL 初始化失败，退出码 $exitCode。专用目录或服务 $databaseService 未按选项文件创建。"
+    }
 }
 finally { Remove-Item -LiteralPath $optionFile -ErrorAction SilentlyContinue }
 
@@ -314,59 +481,16 @@ try {
 finally { $installerIdentity.Dispose() }
 
 Set-SetupPhase 'service-readiness'
-# Retry unexpected scanner exits even when the Windows service reports a
-# non-crash failure. Normal administrator-requested stops are not restarted.
-$sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
-& $sc failure $scanService 'reset=' '86400' 'actions=' 'restart/5000/restart/15000/restart/60000' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw '无法设置文件检测服务故障恢复。' }
-& $sc failureflag $scanService '1' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw '无法设置文件检测服务异常退出恢复。' }
+# 检测进程异常退出时由 Windows 拉起。管理员主动停止不在此列。
+Set-FileExportScanRecovery
 foreach ($service in @($apiService,$scanService,$stationService)) {
     Start-Service -Name $service
     Set-Service -Name $service -StartupType Automatic
 }
-$ready = $false
-$lastFailure = ''
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-for ($attempt = 0; $attempt -lt 30 -and !$ready; $attempt++) {
-    try {
-        $request = [Net.HttpWebRequest]::CreateHttp("$uri/health/ready")
-        $request.Proxy = $null
-        $request.AllowAutoRedirect = $false
-        $request.Timeout = 2000
-        $response = $request.GetResponse()
-        try {
-            $ready = [int]$response.StatusCode -eq 204
-            if (!$ready) { $lastFailure = "HTTP $([int]$response.StatusCode)" }
-        }
-        finally { $response.Dispose() }
-    }
-    catch { $lastFailure = $_.Exception.GetBaseException().Message }
-    if (!$ready) { Start-Sleep -Seconds 1 }
-}
-if (!$ready) {
-    $status = (Get-Service -Name $apiService).Status
-    throw "API 服务状态 $status。HTTPS 检查失败：$lastFailure"
-}
+Wait-FileExportHttpsReady $uri
 Set-SetupPhase 'station-authentication'
-# The public health endpoint does not prove the station can authenticate.
-# Verify the heartbeat using the existing registered station and database account.
-$env:PGPASSWORD = $dbSecret
-try {
-    $confirmed = $false
-    for ($attempt = 0; $attempt -lt 12 -and !$confirmed; $attempt++) {
-        $result = & $psql '-X' '-A' '-t' '-v' 'ON_ERROR_STOP=1' '-h' '127.0.0.1' '-p' $port '-U' 'postgres' '-d' 'fileexport' '-c' "SELECT EXISTS(SELECT 1 FROM station WHERE id='$machine' AND last_seen_at > clock_timestamp()-interval '30 seconds');"
-        if ($LASTEXITCODE -ne 0) { throw '无法核验输出服务认证状态。' }
-        $confirmed = ($result -join '').Trim() -eq 't'
-        if (!$confirmed) { Start-Sleep -Seconds 3 }
-    }
-    if (!$confirmed) { throw '输出服务尚未通过证书认证，请查看服务端和输出服务诊断日志。' }
-}
-finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
+# 公开的健康检查不能证明输出站证书可用，再用数据库里的最近心跳确认。
+Confirm-FileExportStationSeen $psql $dbSecret $machine
 Set-SetupPhase 'usb-policy-verification'
-foreach ($service in @('USBSTOR','UASPStor')) {
-    if ((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$service" -Name Start).Start -ne 4) {
-        throw "USB 防护未生效：$service。请拔出移动存储设备并在专用测试机重新配置。"
-    }
-}
+Assert-FileExportUsbDisabled
 if ($transcriptStarted) { Stop-Transcript | Out-Null }

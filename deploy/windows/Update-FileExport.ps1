@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)] [string] $AppDir,
     [Parameter(Mandatory)] [string] $Payload,
-    [Parameter(Mandatory)] [string] $PreviousVersion
+    [Parameter(Mandatory)] [string] $PreviousVersion,
+    [switch] $Plan
 )
 $ErrorActionPreference = 'Stop'
 $AppDir = (Get-Item -LiteralPath $AppDir).FullName
@@ -16,28 +17,61 @@ $backup = Join-Path $Payload '..\previous'
 $changed = [Collections.Generic.List[string]]::new()
 $applied = [Collections.Generic.List[string]]::new()
 
-# 对安装介质和现有文件直接逐块比较，编译时间变化不会导致整套运行库被替换。
-function Test-SameContent([string] $Source, [string] $Target) {
-    if (!(Test-Path -LiteralPath $Target -PathType Leaf)) { return $false }
-    $left = [IO.File]::OpenRead($Source)
-    try {
-        $right = [IO.File]::OpenRead($Target)
-        try {
-            if ($left.Length -ne $right.Length) { return $false }
-            $a = New-Object byte[] 65536
-            $b = New-Object byte[] 65536
-            while (($count = $left.Read($a,0,$a.Length)) -gt 0) {
-                if ($right.Read($b,0,$count) -ne $count -or ![Linq.Enumerable]::SequenceEqual($a,$b)) { return $false }
-            }
-            return $true
-        } finally { $right.Dispose() }
-    } finally { $left.Dispose() }
+function Get-DatabaseVersion {
+    $binary = Join-Path $env:ProgramFiles 'FileExportVM-PostgreSQL\bin\postgres.exe'
+    $version = & $binary --version
+    if ($LASTEXITCODE -ne 0 -or $version -notmatch '(\d+\.\d+)') { throw '无法读取 PostgreSQL 版本。' }
+    return [version]$Matches[1]
 }
+
+if ($Plan) {
+    # 按发行组件检查版本、目录和文件长度，决定哪些独立压缩块需要解压。
+    $notice = Join-Path $AppDir 'server\Tools\THIRD-PARTY.txt'
+    $sameRelease = [IO.File]::Exists($notice) -and [IO.File]::ReadAllText($notice) -ceq $manifest.toolsRelease
+    $needed = @{}
+    foreach ($item in $manifest.files) {
+        if ($item.path -notmatch '^server\\Tools\\([^\\]+)\\') { continue }
+        $group = $Matches[1]
+        if ($needed.ContainsKey($group)) { continue }
+        $file = [IO.FileInfo]::new([IO.Path]::Combine($AppDir, $item.path))
+        if (!$sameRelease -or !$file.Exists -or $file.Length -ne $item.bytes -or
+            ($item.version -and [Diagnostics.FileVersionInfo]::GetVersionInfo($file.FullName).FileVersion -cne $item.version)) {
+            $needed[$group] = $true
+        }
+    }
+    foreach ($group in $needed.Keys) { Write-Output "BUNDLE=$group" }
+    if ([version]$manifest.postgresql -gt (Get-DatabaseVersion)) { Write-Output 'BUNDLE=PostgreSQL' }
+    Write-Output 'PLAN_OK'
+    exit 0
+}
+
+# 文件比较复用内存缓冲区，避免反复分配大数组。
+Add-Type -TypeDefinition @'
+using System.IO;
+public sealed class ReleaseComparer {
+    private readonly byte[] left = new byte[262144];
+    private readonly byte[] right = new byte[262144];
+    public bool Same(string source, string target) {
+        if (!File.Exists(target)) return false;
+        using (var a = File.OpenRead(source))
+        using (var b = File.OpenRead(target)) {
+            if (a.Length != b.Length) return false;
+            int count;
+            while ((count = a.Read(left, 0, left.Length)) > 0) {
+                if (b.Read(right, 0, count) != count) return false;
+                for (int i = 0; i < count; ++i)
+                    if (left[i] != right[i]) return false;
+            }
+            return true;
+        }
+    }
+}
+'@
 
 function Update-Database {
     $pg = Join-Path $env:ProgramFiles 'FileExportVM-PostgreSQL'
     $root = Join-Path $env:ProgramData 'FileExportVM'
-    $current = (& (Join-Path $pg 'bin\postgres.exe') --version) -replace '^.*?([0-9]+\.[0-9]+).*$', '$1'
+    $current = Get-DatabaseVersion
     $target = [version]$manifest.postgresql
     if ($target.Major -ne ([version]$current).Major) { throw 'PostgreSQL 跨主版本升级需要先执行 pg_upgrade。' }
     if ($target -gt [version]$current) {
@@ -93,20 +127,29 @@ COMMIT;
     } finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
 }
 
-foreach ($file in Get-ChildItem -LiteralPath $Payload -Recurse -File) {
-    $relative = $file.FullName.Substring($Payload.Length+1)
-    if (!(Test-SameContent $file.FullName (Join-Path $AppDir $relative))) { $changed.Add($relative) }
+$comparer = [ReleaseComparer]::new()
+$files = [IO.Directory]::GetFiles($Payload, '*', [IO.SearchOption]::AllDirectories)
+$index = 0
+foreach ($file in $files) {
+    $relative = $file.Substring($Payload.Length+1)
+    if (!$comparer.Same($file, [IO.Path]::Combine($AppDir,$relative))) { $changed.Add($relative) }
+    $index++
+    if ($index % 100 -eq 0 -or $index -eq $files.Length) { Write-Output "COMPARE=$index/$($files.Length)" }
 }
 $record = [ordered]@{ previous=$PreviousVersion; version=$manifest.version; installedAt=[DateTime]::UtcNow.ToString('o'); files=$changed }
 $recordPath = Join-Path $AppDir 'upgrade-history'
 New-Item -ItemType Directory -Path $recordPath,$backup -Force | Out-Null
+$restart = $server -and (($changed -match '^(server|station)\\').Count -gt 0 -or [IO.File]::Exists((Join-Path $Payload 'tools\postgresql-installer.exe')))
 try {
-    if ($server) {
+    if ($restart) {
+        Write-Output 'STEP=STOP'
         $running = @($services | Where-Object { (Get-Service -Name $_).Status -eq 'Running' })
         foreach ($name in $running) { Stop-Service -Name $name -ErrorAction Stop }
+        Write-Output 'STEP=DATABASE'
         Update-Database
     }
     foreach ($relative in $changed) {
+        Write-Output "COPY=$($applied.Count+1)/$($changed.Count)"
         $target = Join-Path $AppDir $relative
         $old = Join-Path $backup $relative
         New-Item -ItemType Directory -Path (Split-Path $target),(Split-Path $old) -Force | Out-Null
@@ -114,7 +157,8 @@ try {
         $applied.Add($relative)
         Copy-Item -LiteralPath (Join-Path $Payload $relative) -Destination $target -Force
     }
-    if ($server) {
+    if ($restart) {
+        Write-Output 'STEP=START'
         foreach ($name in 'FileExportApi','FileExportScan','FileExportUsbProvisioner','FileExportStation') {
             Start-Service -Name $name -ErrorAction Stop
         }
@@ -122,7 +166,7 @@ try {
     $record | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $recordPath "$($manifest.version)-$([DateTime]::UtcNow.Ticks).json") -Encoding UTF8
 } catch {
     if ($applied.Count) {
-        if ($server) { foreach ($name in $services) { Stop-Service -Name $name -ErrorAction SilentlyContinue } }
+        if ($restart) { foreach ($name in $services) { Stop-Service -Name $name -ErrorAction SilentlyContinue } }
         foreach ($relative in $applied) {
             $target = Join-Path $AppDir $relative
             $old = Join-Path $backup $relative

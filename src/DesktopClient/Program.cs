@@ -1,9 +1,13 @@
 using System.Windows;
+using System.Runtime.InteropServices;
 
 namespace FileExport.DesktopClient;
 
 internal static class Program
 {
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
     [STAThread]
     private static void Main(string[] args)
     {
@@ -14,7 +18,9 @@ internal static class Program
             return;
         }
 
-        ClientDiagnostics.Write("启动", args.Contains("--station", StringComparer.Ordinal) ? "输出端" : "申请端");
+        bool station=args.Contains("--station",StringComparer.Ordinal);
+        SetCurrentProcessExplicitAppUserModelID(station?"FileExport.Output":"FileExport.Office");
+        ClientDiagnostics.Write("启动", station ? "输出端" : "办公端");
         var app = new Application();
         app.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
@@ -24,6 +30,6 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => ClientDiagnostics.Write("进程异常", e.ExceptionObject.GetType().Name);
         app.Exit += (_, _) => ClientDiagnostics.Write("退出");
         using var gateway = new Gateway(address);
-        app.Run(new MainWindow(gateway, args.Contains("--station", StringComparer.Ordinal)));
+        app.Run(new MainWindow(gateway, station));
     }
 }

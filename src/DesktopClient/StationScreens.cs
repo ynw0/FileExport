@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Text.Json;
@@ -28,7 +29,7 @@ internal sealed partial class MainWindow
         void UpdateExport()
         {
             selectedTask.Text=table.SelectedItem is ExportRow row?$"{row.Number} · {row.Recipient}\n外发用途：{row.Purpose}":"未选中待输出申请。";
-            deviceChip.Text=readiness.Text=="绑定盘已就绪。"?"已就绪":readiness.Text.Contains("等待安全弹出")?"待弹出":readiness.Text.Contains("等待归还")?"待归还":"请查看设备状态";
+            deviceChip.Text=readiness.Text.StartsWith("归还清理中", StringComparison.Ordinal) ? "清理中" : readiness.Text=="绑定盘已就绪。"?"已就绪":readiness.Text.Contains("等待安全弹出")?"待弹出":readiness.Text.Contains("等待归还")?"待归还":"请查看设备状态";
             deviceChip.Foreground=readiness.Text=="绑定盘已就绪。"?Brush("Success"):Brush("Muted");
             lastTaskText.Text=lastTask is null?"本次会话尚未执行输出。":"最近执行："+lastTask.Number;
             if (exportButton is not null) exportButton.IsEnabled = table.SelectedItem is ExportRow && readiness.Text == "绑定盘已就绪。";
@@ -44,6 +45,7 @@ internal sealed partial class MainWindow
             }
             try {
                 readiness.Text = await Gateway.StationAsync(new { action = "Status" });
+                if (readiness.Text.StartsWith("归还清理中", StringComparison.Ordinal)) SetOutputStage(-1);
                 if(manual)
                 {
                     try
@@ -130,26 +132,29 @@ internal sealed partial class MainWindow
                 progressWindow.Close();
                 // Keep the last reported progress visible; only the service response confirms completion.
             }
-            ShowEjectResult(status.Text);
+            ShowEjectResult(status.Text, manual: false);
             await Refresh();
         });
         table.SelectionChanged += (_, _) => UpdateExport();
         ejectButton = Button("安全弹出 U 盘", async () =>
         {
-            status.Text = await Gateway.StationAsync(new { action = "Eject" });
+            status.Text = await EjectWithNoticeAsync();
             transferMessage.Text = status.Text;
-            ShowEjectResult(status.Text);
+            ShowEjectResult(status.Text, manual: true);
             await Refresh();
         });
-        void ShowEjectResult(string result)
+        void ShowEjectResult(string result, bool manual)
         {
             if (result.StartsWith("文件外发已完成，U 盘已安全弹出", StringComparison.Ordinal))
             {
                 SetOutputStage(3,true);
-                MessageBox.Show(this, result, "外发完成", MessageBoxButton.OK, MessageBoxImage.Information);
+                if (!manual) MessageBox.Show(this, result, "外发完成", MessageBoxButton.OK, MessageBoxImage.Information);
             }
             else if(result.Contains("等待安全弹出",StringComparison.Ordinal)||result.Contains("安全弹出未完成",StringComparison.Ordinal))
+            {
                 SetOutputStage(3);
+                if (!manual) MessageBox.Show(this, result, "安全弹出未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
         UpdateExport();
 
@@ -189,6 +194,23 @@ internal sealed partial class MainWindow
         return (root, Refresh);
     }
 
+    private async Task<string> EjectWithNoticeAsync()
+    {
+        status.Text = "正在安全弹出 U 盘…";
+        ClientDiagnostics.Write("请求安全弹出");
+        string result;
+        try { result = await Gateway.StationAsync(new { action = "Eject" }); }
+        catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            result = $"无法确认输出服务的弹出结果。{error.Message}";
+        }
+        bool success = result.Contains("已安全弹出", StringComparison.Ordinal);
+        ClientDiagnostics.Write("手动弹出结果", result);
+        MessageBox.Show(this, result, success ? "已安全弹出" : "安全弹出未完成", MessageBoxButton.OK,
+            success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        return result;
+    }
+
     private (FrameworkElement, Func<Task>) BindingScreen()
     {
         var current = new TextBlock { Text = "正在查询当前绑定…", Foreground = Brush("Ink"), FontSize = 17, TextWrapping = TextWrapping.Wrap };
@@ -204,7 +226,14 @@ internal sealed partial class MainWindow
             if (safeEjectButton is not null) safeEjectButton.IsEnabled=false;
             current.Text = "正在查询…";
             bindingState.Text = "正在查询当前绑定…";
-            var result = await Gateway.StationAsync(new { action = "Binding" });
+            string result;
+            try { result = await Gateway.StationAsync(new { action = "Binding" }); }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                current.Text = "绑定查询失败";
+                bindingState.Text = error.Message + " 请点击“刷新绑定”重试。";
+                throw;
+            }
             if (result == "none")
             {
                 binding = null;
@@ -226,6 +255,11 @@ internal sealed partial class MainWindow
                 if (bindButton is not null) { bindButton.Content = "修改绑定介质"; bindButton.IsEnabled = true; }
                 if (releaseButton is not null) releaseButton.IsEnabled = true;
                 bindingState.Text = await Gateway.StationAsync(new { action = "Status" });
+                if (bindingState.Text.StartsWith("归还清理中", StringComparison.Ordinal))
+                {
+                    if (bindButton is not null) bindButton.IsEnabled = false;
+                    if (releaseButton is not null) releaseButton.IsEnabled = false;
+                }
                 if(safeEjectButton is not null)safeEjectButton.IsEnabled=bindingState.Text=="绑定盘已就绪。"||
                     bindingState.Text.Contains("可以安全弹出")||bindingState.Text.Contains("等待安全弹出");
             }
@@ -285,13 +319,26 @@ internal sealed partial class MainWindow
             Content = Form(Row(Button("取消未完成的介质配置", CancelPreparation), Button("打开客户端日志", OpenClientLogs))) };
         safeEjectButton=Button("安全弹出 U 盘",async()=>
         {
-            status.Text=await Gateway.StationAsync(new {action="Eject"});
+            status.Text = await EjectWithNoticeAsync();
             await Refresh();
         });
         safeEjectButton.IsEnabled=false;
-        return (Scroll(Form(PageHeading("介质管理", "外发专用 U 盘的登记、更换和状态检查。"),
+        var mediaView = Scroll(Form(PageHeading("介质管理", "外发专用 U 盘的登记、更换和状态检查。"),
             Row(bindButton, releaseButton, Button("刷新绑定", Refresh),safeEjectButton),
-            currentGroup, recoveryGroup)), Refresh);
+            currentGroup, recoveryGroup));
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        bool refreshing = false;
+        timer.Tick += async (_, _) =>
+        {
+            if (busy || refreshing || !mediaView.IsVisible || !bindingState.Text.StartsWith("归还清理中", StringComparison.Ordinal)) return;
+            refreshing = true;
+            try { await Refresh(); }
+            catch (Exception error) { bindingState.Text = error.Message; }
+            finally { refreshing = false; }
+        };
+        mediaView.Loaded += (_, _) => timer.Start();
+        mediaView.Unloaded += (_, _) => timer.Stop();
+        return (mediaView, Refresh);
     }
 
     private sealed record BindingDefaults(string DefaultFileSystem);
