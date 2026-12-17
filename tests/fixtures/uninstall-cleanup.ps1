@@ -98,9 +98,13 @@ if($PostgreSqlInstaller){
     try{
         $pgTrace=Join-Path $stageRoot 'postgres-install-trace.txt'
         $pgInstall=Start-Process -FilePath $PostgreSqlInstaller -ArgumentList @(
-            '--mode','unattended','--unattendedmodeui','none','--optionfile',('"{0}"' -f $options),
+            '--mode','unattended','--unattendedmodeui','none',
             '--prefix',('"{0}"' -f $pgHome),'--datadir',('"{0}"' -f (Join-Path $vmData 'postgres')),
-            '--serverport','55432','--servicename','FileExportVM-PostgreSQL','--debugtrace',('"{0}"' -f $pgTrace)
+            '--serverport','55432','--servicename','FileExportVM-PostgreSQL',
+            '--superaccount','postgres','--superpassword',$secret,
+            '--serviceaccount','"NT AUTHORITY\NetworkService"','--enable_acledit','1',
+            '--disable-components','pgAdmin,stackbuilder','--create_shortcuts','0',
+            '--debugtrace',('"{0}"' -f $pgTrace)
         ) -Wait -PassThru
         if($pgInstall.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $pgHome 'bin\psql.exe') -PathType Leaf)){
             Write-Host "Dedicated PostgreSQL installer exit code: $($pgInstall.ExitCode); expected location: $pgHome"
