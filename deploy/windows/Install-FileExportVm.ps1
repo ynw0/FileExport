@@ -175,7 +175,12 @@ $optionFile = Join-Path $root 'postgres-install-options.txt'
 Set-PrivatePath -Path $optionFile
 try {
     $job = Start-Process -FilePath $PostgreSqlInstaller -ArgumentList @(
-        '--mode','unattended','--unattendedmodeui','none','--optionfile',('"{0}"' -f $optionFile)
+        '--mode','unattended','--unattendedmodeui','none',
+        '--prefix',('"{0}"' -f $pgHome),'--datadir',('"{0}"' -f $pgData),
+        '--serverport',"$port",'--servicename',$databaseService,
+        '--superaccount','postgres','--superpassword',$dbSecret,
+        '--serviceaccount','"NT AUTHORITY\NetworkService"','--enable_acledit','1',
+        '--disable-components','pgAdmin,stackbuilder','--create_shortcuts','0'
     ) -Wait -PassThru -WindowStyle Hidden
     if ($job.ExitCode -ne 0) { throw "PostgreSQL 初始化失败，退出码 $($job.ExitCode)。" }
 }
