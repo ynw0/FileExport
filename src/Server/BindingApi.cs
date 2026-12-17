@@ -6,8 +6,12 @@ internal static class BindingApi
     internal static void Map(WebApplication app)
     {
         var routes = app.MapGroup("/stations/{stationId:guid}/bindings");
-        routes.MapGet("/current", (Guid stationId, HttpContext http, BindingStore store) =>
-            HandleAsync(stationId, http, store, null, null, null));
+        routes.MapGet("/current", (Guid stationId, string? deviceInstance, string? hardwareSerial, HttpContext http, BindingStore store) =>
+            deviceInstance is not null || hardwareSerial is not null
+                ? store.ReadObservedAsync(stationId, http, deviceInstance, hardwareSerial)
+                : HandleAsync(stationId, http, store, null, null, null));
+        app.MapGet("/stations/{stationId:guid}/export-devices", (Guid stationId, HttpContext http, BindingStore store) =>
+            store.ListExportDevicesAsync(stationId, http));
         routes.MapPost("", (Guid stationId, BindRequest request, HttpContext http, BindingStore store, Sessions sessions) =>
             HandleAsync(stationId, http, store, sessions, request, null));
         routes.MapDelete("/{bindingId:guid}", (Guid stationId, Guid bindingId, HttpContext http, BindingStore store, Sessions sessions) =>

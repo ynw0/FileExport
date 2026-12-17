@@ -181,7 +181,7 @@ jobs:
           $tag = if ($universal) { "v$version-universal-usb" } else { "v$version" }
           $title = if ($universal) { "FileExport $version 通用 U 盘版本" } else { "FileExport $version 专用输出机版本" }
           $notes = if ($universal) {
-            '通用 U 盘版本的 Windows x64 预发布。已同步专用输出机版本的完全卸载、保留数据重装、两端图标和按申请汇总的审计界面。设备级隔离尚未完成，安装单台虚拟机验收仍会按专用输出机处理 USB 存储驱动，不得安装到普通办公电脑。'
+            '通用 U 盘版本的 Windows x64 预发布。办公电脑不禁用普通 USB 存储；只按已登记实例隔离外发专用盘，并在同一客户端完成申请、审批和写入。尚未用真实 U 盘验收本分支的设备级隔离。'
           } else {
             '专用输出机版本的 Windows x64 预发布。包含完全卸载与保留数据重装、办公端和输出端图标、按申请汇总的审计界面。卸载向导可选保留数据或彻底删除；静默卸载默认保留，彻底删除需加 /PURGEDATA。请在专用测试机验证。'
           }

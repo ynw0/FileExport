@@ -5,6 +5,7 @@ using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
+using FileExport.MediaPolicy;
 
 namespace FileExport.WindowsMedia;
 
@@ -33,7 +34,6 @@ internal static class DeviceDiscovery
 
     internal static IReadOnlyList<PrivateInterface> ListPrivate(SecurityIdentifier serviceSid)
     {
-        EnsureStandardStorageDisabled();
         var candidates = Enumerate(PrivateClass, (info, data, path) =>
         {
             try
@@ -68,13 +68,11 @@ internal static class DeviceDiscovery
         Enumerate(DiskClass, (info, data, path) => (InstanceId(info, data), path));
 
     internal static bool IsPrivateUsbInstance(string instanceId) =>
-        System.Text.RegularExpressions.Regex.IsMatch(instanceId,
-            @"\AUSB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\[A-Z0-9_-]{1,100}\z",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        ExportDeviceIdentity.TryParse(instanceId, out _, out _, out _);
 
     internal static IReadOnlyList<(string Kind, string Path)> AuditInterfaces(string instanceId)
     {
-        EnsureStandardStorageDisabled();
+        EnsureExportDeviceIsolated(instanceId);
         var devices = Enumerate(PrivateClass, (info, data, path) =>
             InstanceId(info, data).Equals(instanceId, StringComparison.OrdinalIgnoreCase)
                 ? (Path: path, PhysicalName: ReadString(info, data, PhysicalDeviceNameProperty))
@@ -117,19 +115,16 @@ internal static class DeviceDiscovery
         return ("InitializeWinUsb", BulkDisk.ProbeInterfaceAccess(file));
     }
 
-    internal static void EnsureStandardStorageDisabled()
+    // 只拒绝目标专用盘自己的普通磁盘。其他 USB 磁盘继续由系统存储驱动使用。
+    internal static void EnsureExportDeviceIsolated(string instanceId)
     {
-        foreach (var service in new[] { "USBSTOR", "UASPStor" })
-        {
-            using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{service}");
-            if (key?.GetValue("Start") is not 4)
-                throw new InvalidOperationException("必须先在输出机禁用 USBSTOR 和 UASPStor 并重启。");
-        }
-        if (Enumerate(DiskClass, (_, data, _) => HasUsbAncestor(data.DevInst)).Any(value => value))
-            throw new InvalidOperationException("Windows 仍公开了普通 USB 磁盘接口，停止介质操作。");
+        var ancestors = Enumerate(DiskClass, (_, data, _) => UsbAncestorInstance(data.DevInst))
+            .Where(ancestor => ancestor is not null).Cast<string>();
+        if (ExportDeviceIdentity.TargetExposesOrdinaryDisk(instanceId, ancestors))
+            throw new InvalidOperationException("专用盘仍被 Windows 当作普通磁盘，停止介质操作。");
     }
 
-    private static bool HasUsbAncestor(uint node)
+    private static string? UsbAncestorInstance(uint node)
     {
         for (int depth = 0; depth < 64; depth++)
         {
@@ -138,11 +133,9 @@ internal static class DeviceDiscovery
             if (idResult != 0)
                 throw new IOException($"无法确认普通磁盘的连接拓扑，PnP 返回 0x{idResult:X}。");
             var id = name.ToString();
-            if (id.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase) ||
-                id.StartsWith(@"USBSTOR\", StringComparison.OrdinalIgnoreCase))
-                return true;
+            if (id.StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase)) return id;
             var result = CM_Get_Parent(out uint parent, node, 0);
-            if (result == NoSuchDevNode) return false;
+            if (result == NoSuchDevNode) return null;
             if (result != 0 || parent == node) throw new IOException($"无法确认磁盘设备父节点，PnP 返回 0x{result:X}。");
             node = parent;
         }

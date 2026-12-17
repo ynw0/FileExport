@@ -80,7 +80,6 @@ if ($PSCmdlet.ShouldProcess($name, '注册服务')) {
             throw '请为输出服务指定受保护父目录下新的绝对数据目录。'
         }
         Assert-StationProgramTree -EntryPoint $file
-        & (Join-Path $PSScriptRoot 'Set-FileExportUsbPolicy.ps1')
         # 虚拟账户以服务名为身份，设备 SDDL 和数据 ACL 授予同一主体。
         $account = 'NT SERVICE\FileExportStation'
         . (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')

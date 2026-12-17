@@ -114,6 +114,47 @@ try
     Assert(await worker.ProcessAsync(ct),"self review scan");
     await requests.ChangeAsync(self,own,"Reject","",ct);
     Assert(await Scalar("SELECT signer_name='张三' AND decision_message='驳回申请' AND request_number LIKE '%-test-applicant-0003' FROM export_request WHERE id=$1",own) is true,"self review signature and daily number");
+    var poolHome = Guid.NewGuid();
+    var poolAway = Guid.NewGuid();
+    var homeFingerprint = new string('C', 64);
+    var awayFingerprint = new string('D', 64);
+    await Execute("INSERT INTO station(id,certificate_sha256) VALUES ($1,$2),($3,$4)", poolHome, homeFingerprint, poolAway, awayFingerprint);
+    var serialA = "DISKSERIALA";
+    var serialB = "DISKSERIALB";
+    var instanceA = @"USB\VID_3535&PID_6300\DISKSERIALA";
+    var instanceB = @"USB\VID_3535&PID_6300\DISKSERIALB";
+    var looseInstance = @"USB\VID_1111&PID_2222\LOOSESERIAL";
+    await Execute("""
+        INSERT INTO export_device(id,asset_tag,hardware_serial,device_instance,vid,pid)
+        VALUES ($1,'asset-a',$2,$3,'3535','6300'),($4,'asset-b',$5,$6,'3535','6300')
+        """, Guid.NewGuid(), serialA, instanceA, Guid.NewGuid(), serialB, instanceB);
+    var bindA = Guid.NewGuid();
+    var bindB = Guid.NewGuid();
+    var loose = Guid.NewGuid();
+    await Execute("""
+        INSERT INTO media_binding(id,station_id,asset_tag,device_instance,hardware_serial,state)
+        VALUES ($1,$2,'asset-a',$3,$4,'Available'),($5,$2,'asset-b',$6,$7,'Available'),($8,$2,'loose',$9,'LOOSESERIAL','Available')
+        """, bindA, poolHome, instanceA, serialA, bindB, instanceB, serialB, loose, looseInstance);
+    Assert((long?)await Scalar("SELECT count(*) FROM media_binding WHERE station_id=$1 AND released_at IS NULL", poolHome)==3,"one office can hold more than one export disk");
+    var poolRequest = Guid.NewGuid();
+    var deniedRequest = Guid.NewGuid();
+    await Execute("INSERT INTO export_request(id,requester_id,reviewer_id,recipient,purpose,status) VALUES ($1,$2,$3,'接收方','跨电脑','Approved'),($4,$2,$3,'接收方','未登记','Approved')", poolRequest, applicant, reviewer, deniedRequest);
+    var claimant = new Actor(applicant, "test-applicant", ["Applicant"]);
+    var awayStation = new StationIdentity(poolAway, awayFingerprint);
+    var denied = await deliveries.ClaimAsync(awayStation, claimant, new(Guid.NewGuid(), deniedRequest, loose, looseInstance, "LOOSESERIAL"), ct);
+    Assert(denied is Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode: 409 }, "unregistered disk is refused");
+    var poolJob = Guid.NewGuid();
+    var claimed = await deliveries.ClaimAsync(awayStation, claimant, new(poolJob, poolRequest, bindA, instanceA, serialA), ct);
+    Assert(claimed is Microsoft.AspNetCore.Http.IStatusCodeHttpResult { StatusCode: 200 }, "another office can claim a registered disk");
+    Assert((Guid?)await Scalar("SELECT station_id FROM media_binding WHERE id=$1", bindA)==poolAway, "claim follows the office that writes");
+    await deliveries.EventAsync(awayStation, poolJob, new("BeginWrite", null), ct);
+    await deliveries.EventAsync(awayStation, poolJob, new("WriteComplete", null), ct);
+    Assert((string?)await Scalar("SELECT state FROM media_binding WHERE id=$1", bindA)=="CheckedOut", "empty manifest can be delivered");
+    var homeStation = new StationIdentity(poolHome, homeFingerprint);
+    await deliveries.ReturnAsync(homeStation, poolJob, new(bindA, instanceA, serialA, "Begin"), ct);
+    await deliveries.ReturnAsync(homeStation, poolJob, new(bindA, instanceA, serialA, "Cleaned"), ct);
+    Assert((string?)await Scalar("SELECT state FROM media_binding WHERE id=$1", bindA)=="Available", "return works from the office that did not write");
+    Assert((Guid?)await Scalar("SELECT station_id FROM media_binding WHERE id=$1", bindA)==poolHome, "return follows the office that cleans");
     await Execute("UPDATE system_settings SET retention_days=1 WHERE id=1");
     await Execute("UPDATE export_request SET status='Canceled' WHERE id=$1",plain);
     await Execute("INSERT INTO workflow_audit(request_id,action,occurred_at) VALUES($1,'Cancel',clock_timestamp()-interval '2 days')",plain);

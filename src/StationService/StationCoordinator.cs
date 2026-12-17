@@ -64,7 +64,7 @@ internal sealed class StationCoordinator
                     var result = await RecoverAsync(ct);
                     return result ?? "请刷新 U 盘状态。";
                 }
-                var current = await CurrentAsync(ct);
+                var current = await OperatingBindingAsync(null, ct);
                 if (current is null) return "输出机未绑定专用 U 盘。";
                 if (current.Binding.State == MediaState.CheckedOut && current.Binding.CheckoutId is Guid job &&
                     bridge.PendingEject(job) is string attachment)
@@ -86,7 +86,7 @@ internal sealed class StationCoordinator
             {
                 var result = await RecoverAsync(ct, allowEject: false);
                 if (result is not null) return result;
-                var current = await CurrentAsync(ct);
+                var current = await OperatingBindingAsync(null, ct);
                 if (current is null) return "输出机未绑定专用 U 盘。";
                 try
                 {
@@ -175,6 +175,25 @@ internal sealed class StationCoordinator
     {
         using var response = await api.PostAsync($"{StationPath}/heartbeat", null, ct);
         response.EnsureSuccessStatusCode();
+        await StageExportDevicesAsync(ct);
+    }
+
+    // 把已登记专用盘预置到本机。盘不在本机时写入 WinUSB 实例；已经插上的盘不在心跳里改驱动。
+    private async Task StageExportDevicesAsync(CancellationToken ct)
+    {
+        using var response = await api.GetAsync($"{StationPath}/export-devices", ct);
+        if (!response.IsSuccessStatusCode) return;
+        var instances = await response.Content.ReadFromJsonAsync<string[]>(ct);
+        if (instances is null) return;
+        foreach (var instance in instances)
+        {
+            if (!ExportDeviceIdentity.TryParse(instance, out _, out _, out _)) continue;
+            try { await UsbProvisioningClient.StageAsync(instance, ct); }
+            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException)
+            {
+                logger.LogWarning("专用盘预置未完成：{Diagnostic}", FileExport.Diagnostics.DiagnosticLogProvider.DescribeException(error));
+            }
+        }
     }
 
     internal async Task PollAsync(CancellationToken ct)
@@ -187,7 +206,7 @@ internal sealed class StationCoordinator
                 await RecoverAsync(ct, allowEject: false);
                 return;
             }
-            var current = await CurrentAsync(ct);
+            var current = await OperatingBindingAsync(MediaState.CheckedOut, ct);
             if (current?.Binding.CheckoutId is not Guid job || current.Binding.State != MediaState.CheckedOut) return;
             var connected = await bridge.ExecuteAsync(new("Observe", job, current.Binding.DeviceInstanceId), ct);
             if (MediaInsertionPolicy.Evaluate(station, current.Binding, connected.Observation)
@@ -219,7 +238,7 @@ internal sealed class StationCoordinator
 
     private async Task<string> ExportAsync(Guid requestId, string token, CancellationToken ct, Action<int,string>? progress)
     {
-        var current = await CurrentAsync(ct);
+        var current = await OperatingBindingAsync(MediaState.Available, ct);
         if (current is null) return "输出机未绑定专用 U 盘。";
         var observed = await bridge.ExecuteAsync(new("Observe", DeviceInstanceId: current.Binding.DeviceInstanceId), ct);
         if (!observed.InitializedEmpty || observed.FileSystem != current.FileSystem || string.IsNullOrWhiteSpace(observed.Attachment) ||
@@ -390,9 +409,6 @@ internal sealed class StationCoordinator
         string stage = "查询本机绑定";
         try
         {
-            var current = await CurrentAsync(ct);
-            if (current is { Binding.State: not MediaState.Available })
-                return new([], "当前专用盘尚不可更换，请先归还或完成核对。");
             stage = "检查本机 USB 防护及枚举设备";
             var reasons = new List<string>();
             var candidates = bridge.ListEligibleMedia(ct, reason =>
@@ -453,8 +469,12 @@ internal sealed class StationCoordinator
         {
         progress?.Invoke(0, "正在核对所选设备及绑定权限");
         var current = await CurrentAsync(ct);
-        if (input.BindingId != current?.BindingId) return "绑定已变更，请刷新后重试。";
-        if (input.Action == "Release" && current is null) return "当前没有绑定。";
+        if (input.Action == "Release")
+        {
+            if (current is null || input.BindingId != current.BindingId) return "绑定已变更，请刷新后重试。";
+        }
+        else if (input.BindingId is Guid previous && previous != current?.BindingId)
+            return "绑定已变更，请刷新后重试。";
         using var request = new HttpRequestMessage(input.Action == "Bind" ? HttpMethod.Post : HttpMethod.Delete,
             input.Action == "Bind" ? $"{StationPath}/bindings" : $"{StationPath}/bindings/{current!.BindingId:D}");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", input.Token);
@@ -475,7 +495,7 @@ internal sealed class StationCoordinator
             stage = "获取服务器绑定授权";
             using var reserve = new HttpRequestMessage(HttpMethod.Post, $"{StationPath}/bindings/prepare");
             reserve.Headers.Authorization = new AuthenticationHeaderValue("Bearer", input.Token);
-            reserve.Content = JsonContent.Create(new { previousBindingId = current?.BindingId,
+            reserve.Content = JsonContent.Create(new { previousBindingId = input.BindingId,
                 disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem });
             using var reserved = await api.SendAsync(reserve, ct);
             if (!reserved.IsSuccessStatusCode) return $"{stage}失败：{BindingError(reserved.StatusCode)}";
@@ -491,7 +511,7 @@ internal sealed class StationCoordinator
             stage = "初始化并验证文件系统";
             logger.LogInformation("介质绑定：{Stage}", stage);
             bridge.InitializeSelectedMedia(disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem!, ct, progress);
-            request.Content = JsonContent.Create(new { bindingId = reservation.Id, previousBindingId = current?.BindingId,
+            request.Content = JsonContent.Create(new { bindingId = reservation.Id, previousBindingId = input.BindingId,
                 disk.AssetTag, disk.DeviceInstanceId, disk.HardwareSerial, disk.CapacityBytes, input.FileSystem, verifiedInitializedEmptyDisk = true });
         }
         stage = "保存服务器绑定记录";
@@ -527,9 +547,31 @@ internal sealed class StationCoordinator
         _ => $"无法读取或更新介质绑定（HTTP {(int)status}）。"
     };
 
-    private async Task<BindingView?> CurrentAsync(CancellationToken ct)
+    private async Task<BindingView?> CurrentAsync(CancellationToken ct) => await ReadBindingAsync(null, null, ct);
+
+    private async Task<BindingView?> CurrentForDeviceAsync(string instance, string serial, CancellationToken ct) =>
+        await ReadBindingAsync(instance, serial, ct);
+
+    // 优先使用当前插在本机、且状态符合操作的专用盘，使另一台电脑登记的盘也能在这里领取或归还。
+    private async Task<BindingView?> OperatingBindingAsync(MediaState? prefer, CancellationToken ct)
     {
-        using var result = await api.GetAsync($"{StationPath}/bindings/current", ct);
+        BindingView? connected = null;
+        foreach (var disk in bridge.ConnectedExportDisks())
+        {
+            var match = await CurrentForDeviceAsync(disk.InstanceId, disk.Serial, ct);
+            if (match is null) continue;
+            if (prefer is MediaState wanted && match.Binding.State == wanted) return match;
+            connected ??= match;
+        }
+        return connected ?? await CurrentAsync(ct);
+    }
+
+    private async Task<BindingView?> ReadBindingAsync(string? instance, string? serial, CancellationToken ct)
+    {
+        var path = $"{StationPath}/bindings/current";
+        if (instance is not null && serial is not null)
+            path += $"?deviceInstance={Uri.EscapeDataString(instance)}&hardwareSerial={Uri.EscapeDataString(serial)}";
+        using var result = await api.GetAsync(path, ct);
         if (result.StatusCode == HttpStatusCode.NotFound) return null;
         result.EnsureSuccessStatusCode();
         return await result.Content.ReadFromJsonAsync<BindingView>(ct) ?? throw new IOException("绑定响应为空。");

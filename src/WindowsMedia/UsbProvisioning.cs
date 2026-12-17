@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
@@ -37,7 +38,6 @@ public static class UsbProvisioning
 
     public static IReadOnlyList<BindingCandidate> ListCandidates(Action<string>? diagnostic = null)
     {
-        DeviceDiscovery.EnsureStandardStorageDisabled();
         using var set = SetupDiGetClassDevsW(0, "USB", 0, PresentAllClasses);
         Require(!set.IsInvalid);
         var candidates = new List<BindingCandidate>();
@@ -206,10 +206,50 @@ public static class UsbProvisioning
         _ = SelectInboxDriver(set);
     }
 
+    // 设备不在本机时预写该实例的 WinUSB 节点，使用户第一次插入就已经受控。
+    // 盘已经插在本机时不改它的现有驱动；管理员绑定流程会单独切换这一只盘。
+    public static void StageRegistered(string instance)
+    {
+        RequireSystem();
+        if (!ExportDeviceIdentity.TryParse(instance, out var vid, out var pid, out var serial))
+            throw new InvalidOperationException("专用盘实例无效，不能预置驱动。");
+        var hardware = $@"USB\VID_{vid}&PID_{pid}";
+        var canonical = hardware + "\\" + serial;
+        using (var owned = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\FileExport\RegisteredDevices"))
+            owned.SetValue(canonical, 1, RegistryValueKind.DWord);
+        if (DeviceIsPresent(instance) || DeviceIsPresent(canonical)) return;
+        using var key = Registry.LocalMachine.CreateSubKey($@"SYSTEM\CurrentControlSet\Enum\USB\{hardware}\{serial}");
+        key.SetValue("Service", "WINUSB");
+        key.SetValue("DeviceDesc", "FileExport export disk");
+        key.SetValue("Class", "USBDevice");
+        key.SetValue("ClassGUID", "{88bae032-5a81-49f0-bc3d-a4ff138216d6}");
+        key.SetValue("HardwareID", new[] { hardware }, RegistryValueKind.MultiString);
+        key.SetValue("CompatibleIDs", new[] { @"USB\MS_COMP_WINUSB" }, RegistryValueKind.MultiString);
+        key.SetValue("ConfigFlags", 0, RegistryValueKind.DWord);
+        var sid = (SecurityIdentifier)new NTAccount(StationSecurity.AccountName).Translate(typeof(SecurityIdentifier));
+        var descriptor = new RawSecurityDescriptor($"O:SYG:SYD:P(A;;GRGW;;;{sid.Value})");
+        var binary = new byte[descriptor.BinaryLength];
+        descriptor.GetBinaryForm(binary, 0);
+        key.SetValue("Security", binary, RegistryValueKind.Binary);
+        using var parameters = key.CreateSubKey("Device Parameters");
+        parameters.SetValue("DeviceInterfaceGUIDs", InterfaceIds, RegistryValueKind.MultiString);
+    }
+
+    internal static bool IsRegistered(string instance)
+    {
+        using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\FileExport\RegisteredDevices");
+        return key is not null && ExportDeviceIdentity.TryParse(instance, out _, out _, out _) &&
+            key.GetValueNames().Any(name => name.Equals(instance, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool DeviceIsPresent(string instance) =>
+        CM_Locate_DevNodeW(out _, instance, 0) == 0;
+
     private static void ConfigureCore(string instance, Action<string> stage)
     {
         RequireSystem();
-        DeviceDiscovery.EnsureStandardStorageDisabled();
+        if (!IsRegistered(instance))
+            throw new InvalidOperationException("专用盘尚未登记，不能配置驱动。");
         var candidate = ListCandidates().SingleOrDefault(x => x.DeviceInstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("未找到具有唯一硬件序列号的 USB BOT 存储设备。");
         stage("打开所选设备实例");
@@ -280,7 +320,6 @@ public static class UsbProvisioning
             stage("验证 WinUSB 驱动");
             if (!ReadText(set, ref data, Service).Equals("WinUSB", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Windows 未确认目标设备使用 WinUSB。");
-            DeviceDiscovery.EnsureStandardStorageDisabled();
             stage("配置私有接口和复核访问权限");
             WriteSecurity(set, ref data);
             WriteInterface(set, ref data);
@@ -288,7 +327,7 @@ public static class UsbProvisioning
             uint enabled = CM_Enable_DevNode(node, 0);
             if (enabled != 0)
                 throw new IOException($"Windows 未能启用受保护的设备，PnP 返回 0x{enabled:X}。");
-            DeviceDiscovery.EnsureStandardStorageDisabled();
+            DeviceDiscovery.EnsureExportDeviceIsolated(instance);
         }
         catch
         {
@@ -443,4 +482,5 @@ public static class UsbProvisioning
     [DllImport("cfgmgr32.dll", ExactSpelling = true)] private static extern uint CM_Get_DevNode_Status(out uint status, out uint problem, uint node, uint flags);
     [DllImport("cfgmgr32.dll", ExactSpelling = true)] private static extern uint CM_Disable_DevNode(uint node, uint flags);
     [DllImport("cfgmgr32.dll", ExactSpelling = true)] private static extern uint CM_Enable_DevNode(uint node, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] private static extern uint CM_Locate_DevNodeW(out uint node, string instance, uint flags);
 }

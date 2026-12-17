@@ -27,6 +27,17 @@ public sealed class PrivateUsbMedia : IDisposable
         EnsurePrivateDirectory(stationDirectory);
     }
 
+    public IReadOnlyList<(string InstanceId, string Serial)> ConnectedExportDisks()
+    {
+        var found = new List<(string InstanceId, string Serial)>();
+        foreach (var device in DeviceDiscovery.ListPrivate(serviceSid))
+        {
+            if (ExportDeviceIdentity.TryParse(device.InstanceId, out _, out _, out var serial))
+                found.Add((device.InstanceId, serial));
+        }
+        return found;
+    }
+
     public IReadOnlyList<BindingCandidate> ListEligibleMedia(CancellationToken ct, Action<string>? diagnostic = null)
     {
         var candidates = new List<BindingCandidate>();

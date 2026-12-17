@@ -26,8 +26,8 @@ public static class MediaInsertionPolicy
     public static InsertionDecision Evaluate(
         Guid authenticatedStationId, ActiveBinding? binding, MediaObservation? device)
     {
-        if (authenticatedStationId == Guid.Empty || binding is null ||
-            binding.StationId != authenticatedStationId || device is not { VerifiedExportDisk: true } ||
+        // 已认证的办公电脑都可以操作这只盘。终端编号为空、盘身份不符或未确认受控接口时保持隔离。
+        if (authenticatedStationId == Guid.Empty || binding is null || device is not { VerifiedExportDisk: true } ||
             !SameIdentifier(binding.DeviceInstanceId, device.DeviceInstanceId, StringComparison.OrdinalIgnoreCase) ||
             !SameIdentifier(binding.HardwareSerial, device.HardwareSerial, StringComparison.Ordinal))
             return InsertionDecision.Isolate;

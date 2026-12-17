@@ -28,8 +28,11 @@ internal static class Program
             var names=new[]{"Applicant","Approver","Auditor","Admin"};
             var roles=names.Where((_,i)=>(mask&(1<<i))!=0).ToArray();
             var expected=new List<string>();
-            if(outputMode){if((mask&1)!=0)expected.Add("output");if((mask&8)!=0)expected.Add("media");if((mask&4)!=0)expected.Add("audit");}
-            else{if((mask&1)!=0)expected.Add("workbench");if((mask&2)!=0)expected.Add("reviews");if((mask&4)!=0)expected.Add("audit");if((mask&8)!=0){expected.Add("accounts");expected.Add("media-admin");}if((mask&3)!=0)expected.Add("notifications");}
+            if((mask&1)!=0){expected.Add("workbench");expected.Add("output");}
+            if((mask&2)!=0)expected.Add("reviews");
+            if((mask&4)!=0)expected.Add("audit");
+            if((mask&8)!=0){expected.Add("accounts");expected.Add("media-admin");expected.Add("media");}
+            if((mask&3)!=0)expected.Add("notifications");
             Assert(MainWindow.VisiblePages(outputMode,roles).SequenceEqual(expected),"Role navigation mask "+mask+" output "+outputMode);
         }
         var fitted=MainWindow.FitColumnWidths(900,[150,120,80],[0,1,2]);
@@ -42,6 +45,24 @@ internal static class Program
         Assert(actual.Capacity == "尚未读取" && actual.Details.Contains(actual.Device.DeviceInstanceId), "Unknown capacity and full device instance");
         var unknown = new MainWindow.BindingCandidateRow(actual.Device with { DeviceInstanceId = "unknown" });
         Assert(unknown.Vid == "未知" && unknown.Pid == "未知", "Invalid ID must not produce invented values");
+        var office = Guid.NewGuid();
+        var otherOffice = Guid.NewGuid();
+        var exportDisk = @"USB\VID_3535&PID_6300\819F32A7C030E663";
+        var ready = new ActiveBinding(office, exportDisk, "819F32A7C030E663", FileExport.MediaPolicy.MediaState.Available, null);
+        var inserted = new MediaObservation(exportDisk, "819F32A7C030E663", true, null);
+        Assert(MediaInsertionPolicy.Evaluate(otherOffice, ready, inserted) == InsertionDecision.AwaitApprovedClaim, "Cross-station claim");
+        Assert(MediaInsertionPolicy.Evaluate(Guid.Empty, ready, inserted) == InsertionDecision.Isolate, "Empty station isolates");
+        Assert(MediaInsertionPolicy.Evaluate(otherOffice, null, inserted) == InsertionDecision.Isolate, "Missing binding isolates");
+        Assert(MediaInsertionPolicy.Evaluate(otherOffice, ready, inserted with { HardwareSerial = "OTHER" }) == InsertionDecision.Isolate, "Serial mismatch isolates");
+        Assert(MediaInsertionPolicy.Evaluate(otherOffice, ready, inserted with { VerifiedExportDisk = false }) == InsertionDecision.Isolate, "Unverified disk isolates");
+        var loan = Guid.NewGuid();
+        var borrowed = ready with { StationId = office, State = FileExport.MediaPolicy.MediaState.CheckedOut, CheckoutId = loan };
+        Assert(MediaInsertionPolicy.Evaluate(otherOffice, borrowed, inserted with { ReinsertedAfterCheckoutId = loan }) == InsertionDecision.RequestReturnCleaning, "Cross-station return");
+        var ordinary = @"USB\VID_0781&PID_5581\ORDINARYSTICK";
+        Assert(ExportDeviceIdentity.TryParse(exportDisk, out var vid, out var pid, out var serial) && vid == "3535" && pid == "6300" && serial == "819F32A7C030E663", "Export instance parse");
+        Assert(!ExportDeviceIdentity.TargetExposesOrdinaryDisk(exportDisk, [ordinary]), "Another USB disk stays usable");
+        Assert(ExportDeviceIdentity.TargetExposesOrdinaryDisk(exportDisk, [ordinary, exportDisk]), "The export disk's own volume is refused");
+        Assert(ExportDeviceIdentity.TargetExposesOrdinaryDisk("not-a-device", []), "Missing device policy is refused");
 
         var ink = (SolidColorBrush)app.FindResource("Ink");
         var muted = (SolidColorBrush)app.FindResource("Muted");

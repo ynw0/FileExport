@@ -252,7 +252,7 @@ internal sealed partial class MainWindow
                 }
                 binding = id;
                 current.Text = $"当前专用盘 {parts[1]}";
-                if (bindButton is not null) { bindButton.Content = "修改绑定介质"; bindButton.IsEnabled = true; }
+                if (bindButton is not null) { bindButton.Content = "绑定介质"; bindButton.IsEnabled = true; }
                 if (releaseButton is not null) releaseButton.IsEnabled = true;
                 bindingState.Text = await Gateway.StationAsync(new { action = "Status" });
                 if (bindingState.Text.StartsWith("归还清理中", StringComparison.Ordinal))
@@ -277,7 +277,7 @@ internal sealed partial class MainWindow
             try
             {
                 result = await Gateway.StationAsync(new {
-                    action = "Bind", token = api.Token, bindingId = binding,
+                    action = "Bind", token = api.Token,
                     selection.Device.DeviceInstanceId, selection.Device.HardwareSerial,
                     selection.Device.CapacityBytes, fileSystem = selection.FileSystem, confirmFormat = true, reportProgress = true
                 }, (completed, message) =>

@@ -57,6 +57,7 @@ internal sealed class UsbProvisioningWorker(ILogger<UsbProvisioningWorker> logge
                 try
                 {
                     if (request?.Action == "Configure") UsbProvisioning.Configure(request.DeviceInstanceId);
+                    else if (request?.Action == "Stage") UsbProvisioning.StageRegistered(request.DeviceInstanceId);
                     else if (request?.Action == "Quarantine") UsbProvisioning.Quarantine(request.DeviceInstanceId);
                     else if (request is { Action: "Eject", Hub: { Length: > 0 } hub, Port: > 0 })
                         UsbProvisioning.Eject(request.DeviceInstanceId, hub, request.Port, station);
@@ -83,6 +84,7 @@ internal sealed class UsbProvisioningWorker(ILogger<UsbProvisioningWorker> logge
 internal static class UsbProvisioningClient
 {
     internal static Task ConfigureAsync(string instance, CancellationToken ct) => SendAsync("Configure", instance, ct);
+    internal static Task StageAsync(string instance, CancellationToken ct) => SendAsync("Stage", instance, ct);
     internal static Task QuarantineAsync(string instance, CancellationToken ct) => SendAsync("Quarantine", instance, ct);
 
     internal static Task EjectAsync(string instance, string hub, uint port, CancellationToken ct) =>

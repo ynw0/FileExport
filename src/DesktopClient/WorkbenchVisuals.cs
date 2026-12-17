@@ -8,25 +8,17 @@ namespace FileExport.DesktopClient;
 
 internal sealed partial class MainWindow
 {
-    // Desktop navigation follows the existing server role grants; role combinations are additive.
+    // 通用版本在同一个客户端里完成申请、审批和写盘。output 只保留给窗口标题，不再拆出独立输出端。
     internal static string[] VisiblePages(bool output, IEnumerable<string> roles)
     {
+        _ = output;
         var set = roles.ToHashSet(StringComparer.Ordinal);
         var pages = new List<string>();
-        if (output)
-        {
-            if (set.Contains("Applicant")) pages.Add("output");
-            if (set.Contains("Admin")) pages.Add("media");
-            if (set.Contains("Auditor")) pages.Add("audit");
-        }
-        else
-        {
-            if (set.Contains("Applicant")) pages.Add("workbench");
-            if (set.Contains("Approver")) pages.Add("reviews");
-            if (set.Contains("Auditor")) pages.Add("audit");
-            if (set.Contains("Admin")) { pages.Add("accounts"); pages.Add("media-admin"); }
-            if (set.Contains("Applicant") || set.Contains("Approver")) pages.Add("notifications");
-        }
+        if (set.Contains("Applicant")) { pages.Add("workbench"); pages.Add("output"); }
+        if (set.Contains("Approver")) pages.Add("reviews");
+        if (set.Contains("Auditor")) pages.Add("audit");
+        if (set.Contains("Admin")) { pages.Add("accounts"); pages.Add("media-admin"); pages.Add("media"); }
+        if (set.Contains("Applicant") || set.Contains("Approver")) pages.Add("notifications");
         return pages.ToArray();
     }
 

@@ -35,13 +35,18 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
             return Results.Conflict("输出机正在配置介质，暂不能领取。");
 
         await using var current = connection.Command(tx, """
-            SELECT device_instance,hardware_serial,state,checkout_id FROM media_binding
-            WHERE id=$1 AND station_id=$2 AND released_at IS NULL FOR UPDATE
-            """, input.BindingId, station.Id);
+            SELECT b.station_id,b.device_instance,b.hardware_serial,b.state,b.checkout_id FROM media_binding b
+            WHERE b.id=$1 AND b.released_at IS NULL
+            AND EXISTS (
+                SELECT 1 FROM export_device d WHERE d.enabled
+                AND upper(d.device_instance)=upper(b.device_instance)
+                AND upper(d.hardware_serial)=upper(b.hardware_serial))
+            FOR UPDATE
+            """, input.BindingId);
         await using var reader = await current.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return Results.Conflict("未找到有效绑定。");
-        var binding = new ActiveBinding(station.Id, reader.GetString(0), reader.GetString(1),
-            Enum.Parse<MediaState>(reader.GetString(2)), reader.IsDBNull(3) ? null : reader.GetGuid(3));
+        var binding = new ActiveBinding(reader.GetGuid(0), reader.GetString(1), reader.GetString(2),
+            Enum.Parse<MediaState>(reader.GetString(3)), reader.IsDBNull(4) ? null : reader.GetGuid(4));
         await reader.DisposeAsync();
         if (MediaInsertionPolicy.Evaluate(station.Id, binding,
             new(input.DeviceInstanceId, input.HardwareSerial, true, null)) != InsertionDecision.AwaitApprovedClaim)
@@ -59,7 +64,8 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
             ON CONFLICT(id) DO NOTHING
             """, input.JobId, input.RequestId, input.BindingId, station.Id, actor.Id);
         if (await create.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("领取任务编号已被使用。");
-        await using var update = connection.Command(tx, "UPDATE media_binding SET state='Writing' WHERE id=$1", input.BindingId);
+        await using var update = connection.Command(tx,
+            "UPDATE media_binding SET state='Writing', station_id=$2 WHERE id=$1", input.BindingId, station.Id);
         await update.ExecuteNonQueryAsync(ct);
         await AuditAsync(connection, tx, input.JobId, "Writing", ct);
         await using var manifest = connection.Command(tx, """
@@ -232,7 +238,7 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
         if (!await LockStationAsync(connection, tx, station, ct)) return Results.StatusCode(403);
-        var delivery = await ReadDeliveryAsync(connection, tx, station, job, ct);
+        var delivery = await ReadDeliveryForReturnAsync(connection, tx, job, ct);
         if (delivery is not { State: "Delivered" } || delivery.BindingId != input.BindingId)
             return Results.NotFound();
 
@@ -240,12 +246,12 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         {
             await using var begin = connection.Command(tx, """
                 WITH changed AS (
-                    UPDATE media_binding SET state='Cleaning' WHERE id=$1 AND checkout_id=$2 AND state='CheckedOut'
+                    UPDATE media_binding SET state='Cleaning', station_id=$5 WHERE id=$1 AND checkout_id=$2 AND state='CheckedOut'
                     AND upper(device_instance COLLATE "C")=upper($3 COLLATE "C") AND hardware_serial=$4
                     RETURNING id
                 )
                 INSERT INTO media_return(id) SELECT $2 FROM changed
-                """, input.BindingId, job, input.DeviceInstanceId, input.HardwareSerial);
+                """, input.BindingId, job, input.DeviceInstanceId, input.HardwareSerial, station.Id);
             if (await begin.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("当前盘或借出周期无法进入清理。");
         }
         else if (input.Action is "Cleaned" or "Failed")
@@ -280,6 +286,20 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         await using var command = connection.Command(tx,
             "SELECT 1 FROM station WHERE id=$1 AND certificate_sha256=$2 AND enabled FOR UPDATE", station.Id, station.Fingerprint);
         return await command.ExecuteScalarAsync(ct) is not null;
+    }
+
+    private static async Task<DeliveryRow?> ReadDeliveryForReturnAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        Guid job, CancellationToken ct)
+    {
+        await using var command = connection.Command(tx,
+            """
+            SELECT request_id,binding_id,state,physical_write_started_at IS NOT NULL,eject_authorized_at IS NOT NULL
+            FROM delivery WHERE id=$1 FOR UPDATE
+            """, job);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct)
+            ? new(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetBoolean(3), reader.GetBoolean(4))
+            : null;
     }
 
     private static async Task<DeliveryRow?> ReadDeliveryAsync(NpgsqlConnection connection, NpgsqlTransaction tx,

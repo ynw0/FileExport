@@ -197,10 +197,13 @@ function Confirm-FileExportStationSeen {
     finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
 }
 
-function Assert-FileExportUsbDisabled {
+function Assert-OrdinaryUsbStorageEnabled {
+    # 通用版本保留普通 USB 存储驱动，其他 U 盘继续由终端安全软件管理。
     foreach ($service in @('USBSTOR','UASPStor')) {
-        if ((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$service" -Name Start).Start -ne 4) {
-            throw "USB 防护未生效：$service。请拔出移动存储设备并在专用测试机重新配置。"
+        $path = "HKLM:\SYSTEM\CurrentControlSet\Services\$service"
+        if (!(Test-Path -LiteralPath $path)) { continue }
+        if ((Get-ItemProperty -LiteralPath $path -Name Start).Start -eq 4) {
+            throw "通用 U 盘版本不能在已禁用 $service 的电脑上安装。请先恢复该驱动。"
         }
     }
 }
@@ -231,8 +234,7 @@ if ($retained) {
     if (!(Test-ServicePresent $scanService)) {
         Register-VirtualService $scanService $server ('scan --config "{0}"' -f $scanConfig)
     }
-    # 每次恢复都重新禁用普通 USB 存储。服务已存在时注册脚本不会再执行。
-    & (Join-Path $PSScriptRoot 'Set-FileExportUsbPolicy.ps1')
+    Assert-OrdinaryUsbStorageEnabled
     if (!(Test-ServicePresent $stationService)) {
         & icacls.exe (Split-Path -Parent $station) '/setowner' '*S-1-5-32-544' '/T' '/Q' | Out-Null
         if ($LASTEXITCODE -ne 0) { throw '无法设置输出服务目录所有者。' }
@@ -254,7 +256,7 @@ if ($retained) {
     }
     Wait-FileExportHttpsReady $uri
     Confirm-FileExportStationSeen $psql (Get-MigrationSecret) $retainedStationId
-    Assert-FileExportUsbDisabled
+    Assert-OrdinaryUsbStorageEnabled
     Remove-Item -LiteralPath $stationConfig -Force
     exit 0
 }
@@ -492,5 +494,5 @@ Set-SetupPhase 'station-authentication'
 # 公开的健康检查不能证明输出站证书可用，再用数据库里的最近心跳确认。
 Confirm-FileExportStationSeen $psql $dbSecret $machine
 Set-SetupPhase 'usb-policy-verification'
-Assert-FileExportUsbDisabled
+Assert-OrdinaryUsbStorageEnabled
 if ($transcriptStarted) { Stop-Transcript | Out-Null }

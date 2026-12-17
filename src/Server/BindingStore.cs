@@ -18,10 +18,16 @@ internal sealed class BindingStore(NpgsqlDataSource database)
             WHERE u.id=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
             """, admin);
         if (await actor.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
-        var current = await ReadCurrentAsync(connection, tx, stationId, ct);
-        if (current?.BindingId != input.PreviousBindingId ||
-            current is { Binding.State: not MediaState.Available } || current?.Binding.CheckoutId is not null)
-            return Results.Conflict("当前介质尚不可更换。");
+        if (!ExportDeviceIdentity.TryParse(input.DeviceInstanceId, out _, out _, out var identity) ||
+            !identity.Equals(input.HardwareSerial, StringComparison.OrdinalIgnoreCase))
+            return Results.Conflict("专用盘实例与硬件序列号不一致。");
+        if (input.PreviousBindingId is Guid replacing)
+        {
+            var current = await ReadCurrentAsync(connection, tx, stationId, ct);
+            if (current?.BindingId != replacing ||
+                current is { Binding.State: not MediaState.Available } || current?.Binding.CheckoutId is not null)
+                return Results.Conflict("当前介质尚不可更换。");
+        }
 
         // 所有新绑定必须先占用配置资格；同一序列号的并发配置由唯一索引裁决。
         await using var existing = Command(connection, tx, """
@@ -143,12 +149,13 @@ internal sealed class BindingStore(NpgsqlDataSource database)
             return await previous.ExecuteScalarAsync(ct) is null ? Results.NotFound() : Results.NoContent();
         }
 
-        if (current?.BindingId != (request?.PreviousBindingId ?? releaseId))
+        var retiring = request?.PreviousBindingId ?? releaseId;
+        if (retiring is Guid && current?.BindingId != retiring)
             return Results.Conflict("绑定已变更，请刷新当前绑定。");
 
         try
         {
-            if (current is not null)
+            if (retiring is Guid && current is not null)
             {
                 // 将状态判断放进 UPDATE，避免与正在领取或借出的介质交错。
                 await using var release = Command(connection, transaction, """
@@ -166,11 +173,15 @@ internal sealed class BindingStore(NpgsqlDataSource database)
                 return Results.NoContent();
             }
 
+            if (!ExportDeviceIdentity.TryParse(request.DeviceInstanceId, out var vid, out var pid, out var serial) ||
+                !serial.Equals(request.HardwareSerial, StringComparison.OrdinalIgnoreCase))
+                return Results.Conflict("专用盘实例与硬件序列号不一致。");
             await using var insert = Command(connection, transaction, """
                 INSERT INTO media_binding(id,station_id,asset_tag,device_instance,hardware_serial,state,file_system)
                 VALUES ($1,$2,$3,$4,$5,'Available',$6)
                 """, request.BindingId, stationId, request.AssetTag, request.DeviceInstanceId, request.HardwareSerial, request.FileSystem);
             await insert.ExecuteNonQueryAsync(ct);
+            await SaveExportDeviceAsync(connection, transaction, request.AssetTag, serial, request.DeviceInstanceId, vid, pid, ct);
             await AuditAsync(connection, transaction, request.BindingId, admin.Value, "Bind", ct);
             await using var complete = Command(connection, transaction, """
                 UPDATE media_preparation SET state='Complete', completed_at=clock_timestamp(), capacity_bytes=$2, finished_by=$3 WHERE id=$1
@@ -204,12 +215,69 @@ internal sealed class BindingStore(NpgsqlDataSource database)
         return Results.Ok(await available.ExecuteScalarAsync(ct));
     }
 
+    internal async Task<IResult> ReadObservedAsync(Guid stationId, HttpContext http, string? deviceInstance, string? hardwareSerial)
+    {
+        if (deviceInstance is not { Length: > 0 } || hardwareSerial is not { Length: > 0 })
+            return Results.BadRequest();
+        var ct = http.RequestAborted;
+        if (!http.Request.IsHttps) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        var fingerprint = await StationCertificate.GetFingerprintAsync(http, ct);
+        if (fingerprint is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var station = Command(connection, null,
+            "SELECT 1 FROM station WHERE id=$1 AND certificate_sha256=$2 AND enabled", stationId, fingerprint);
+        if (await station.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+        await using var command = Command(connection, null, """
+            SELECT id,asset_tag,station_id,device_instance,hardware_serial,state,checkout_id,file_system FROM media_binding
+            WHERE released_at IS NULL AND upper(device_instance)=upper($1) AND upper(hardware_serial)=upper($2)
+            """, deviceInstance, hardwareSerial);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return Results.NotFound();
+        var binding = new ActiveBinding(reader.GetGuid(2), reader.GetString(3), reader.GetString(4),
+            Enum.Parse<MediaState>(reader.GetString(5)), reader.IsDBNull(6) ? null : reader.GetGuid(6));
+        return Results.Ok(new BindingView(reader.GetGuid(0), reader.GetString(1), binding, reader.GetString(7)));
+    }
+
+    internal async Task<IResult> ListExportDevicesAsync(Guid stationId, HttpContext http)
+    {
+        var ct = http.RequestAborted;
+        if (!http.Request.IsHttps) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        var fingerprint = await StationCertificate.GetFingerprintAsync(http, ct);
+        if (fingerprint is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var station = Command(connection, null,
+            "SELECT 1 FROM station WHERE id=$1 AND certificate_sha256=$2 AND enabled", stationId, fingerprint);
+        if (await station.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+        await using var devices = Command(connection, null,
+            "SELECT device_instance FROM export_device WHERE enabled ORDER BY registered_at");
+        var items = new List<string>();
+        await using var reader = await devices.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) items.Add(reader.GetString(0));
+        return Results.Ok(items);
+    }
+
+    private static async Task SaveExportDeviceAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        string asset, string serial, string instance, string vid, string pid, CancellationToken ct)
+    {
+        await using var update = Command(connection, transaction, """
+            UPDATE export_device SET enabled=true, asset_tag=$2, device_instance=$3, vid=$4, pid=$5
+            WHERE upper(hardware_serial)=upper($1)
+            """, serial, asset, instance, vid, pid);
+        if (await update.ExecuteNonQueryAsync(ct) > 0) return;
+        await using var insert = Command(connection, transaction, """
+            INSERT INTO export_device(id,asset_tag,hardware_serial,device_instance,vid,pid)
+            VALUES ($1,$2,$3,$4,$5,$6)
+            """, Guid.NewGuid(), asset, serial, instance, vid, pid);
+        await insert.ExecuteNonQueryAsync(ct);
+    }
+
     private static async Task<BindingView?> ReadCurrentAsync(NpgsqlConnection connection,
         NpgsqlTransaction transaction, Guid stationId, CancellationToken ct)
     {
         await using var command = Command(connection, transaction, """
             SELECT id,asset_tag,device_instance,hardware_serial,state,checkout_id,file_system FROM media_binding
             WHERE station_id=$1 AND released_at IS NULL
+            ORDER BY bound_at DESC LIMIT 1
             """, stationId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
