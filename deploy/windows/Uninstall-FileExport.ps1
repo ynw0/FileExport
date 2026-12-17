@@ -1,6 +1,10 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$AppDir)
 $ErrorActionPreference = 'Stop'
+$consoleEncoding = [Text.UTF8Encoding]::new($false)
+$errorWriter = [IO.StreamWriter]::new([Console]::OpenStandardError(), $consoleEncoding, 1024, $true)
+$errorWriter.AutoFlush = $true
+[Console]::SetError($errorWriter)
 $AppDir = [IO.Path]::GetFullPath($AppDir).TrimEnd('\')
 $root = Join-Path $env:ProgramData 'FileExportVM'
 $pgHome = Join-Path $env:ProgramFiles 'FileExportVM-PostgreSQL'
@@ -93,6 +97,12 @@ try {
         if ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "专属目录被重定向，未执行卸载：$path"
         }
+    }
+    # Cert: is registered by the Security module, which is not always auto-loaded
+    # in a fresh noninteractive Windows PowerShell process.
+    Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+    if (!(Get-PSDrive -Name Cert -ErrorAction SilentlyContinue)) {
+        New-PSDrive -Name Cert -PSProvider Certificate -Root '\' -Scope Script | Out-Null
     }
     $serverExe=Join-Path $AppDir 'server\Server.exe'
     $stationExe=Join-Path $AppDir 'station\StationService.exe'

@@ -20,9 +20,6 @@ jobs:
       - run: dotnet run --project tests/MediaFileSystems.Tests/MediaFileSystems.Tests.csproj -c Release --no-build
       - run: dotnet run --project tests/StationTls.Tests/StationTls.Tests.csproj -c Release --no-build
       - run: dotnet run --project tests/DesktopClient.Tests/DesktopClient.Tests.csproj -c Release --no-build
-      - name: Verify complete uninstall script and isolated cleanup
-        shell: pwsh
-        run: ./tests/fixtures/uninstall-cleanup.ps1
       - name: Verify browser script syntax
         run: node --check src/Server/wwwroot/admin.js
       - name: Verify in-place desktop upgrade and file inventory
@@ -46,6 +43,14 @@ jobs:
           if ($record.files -contains 'desktop\shared.dll' -or $record.files -notcontains 'desktop\client.dll' -or
               [IO.File]::ReadAllText("$app\desktop\client.dll") -ne 'new' -or
               [IO.File]::ReadAllText("$app\settings.json") -ne 'custom') { throw 'Invalid incremental update' }
+  uninstall-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify complete uninstall script and isolated cleanup
+        shell: pwsh
+        run: ./tests/fixtures/uninstall-cleanup.ps1
   scan-database:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -94,7 +99,7 @@ jobs:
         run: ./tests/fixtures/uninstall-cleanup.ps1 -PostgreSqlInstaller (Resolve-Path ./postgresql.exe).Path
   test-installer:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release]'))
-    needs: [build-and-test, scan-database]
+    needs: [build-and-test, scan-database, uninstall-windows]
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

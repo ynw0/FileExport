@@ -56,7 +56,7 @@ function Invoke-Helper([string]$Target){
     $out=Join-Path $stageRoot 'helper-stdout.txt'
     $err=Join-Path $stageRoot 'helper-stderr.txt'
     $job=Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $helper),'-AppDir',('"{0}"' -f $Target)) -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
-    Get-Content -LiteralPath $out,$err | Write-Host
+    Get-Content -LiteralPath $out,$err -Encoding utf8 | Write-Host
     return $job.ExitCode
 }
 function Assert-Exists([string]$Path){ if(!(Test-Path -LiteralPath $Path)){throw "Expected retained: $Path"} }
