@@ -286,6 +286,13 @@ try {
     foreach ($key in @($deviceKey,$usbKey,'HKLM:\SOFTWARE\FileExport','HKLM:\SOFTWARE\WOW6432Node\FileExport')) {
         if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
     }
+    # Verify the main product-owned locations before reporting success.
+    foreach ($path in @($root,$pgHome,$diagnostics,(Join-Path $AppDir 'desktop'),(Join-Path $AppDir 'server'),(Join-Path $AppDir 'station'))) {
+        if (Test-Path -LiteralPath $path) { throw "卸载后仍存在目录：$path" }
+    }
+    foreach ($name in $servicePaths.Keys) {
+        if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "卸载后仍存在服务：$name" }
+    }
     if ($restart) { exit 3010 }
     exit 0
 } catch {
