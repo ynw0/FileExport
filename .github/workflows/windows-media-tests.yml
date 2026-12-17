@@ -180,7 +180,7 @@ jobs:
           if ($tags -contains $tag) {
             gh release upload $tag ./dist/FileExport-Setup-x64-0.2.19.exe ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag ./dist/FileExport-Setup-x64-0.2.19.exe ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'FileExport 0.2.19 Windows x64' --notes 'Windows x64 完整测试安装包。包含三端 UI 及彻底卸载功能；主动卸载会删除本机专属数据库和文件，不保留备份。安装器检测到旧版时就地更新变化文件并保留数据库；请先在测试环境验证。真实 U 盘快速插拔、安全弹出及重启恢复仍需实机验收。' --prerelease
+            gh release create $tag ./dist/FileExport-Setup-x64-0.2.19.exe ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title 'FileExport 0.2.19 Windows x64' --notes 'Windows x64 完整测试安装包。卸载向导可选保留数据或彻底删除；静默卸载默认保留，彻底删除需加 /PURGEDATA。保留后再次安装单机验收会恢复数据库和服务。覆盖升级仍就地更新并保留数据库。请先在测试环境验证。真实 U 盘快速插拔、安全弹出及重启恢复仍需实机验收。' --prerelease
           }
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release 发布失败' }
 

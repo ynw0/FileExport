@@ -110,6 +110,22 @@ try {
     }
     $serverExe=Join-Path $AppDir 'server\Server.exe'
     $stationExe=Join-Path $AppDir 'station\StationService.exe'
+    # 只在本安装包含服务端或输出端时要求整套业务数据。办公端保留配置不依赖本机数据库。
+    $vmInstall = (Test-Path -LiteralPath $serverExe -PathType Leaf) -or (Test-Path -LiteralPath $stationExe -PathType Leaf)
+    if ($KeepData -and $vmInstall) {
+        foreach ($required in @(
+            (Join-Path $root 'api.json'),
+            (Join-Path $root 'scan.json'),
+            (Join-Path $root 'migration.dpapi'),
+            (Join-Path $root 'postgres\PG_VERSION'),
+            (Join-Path $pgHome 'bin\pg_ctl.exe'),
+            (Join-Path $AppDir 'station\appsettings.json')
+        )) {
+            if (!(Test-Path -LiteralPath $required -PathType Leaf)) {
+                throw "保留的数据不完整，未继续卸载：$required。请改用彻底删除。"
+            }
+        }
+    }
     $servicePaths=[ordered]@{
         FileExportStation=$stationExe
         FileExportUsbProvisioner=$stationExe
@@ -123,7 +139,10 @@ try {
     $desktop = Join-Path $AppDir 'desktop\DesktopClient.exe'
     foreach ($process in Get-Process -Name DesktopClient -ErrorAction SilentlyContinue) {
         try {
-            if ($process.Path -ieq $desktop) {
+            $image = $null
+            $readable = $true
+            try { $image = $process.Path } catch { $readable = $false }
+            if ($readable -and $image -ieq $desktop) {
                 $process.CloseMainWindow() | Out-Null
                 if (!$process.WaitForExit(3000)) { $process.Kill(); $process.WaitForExit(10000) | Out-Null }
                 if (!$process.HasExited) { throw '无法关闭文件外发客户端。' }
@@ -185,11 +204,9 @@ try {
 
     if ($KeepData) {
         # Retain the dedicated database engine and its data together for reinstall.
-        if (Test-Path -LiteralPath $stationExe) {
-            $settings=Join-Path $AppDir 'station\appsettings.json'
-            if (Test-Path -LiteralPath $settings) {
-                Copy-Item -LiteralPath $settings -Destination (Join-Path $root 'retained-station.json') -Force
-            }
+        $settings=Join-Path $AppDir 'station\appsettings.json'
+        if (Test-Path -LiteralPath $settings -PathType Leaf) {
+            Copy-Item -LiteralPath $settings -Destination (Join-Path $root 'retained-station.json') -Force
         }
         foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
         foreach ($path in @($diagnostics,(Join-Path $AppDir 'desktop'),(Join-Path $AppDir 'server'),(Join-Path $AppDir 'station'),(Join-Path $AppDir 'upgrade-history'))) {
@@ -197,6 +214,22 @@ try {
         }
         foreach ($key in @($deviceKey,$usbKey)) {
             if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
+        }
+        foreach ($name in $servicePaths.Keys) {
+            $left=Get-Service -Name $name -ErrorAction SilentlyContinue
+            if ($left) { $left.Dispose(); throw "卸载后仍存在服务：$name" }
+        }
+        if ($vmInstall) {
+            foreach ($required in @(
+                (Join-Path $root 'api.json'),
+                (Join-Path $root 'scan.json'),
+                (Join-Path $root 'migration.dpapi'),
+                (Join-Path $root 'retained-station.json'),
+                (Join-Path $root 'postgres\PG_VERSION'),
+                (Join-Path $pgHome 'bin\pg_ctl.exe')
+            )) {
+                if (!(Test-Path -LiteralPath $required -PathType Leaf)) { throw "保留数据时丢失：$required" }
+            }
         }
         if ($restart) { exit 3010 }
         exit 0
@@ -207,9 +240,18 @@ try {
     if (Test-Path -LiteralPath $pgUninstaller -PathType Leaf) {
         Assert-NoRedirectedParent $pgUninstaller
         if ((Get-Item -LiteralPath $pgUninstaller -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '专用 PostgreSQL 卸载程序被重定向。' }
-        $process=Start-Process -FilePath $pgUninstaller -ArgumentList @('--mode','unattended','--unattendedmodeui','none') -Wait -PassThru -WindowStyle Hidden
-        if ($process.ExitCode -eq 3010) { $restart=$true }
-        elseif ($process.ExitCode -ne 0) { throw "专用 PostgreSQL 卸载失败，退出码 $($process.ExitCode)。" }
+        $start=[Diagnostics.ProcessStartInfo]::new()
+        $start.FileName=$pgUninstaller
+        $start.Arguments='--mode unattended --unattendedmodeui none'
+        $start.UseShellExecute=$false
+        $start.CreateNoWindow=$true
+        $process=[Diagnostics.Process]::Start($start)
+        if ($null -eq $process) { throw '无法启动专用 PostgreSQL 卸载程序。' }
+        try {
+            $process.WaitForExit()
+            if ($process.ExitCode -eq 3010) { $restart=$true }
+            elseif ($process.ExitCode -ne 0) { throw "专用 PostgreSQL 卸载失败，退出码 $($process.ExitCode)。" }
+        } finally { $process.Dispose() }
     }
     foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
 

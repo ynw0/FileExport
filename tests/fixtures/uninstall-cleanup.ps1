@@ -97,22 +97,24 @@ if($PostgreSqlInstaller){
     ),[Text.UTF8Encoding]::new($false))
     try{
         $pgTrace=Join-Path $stageRoot 'postgres-install-trace.txt'
-        $pgInstall=Start-Process -FilePath $PostgreSqlInstaller -ArgumentList @(
-            '--mode','unattended','--unattendedmodeui','none',
-            '--prefix',('"{0}"' -f $pgHome),'--datadir',('"{0}"' -f (Join-Path $vmData 'postgres')),
-            '--serverport','55432','--servicename','FileExportVM-PostgreSQL',
-            '--superaccount','postgres','--superpassword',$secret,
-            '--serviceaccount','"NT AUTHORITY\NetworkService"','--enable_acledit','1',
-            '--disable-components','pgAdmin,stackbuilder','--create_shortcuts','0',
-            '--debugtrace',('"{0}"' -f $pgTrace)
-        ) -Wait -PassThru
-        if($pgInstall.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $pgHome 'bin\psql.exe') -PathType Leaf)){
-            Write-Host "Dedicated PostgreSQL installer exit code: $($pgInstall.ExitCode); expected location: $pgHome"
+        # 与 Install-FileExportVm.ps1 相同：整段命令行交给进程，避免 PowerShell 7 把选项文件路径再加一层引号。
+        $pgArguments="--mode unattended --unattendedmodeui none --optionfile `"$options`" --debugtrace `"$pgTrace`""
+        Write-Host "PostgreSQL installer arguments: $pgArguments"
+        $pgStart=[Diagnostics.ProcessStartInfo]::new()
+        $pgStart.FileName=$PostgreSqlInstaller
+        $pgStart.Arguments=$pgArguments
+        $pgStart.UseShellExecute=$false
+        $pgStart.CreateNoWindow=$true
+        $pgInstall=[Diagnostics.Process]::Start($pgStart)
+        if($null -eq $pgInstall){throw 'Dedicated PostgreSQL installer did not start'}
+        try { $pgInstall.WaitForExit(); $pgExit=$pgInstall.ExitCode } finally { $pgInstall.Dispose() }
+        if($pgExit -ne 0 -or !(Test-Path -LiteralPath (Join-Path $pgHome 'bin\psql.exe') -PathType Leaf) -or !(Get-Service -Name FileExportVM-PostgreSQL -ErrorAction SilentlyContinue)){
+            Write-Host "Dedicated PostgreSQL installer exit code: $pgExit; expected location: $pgHome"
             Get-ChildItem -LiteralPath $env:ProgramFiles -Directory | Where-Object {$_.Name -match 'postgres'} | Select-Object -ExpandProperty FullName | Write-Host
             Get-Service | Where-Object {$_.Name -match 'postgres'} | Select-Object Name,Status | Out-String | Write-Host
             if(Test-Path -LiteralPath $pgTrace){
                 # Do not publish the entire EDB trace, which can contain connection secrets.
-                Get-Content -LiteralPath $pgTrace | Where-Object {$_ -match 'error|fail|prefix|datadir|service.?name' -and $_ -notmatch 'password|secret|optionfile'} | ForEach-Object {$_.Replace($secret,'[redacted]')} | Select-Object -Last 25 | Write-Host
+                Get-Content -LiteralPath $pgTrace | Where-Object {$_ -match 'error|fail|prefix|datadir|service.?name|optionfile' -and $_ -notmatch 'password|secret|errorDump'} | ForEach-Object {$_.Replace($secret,'[redacted]')} | Select-Object -Last 25 | Write-Host
             }
             throw 'Dedicated PostgreSQL installer did not create the expected database instance.'
         }
