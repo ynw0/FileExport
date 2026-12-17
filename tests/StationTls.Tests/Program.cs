@@ -83,26 +83,32 @@ try
 }
 finally { File.Delete(htmlFile); }
 
-var textTest = Path.GetTempFileName();
+var textDirectory = Path.Combine(Path.GetTempPath(), "fileexport-text-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(textDirectory);
 try
 {
     var tools = new DocumentTools(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
-    foreach (var extension in new[] { ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".tsv", ".json", ".xml", ".py", ".cs", ".cpp", ".sh", ".js", ".kt", ".swift", ".vhdl", ".cu", ".psm1", ".glsl" })
+    foreach (var extension in new[] { ".md", ".log", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".sql", ".tsv", ".json", ".xml", ".py", ".java", ".c", ".cs", ".cpp", ".sh", ".js", ".kt", ".swift", ".vhdl", ".cu", ".psm1", ".glsl" })
     {
         string content = extension switch
         {
             ".json" => """{"tag":"\u673A\u5BC6"}""",
             ".xml" => "<root>&#x673A;&#x5BC6;</root>",
-            _ => "机密"
+            _ => "机密\nprint('ok')"
         };
+        var textTest = Path.Combine(textDirectory, "sample" + extension);
+        var preview = Path.Combine(textDirectory, extension.TrimStart('.'));
+        Directory.CreateDirectory(preview);
         await File.WriteAllTextAsync(textTest, content);
-        var scan = await ContentInspection.ScanAsync(textTest, "test" + extension, Path.GetTempPath(), tools, CancellationToken.None);
+        var scan = await ContentInspection.ScanAsync(textTest, "test" + extension, preview, tools, CancellationToken.None);
         if (scan.IncompleteReason is not null || !scan.Findings.Any(f => f.Marker == "机密"))
             throw new Exception("Text format detection failed: " + extension);
+        if (SourcePreview.IsCode(extension) && (scan.Pages < 1 || !File.Exists(Path.Combine(preview, "1.image"))))
+            throw new Exception("Code preview was not rendered: " + extension);
     }
     Console.WriteLine("Extended text formats and escaped JSON/XML: PASS");
 }
-finally { File.Delete(textTest); }
+finally { Directory.Delete(textDirectory, true); }
 System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 foreach (var encoding in new[] { System.Text.Encoding.GetEncoding("GB18030"), System.Text.Encoding.Unicode, System.Text.Encoding.BigEndianUnicode })
 {

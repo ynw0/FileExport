@@ -55,7 +55,10 @@ internal static class ContentInspection
                     }
                     break;
                 case var textFormat when TextFormats.Contains(textFormat):
-                    using (var input = File.OpenRead(source)) InspectText(input, extension, "正文", preview, evidence);
+                    string body;
+                    using (var input = File.OpenRead(source)) body = InspectText(input, extension, "正文", preview, evidence);
+                    if (SourcePreview.IsCode(extension))
+                        pages = await SourcePreview.Render(body, name, previewDirectory, tools.Options.MaxPages, ct, report);
                     if(extension is ".csv" or ".tsv")
                     {
                         try { WorkbookPreview.WriteDelimited(source,extension,previewDirectory); }
@@ -292,7 +295,7 @@ internal static class ContentInspection
         }
     }
 
-    private static void InspectText(Stream input, string extension, string location, StringBuilder preview, FindingCollector evidence)
+    private static string InspectText(Stream input, string extension, string location, StringBuilder preview, FindingCollector evidence)
     {
         var text = ReadText(input, MaxText * 4);
         if (text.Length > MaxText - preview.Length) throw new InvalidDataException("文件正文超过检测预算。");
@@ -322,6 +325,7 @@ internal static class ContentInspection
                     AddMatches(xml.Value, decodedLocation, evidence);
             }
         }
+        return text;
     }
 
     private static void InspectJson(JsonElement element, string location, FindingCollector evidence)
