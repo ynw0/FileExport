@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.2.19"
+  #define AppVersion "0.2.20"
 #endif
 [Setup]
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
@@ -285,12 +285,24 @@ begin
   Result := True;
 end;
 
+var
+  UninstallFailure: String;
+
+procedure UninstallProgress(const S: String; const Error, FirstLine: Boolean);
+begin
+  Log(S);
+  if Pos('FILEEXPORT_PROGRESS: ', S) = 1 then begin
+    UninstallProgressForm.StatusLabel.Caption := Copy(S, 22, Length(S));
+    UninstallProgressForm.Update;
+  end;
+  if Error and (UninstallFailure = '') then UninstallFailure := S;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code, Index, Choice: Integer;
-  KeepData: Boolean;
+  KeepData, Started: Boolean;
   Script, Args, Failure: String;
-  Captured: TExecOutput;
 begin
   if CurUninstallStep <> usUninstall then Exit;
   KeepData := True;
@@ -315,18 +327,23 @@ begin
   Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + Script +
     '" -AppDir "' + ExpandConstant('{app}') + '"';
   if KeepData then Args := Args + ' -KeepData';
-  if not ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, Captured) then begin
+  UninstallFailure := '';
+  UninstallProgressForm.StatusLabel.Caption := '正在准备卸载…';
+  UninstallProgressForm.ProgressBar.Style := npbstMarquee;
+  UninstallProgressForm.Update;
+  try
+    Started := ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, @UninstallProgress);
+  finally
+    UninstallProgressForm.ProgressBar.Style := npbstNormal;
+  end;
+  if not Started then begin
     Log('Could not start complete uninstall helper.');
     SuppressibleMsgBox('无法启动彻底卸载程序。', mbError, MB_OK, IDOK);
     Abort;
   end;
   if (Code <> 0) and (Code <> 3010) then begin
-    Failure := '';
-    for Index := 0 to GetArrayLength(Captured.StdErr) - 1 do begin
-      Log(Captured.StdErr[Index]);
-      if Failure = '' then Failure := Captured.StdErr[Index];
-    end;
+    Failure := UninstallFailure;
     if Failure = '' then Failure := '清理程序退出码：' + IntToStr(Code);
     SuppressibleMsgBox('卸载尚未完成。请处理以下问题后重新卸载：' + #13#10 + Failure, mbError, MB_OK, IDOK);
     Abort;

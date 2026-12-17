@@ -20,7 +20,7 @@ $source=Join-Path $PSScriptRoot '../../deploy/windows'
 foreach($name in @('FileExportSetup.iss','Install-FileExportVm.ps1','Register-FileExportService.ps1','ServiceRegistration.ps1','WindowsServerIdentity.ps1','Set-FileExportUsbPolicy.ps1','Initialize-FileExportDiagnostics.ps1','Update-FileExport.ps1','Uninstall-FileExport.ps1')){
     Get-Content -LiteralPath (Join-Path $source $name) -Raw -Encoding UTF8 | Set-Content -LiteralPath (Join-Path $stage $name) -Encoding utf8BOM
 }
-Set-Content -LiteralPath (Join-Path $stage 'release.json') -Value '{"version":"0.2.19","postgresql":"17.12"}' -Encoding utf8BOM
+Set-Content -LiteralPath (Join-Path $stage 'release.json') -Value '{"version":"0.2.20","postgresql":"17.12"}' -Encoding utf8BOM
 Set-Content -LiteralPath (Join-Path $stageRoot '部署与设备接入.md') -Value 'fixture'
 $postgres=Join-Path $stageRoot 'postgresql.exe'; Set-Content -LiteralPath $postgres -Value 'fixture'
 foreach($component in @('desktop','server','station')){
@@ -33,9 +33,9 @@ foreach($bundle in @('LibreOffice','Tesseract','Poppler','Browser')){
     New-Item -ItemType Directory -Path $dir -Force|Out-Null
     Set-Content -LiteralPath (Join-Path $dir 'fixture.txt') -Value 'fixture'
 }
-& $compiler '/DAppVersion=0.2.19' "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$dist" (Join-Path $stage 'FileExportSetup.iss')
+& $compiler '/DAppVersion=0.2.20' "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$dist" (Join-Path $stage 'FileExportSetup.iss')
 if($LASTEXITCODE -ne 0){throw 'Uninstall test installer compile failed'}
-$exe=Join-Path $dist 'FileExport-Setup-x64-0.2.19.exe'
+$exe=Join-Path $dist 'FileExport-Setup-x64-0.2.20.exe'
 $testInstall=Join-Path $stageRoot 'installed'
 $install=Start-Process -FilePath $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TYPE=office',('/DIR="'+$testInstall+'"')) -Wait -PassThru
 if($install.ExitCode -ne 0){throw "Office install failed: $($install.ExitCode)"}
@@ -244,6 +244,9 @@ try {
     $locked= [IO.File]::Open($runtime,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
     try {
         if((Invoke-Helper $testInstall) -ne 1){throw 'Locked file cleanup did not report failure'}
+        if (!(Select-String -LiteralPath (Join-Path $stageRoot 'helper-stdout.txt') -SimpleMatch 'runtime-created.txt' -Quiet)) {
+            throw 'The locked file did not produce a retry progress event'
+        }
         Assert-Exists $helper
         Assert-Exists $uninstallKey
     } finally { $locked.Dispose() }
@@ -261,7 +264,18 @@ Write-Host 'PASS: USB driver policy restored; locked file failure retains uninst
 
 # Actual Inno uninstall must remove product data and leave unrelated paths/certs untouched.
 $log=Join-Path $stageRoot 'uninstall-test.log'
-$remove=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/PURGEDATA',('/LOG="'+$log+'"')) -Wait -PassThru
+$locked = [IO.File]::Open($runtime,'Open','Read','None')
+try {
+    $remove=Start-Process -FilePath $uninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/PURGEDATA',('/LOG="'+$log+'"')) -PassThru -WindowStyle Hidden
+    # 模拟短时占用，等到卸载程序开始重试后再放开文件。
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+        Start-Sleep -Milliseconds 250
+        $retry = (Test-Path -LiteralPath $log) -and (Select-String -LiteralPath $log -SimpleMatch 'runtime-created.txt' -Quiet)
+    } until ($retry -or [DateTime]::UtcNow -ge $deadline)
+} finally { $locked.Dispose() }
+if (!$retry) { throw 'No lock retry reported through the Inno progress callback' }
+$remove.WaitForExit()
 if($remove.ExitCode -notin @(0,3010)){Get-Content -LiteralPath $log | Write-Host; throw "Office uninstall failed: $($remove.ExitCode)"}
 foreach($path in $dirs+@($diagnostics,$runtime,$server,$helper,(Join-Path $testInstall 'tools'),$uninstallKey,$caMy,$caRoot,$ownPath)){
     Assert-Removed $path

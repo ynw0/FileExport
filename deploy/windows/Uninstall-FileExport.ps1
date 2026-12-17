@@ -8,6 +8,11 @@ $consoleEncoding = [Text.UTF8Encoding]::new($false)
 $errorWriter = [IO.StreamWriter]::new([Console]::OpenStandardError(), $consoleEncoding, 1024, $true)
 $errorWriter.AutoFlush = $true
 [Console]::SetError($errorWriter)
+$progressWriter = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), $consoleEncoding, 1024, $true)
+$progressWriter.AutoFlush = $true
+function Write-UninstallStage([string]$Text) {
+    $progressWriter.WriteLine("FILEEXPORT_PROGRESS: $Text")
+}
 $AppDir = [IO.Path]::GetFullPath($AppDir).TrimEnd('\')
 $root = Join-Path $env:ProgramData 'FileExportVM'
 $pgHome = Join-Path $env:ProgramFiles 'FileExportVM-PostgreSQL'
@@ -38,16 +43,36 @@ function Assert-NoRedirectedParent([string]$Path) {
 function Remove-ProductPath([string]$Path) {
     Assert-NoRedirectedParent $Path
     if (!(Test-Path -LiteralPath $Path)) { return }
-    $item = Get-Item -LiteralPath $Path -Force
-    if ($item.PSIsContainer) {
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            [IO.Directory]::Delete($item.FullName,$false)
-            return
-        }
-        foreach ($child in Get-ChildItem -LiteralPath $Path -Force) { Remove-ProductPath $child.FullName }
+    Remove-ProductEntry (Get-Item -LiteralPath $Path -Force)
+}
+
+function Remove-ProductEntry([IO.FileSystemInfo]$Item) {
+    # 只遍历已验证根目录下的普通目录，链接只删除链接自身。
+    $directory = $Item -is [IO.DirectoryInfo]
+    $link = $Item.Attributes -band [IO.FileAttributes]::ReparsePoint
+    if ($directory -and !$link) {
+        foreach ($child in $Item.GetFileSystemInfos()) { Remove-ProductEntry $child }
     }
-    Remove-Item -LiteralPath $Path -Force
-    if (Test-Path -LiteralPath $Path) { throw "无法删除：$Path" }
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            if (!$link -and ($Item.Attributes -band [IO.FileAttributes]::ReadOnly)) {
+                $Item.Attributes = $Item.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+            }
+            $Item.Delete()
+            return
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            $code = $cause.HResult -band 65535
+            if ($code -in 2,3) { return }
+            if ($code -notin 32,33) { throw }
+            if ($wait.Elapsed.TotalSeconds -ge 15) {
+                throw "文件持续被占用：$($Item.FullName)。请关闭占用程序后重试卸载。"
+            }
+            Write-UninstallStage "等待文件释放：$($Item.Name)（$([int]$wait.Elapsed.TotalSeconds) 秒）"
+            Start-Sleep -Milliseconds 500
+        }
+    }
 }
 function Assert-OwnedService([string]$Name,[string]$Exe) {
     $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
@@ -87,6 +112,7 @@ function Delete-OwnedService([string]$Name,[string]$Exe) {
 }
 
 try {
+    Write-UninstallStage '正在核对安装目录和服务…'
     # Require the registered installation; do not accept an arbitrary target directory.
     $installKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1'
     $installed = Get-ItemProperty -LiteralPath $installKey
@@ -135,6 +161,7 @@ try {
     }
     # Check all service paths before stopping processes or changing machine state.
     foreach ($name in $servicePaths.Keys) { Assert-OwnedService $name $servicePaths[$name] }
+    Write-UninstallStage '正在关闭客户端…'
     # Stop only executables belonging to this installation, including other login sessions.
     $desktop = Join-Path $AppDir 'desktop\DesktopClient.exe'
     foreach ($process in Get-Process -Name DesktopClient -ErrorAction SilentlyContinue) {
@@ -149,7 +176,11 @@ try {
             }
         } finally { $process.Dispose() }
     }
-    foreach ($name in $servicePaths.Keys) { Stop-OwnedService $name $servicePaths[$name] }
+    foreach ($name in $servicePaths.Keys) {
+        Write-UninstallStage "正在停止服务 $name…"
+        Stop-OwnedService $name $servicePaths[$name]
+    }
+    Write-UninstallStage '正在恢复 USB 设备配置…'
 
     # Find only device instances explicitly configured by FileExport.
     # Older installations can be recognized by our unique interface or exact service SID.
@@ -203,12 +234,14 @@ try {
     }
 
     if ($KeepData) {
+        Write-UninstallStage '正在保留数据库及服务配置…'
         # Retain the dedicated database engine and its data together for reinstall.
         $settings=Join-Path $AppDir 'station\appsettings.json'
         if (Test-Path -LiteralPath $settings -PathType Leaf) {
             Copy-Item -LiteralPath $settings -Destination (Join-Path $root 'retained-station.json') -Force
         }
         foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
+        Write-UninstallStage '正在删除程序文件，保留业务数据…'
         foreach ($path in @($diagnostics,(Join-Path $AppDir 'desktop'),(Join-Path $AppDir 'server'),(Join-Path $AppDir 'station'),(Join-Path $AppDir 'upgrade-history'))) {
             Remove-ProductPath $path
         }
@@ -240,21 +273,19 @@ try {
     if (Test-Path -LiteralPath $pgUninstaller -PathType Leaf) {
         Assert-NoRedirectedParent $pgUninstaller
         if ((Get-Item -LiteralPath $pgUninstaller -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '专用 PostgreSQL 卸载程序被重定向。' }
-        $start=[Diagnostics.ProcessStartInfo]::new()
-        $start.FileName=$pgUninstaller
-        $start.Arguments='--mode unattended --unattendedmodeui none'
-        $start.UseShellExecute=$false
-        $start.CreateNoWindow=$true
-        $process=[Diagnostics.Process]::Start($start)
-        if ($null -eq $process) { throw '无法启动专用 PostgreSQL 卸载程序。' }
+        Write-UninstallStage '正在卸载专用 PostgreSQL，等待数据库卸载程序退出…'
+        # 等待 EDB 启动器及其子进程全部退出，再处理残留目录。
+        $process = Start-Process -FilePath $pgUninstaller -ArgumentList @('--mode','unattended','--unattendedmodeui','none') -Wait -PassThru -WindowStyle Hidden
         try {
-            $process.WaitForExit()
             if ($process.ExitCode -eq 3010) { $restart=$true }
             elseif ($process.ExitCode -ne 0) { throw "专用 PostgreSQL 卸载失败，退出码 $($process.ExitCode)。" }
         } finally { $process.Dispose() }
     }
     foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
 
+    Write-UninstallStage '正在清理专用数据库程序目录…'
+    Remove-ProductPath $pgHome
+    Write-UninstallStage '正在清理证书和注册信息…'
     # Only the installation's private CA and certificates issued by that CA.
     # Never delete arbitrary localhost certificates or shared trusted roots.
     $caName='CN=FileExport VM Local CA'
@@ -318,8 +349,8 @@ try {
             }
         }
     }
+    Write-UninstallStage '正在清理业务数据与文件库…'
     Remove-ProductPath $root
-    Remove-ProductPath $pgHome
     Remove-ProductPath $diagnostics
     # Old reinstall script produced these exact timestamped backup names.
     foreach ($base in @($root,$pgHome,$AppDir)) {
@@ -330,6 +361,7 @@ try {
             Remove-ProductPath $backup.FullName
         }
     }
+    Write-UninstallStage '正在清理应用程序文件…'
     foreach ($relative in @('desktop','server','station','upgrade-history','release.json','部署与设备接入.md')) {
         Remove-ProductPath (Join-Path $AppDir $relative)
     }
@@ -347,6 +379,7 @@ try {
     foreach ($key in @($deviceKey,$usbKey,'HKLM:\SOFTWARE\FileExport','HKLM:\SOFTWARE\WOW6432Node\FileExport')) {
         if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
     }
+    Write-UninstallStage '正在核对目录和服务清理结果…'
     # Verify the main product-owned locations before reporting success.
     foreach ($path in @($root,$pgHome,$diagnostics,(Join-Path $AppDir 'desktop'),(Join-Path $AppDir 'server'),(Join-Path $AppDir 'station'))) {
         if (Test-Path -LiteralPath $path) { throw "卸载后仍存在目录：$path" }
