@@ -61,6 +61,17 @@ function Invoke-Helper([string]$Target){
 }
 function Assert-Exists([string]$Path){ if(!(Test-Path -LiteralPath $Path)){throw "Expected retained: $Path"} }
 function Assert-Removed([string]$Path){ if(Test-Path -LiteralPath $Path){throw "Uninstall left: $Path"} }
+function Wait-UninstallIdle {
+    # Inno 会把安装或卸载程序复制到临时目录再执行。父进程退出后，临时进程可能仍占用安装目录。
+    $deadline=[DateTime]::UtcNow.AddSeconds(30)
+    do {
+        $busy=@(Get-Process -ErrorAction SilentlyContinue | Where-Object {$_.ProcessName -like 'unins*' -or $_.ProcessName -like 'FileExport-Setup-x64-*'})
+        if($busy.Count -eq 0){ return }
+        $busy | ForEach-Object { $_.Dispose() }
+        Start-Sleep -Milliseconds 200
+    } until ([DateTime]::UtcNow -ge $deadline)
+    throw 'Installer process is still running'
+}
 
 if((Invoke-Helper $fake) -eq 0){throw 'Unregistered install was accepted'}
 Assert-Exists (Join-Path $fake 'desktop\keep.txt')
@@ -276,6 +287,7 @@ try {
 } finally { $locked.Dispose() }
 if (!$retry) { throw 'No lock retry reported through the Inno progress callback' }
 $remove.WaitForExit()
+Wait-UninstallIdle
 if($remove.ExitCode -notin @(0,3010)){Get-Content -LiteralPath $log | Write-Host; throw "Office uninstall failed: $($remove.ExitCode)"}
 foreach($path in $dirs+@($diagnostics,$runtime,$server,$helper,(Join-Path $testInstall 'tools'),$uninstallKey,$caMy,$caRoot,$ownPath)){
     Assert-Removed $path
@@ -294,6 +306,7 @@ if($PostgreSqlInstaller){
 
 # Reinstall after complete uninstall (including same directory with unrelated retained data).
 $again=Start-Process -FilePath $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TYPE=office',('/DIR="'+$testInstall+'"')) -Wait -PassThru
+Wait-UninstallIdle
 if($again.ExitCode -ne 0){throw "Reinstall failed: $($again.ExitCode)"}
 Assert-Exists (Join-Path $testInstall 'desktop\DesktopClient.exe')
 Assert-Exists $uninstallKey
@@ -303,8 +316,13 @@ if(!$againUninstaller){throw 'Missing reinstalled uninstaller'}
 $retainedFixture=Join-Path $env:LOCALAPPDATA 'FileExport\retained.txt'
 New-Item -ItemType Directory -Path (Split-Path -Parent $retainedFixture) -Force | Out-Null
 Set-Content -LiteralPath $retainedFixture -Value 'retained'
-$againRemove=Start-Process -FilePath $againUninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
-if($againRemove.ExitCode -notin @(0,3010)){throw "Second uninstall failed: $($againRemove.ExitCode)"}
+$againLog=Join-Path $stageRoot 'uninstall-again.log'
+$againRemove=Start-Process -FilePath $againUninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$againLog+'"')) -Wait -PassThru
+Wait-UninstallIdle
+if($againRemove.ExitCode -notin @(0,3010)){
+    if(Test-Path -LiteralPath $againLog){ Get-Content -LiteralPath $againLog | Select-Object -Last 40 | Write-Host }
+    throw "Second uninstall failed: $($againRemove.ExitCode)"
+}
 Assert-Removed $uninstallKey
 Assert-Removed (Join-Path $testInstall 'desktop')
 Assert-Exists (Join-Path $unrelated 'keep.txt')
