@@ -24,6 +24,8 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
     {
         if (input.JobId == Guid.Empty || input.RequestId == Guid.Empty || input.BindingId == Guid.Empty)
             return Results.BadRequest();
+        if (input.RequestIds is { Length: > 1 })
+            return await ClaimBatchAsync(station, actor, input, ct);
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
         if (!await LockStationAsync(connection, tx, station, ct)) return Results.StatusCode(403);
@@ -72,6 +74,139 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         return Results.Ok(items);
     }
 
+    // 多项申请一次领取。每项单独建交付记录，介质只进入一次写入状态。
+    private async Task<IResult> ClaimBatchAsync(StationIdentity station, Actor actor, ClaimRequest input, CancellationToken ct)
+    {
+        if (input.JobIds is not { Length: > 1 and <= 20 } jobs || input.RequestIds is not { Length: > 1 and <= 20 } requests ||
+            jobs.Length != requests.Length || jobs[0] != input.JobId || requests[0] != input.RequestId ||
+            jobs.Distinct().Count() != jobs.Length || requests.Distinct().Count() != requests.Length ||
+            jobs.Contains(Guid.Empty) || requests.Contains(Guid.Empty))
+            return Results.BadRequest("请一次选择 2 至 20 项不同的已批准申请。");
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        if (!await LockStationAsync(connection, tx, station, ct)) return Results.StatusCode(403);
+        await using var preparing = connection.Command(tx, """
+            SELECT 1 FROM media_preparation WHERE station_id=$1 AND state='Pending'
+            """, station.Id);
+        if (await preparing.ExecuteScalarAsync(ct) is not null)
+            return Results.Conflict("输出机正在配置介质，暂不能领取。");
+        await using var current = connection.Command(tx, """
+            SELECT device_instance,hardware_serial,state,checkout_id FROM media_binding
+            WHERE id=$1 AND station_id=$2 AND released_at IS NULL FOR UPDATE
+            """, input.BindingId, station.Id);
+        await using var reader = await current.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return Results.Conflict("未找到有效绑定。");
+        var binding = new ActiveBinding(station.Id, reader.GetString(0), reader.GetString(1),
+            Enum.Parse<MediaState>(reader.GetString(2)), reader.IsDBNull(3) ? null : reader.GetGuid(3));
+        await reader.DisposeAsync();
+        if (MediaInsertionPolicy.Evaluate(station.Id, binding,
+            new(input.DeviceInstanceId, input.HardwareSerial, true, null)) != InsertionDecision.AwaitApprovedClaim)
+            return Results.Conflict("绑定介质不可用。");
+
+        await using var locked = connection.Command(tx, """
+            SELECT id,request_number FROM export_request
+            WHERE id = ANY($1) AND requester_id=$2 AND status='Approved'
+            FOR UPDATE
+            """, requests, actor.Id);
+        var numbers = new Dictionary<Guid, string>();
+        await using (var rows = await locked.ExecuteReaderAsync(ct))
+            while (await rows.ReadAsync(ct)) numbers[rows.GetGuid(0)] = rows.GetString(1);
+        if (numbers.Count != requests.Length) return Results.Conflict("申请已撤销、已领取或不属于当前用户。");
+
+        var jobsOut = new List<BatchJob>();
+        for (int index = 0; index < requests.Length; index++)
+        {
+            await using var create = connection.Command(tx, """
+                INSERT INTO delivery(id,request_id,binding_id,station_id,actor_id,state) VALUES ($1,$2,$3,$4,$5,'Writing')
+                ON CONFLICT(id) DO NOTHING
+                """, jobs[index], requests[index], input.BindingId, station.Id, actor.Id);
+            if (await create.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("领取任务编号已被使用。");
+            await using var reserve = connection.Command(tx, """
+                UPDATE export_request SET status='Exporting' WHERE id=$1 AND requester_id=$2 AND status='Approved'
+                """, requests[index], actor.Id);
+            if (await reserve.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("申请已撤销、已领取或不属于当前用户。");
+            await AuditAsync(connection, tx, jobs[index], "Writing", ct);
+            await using var manifest = connection.Command(tx, """
+                SELECT id,file_name,length,sha256 FROM request_file WHERE request_id=$1 ORDER BY file_name
+                """, requests[index]);
+            var items = new List<DeliveryFile>();
+            await using (var files = await manifest.ExecuteReaderAsync(ct))
+                while (await files.ReadAsync(ct))
+                    items.Add(new(files.GetGuid(0), files.GetString(1), files.GetInt64(2), files.GetString(3)));
+            if (items.Count == 0) return Results.Conflict("领取清单为空。");
+            jobsOut.Add(new(jobs[index], requests[index], numbers[requests[index]], items));
+        }
+        await using var mark = connection.Command(tx,
+            "UPDATE media_binding SET state='Writing' WHERE id=$1 AND state='Available'", input.BindingId);
+        if (await mark.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("绑定介质不可用。");
+        await tx.CommitAsync(ct);
+        return Results.Ok(new { jobs = jobsOut });
+    }
+
+    private static async Task<IResult> CancelUnwrittenAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        DeliveryRow delivery, Guid job, CancellationToken ct)
+    {
+        if (delivery.State == "Canceled")
+        {
+            await tx.CommitAsync(ct);
+            return Results.NoContent();
+        }
+        if (delivery.State != "Writing" || delivery.PhysicalWriteStarted) return Results.Conflict();
+        await using var command = connection.Command(tx, """
+            WITH closed AS (
+                UPDATE delivery SET state='Canceled'
+                WHERE id=$1 AND state='Writing' AND physical_write_started_at IS NULL
+                RETURNING binding_id, request_id
+            ), reverted AS (
+                UPDATE export_request SET status='Approved'
+                WHERE id=(SELECT request_id FROM closed) AND status='Exporting'
+                RETURNING id
+            ), freed AS (
+                UPDATE media_binding SET state='Available'
+                WHERE id=(SELECT binding_id FROM closed) AND state='Writing'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM delivery d
+                      WHERE d.binding_id=media_binding.id AND d.state='Writing' AND d.physical_write_started_at IS NOT NULL)
+                RETURNING id
+            )
+            SELECT count(*) FROM closed
+            """, job);
+        if (Convert.ToInt64(await command.ExecuteScalarAsync(ct) ?? 0) != 1) return Results.Conflict();
+        await AuditAsync(connection, tx, job, "ReleasedBeforeWrite", ct);
+        await tx.CommitAsync(ct);
+        return Results.NoContent();
+    }
+
+    // 同批其余申请只登记交付。介质借出仍由主作业在写入完成时登记。
+    private static async Task<IResult> BatchDeliveredAsync(NpgsqlConnection connection, NpgsqlTransaction tx,
+        DeliveryRow delivery, Guid job, CancellationToken ct)
+    {
+        if (delivery.State == "Delivered")
+        {
+            await tx.CommitAsync(ct);
+            return Results.NoContent();
+        }
+        if (delivery.State != "Writing" || !delivery.PhysicalWriteStarted) return Results.Conflict();
+        await using var command = connection.Command(tx, """
+            WITH ready AS (
+                SELECT 1 WHERE NOT EXISTS (
+                    SELECT 1 FROM request_file f WHERE f.request_id=$2 AND NOT EXISTS (
+                        SELECT 1 FROM delivery_item i WHERE i.delivery_id=$1 AND i.file_id=f.id))
+            ), changed AS (
+                UPDATE delivery SET state='Delivered'
+                WHERE id=$1 AND state='Writing' AND physical_write_started_at IS NOT NULL
+                  AND EXISTS (SELECT 1 FROM ready)
+                RETURNING request_id
+            )
+            UPDATE export_request SET status='Delivered'
+            WHERE id=(SELECT request_id FROM changed) AND status='Exporting'
+            """, job, delivery.RequestId);
+        if (await command.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("存在尚未核验的文件。");
+        await AuditAsync(connection, tx, job, "Delivered", ct);
+        await tx.CommitAsync(ct);
+        return Results.NoContent();
+    }
+
     internal async Task<IResult> ContentAsync(StationIdentity station, Guid jobId, Guid fileId, CancellationToken ct)
     {
         await using var connection = await database.OpenConnectionAsync(ct);
@@ -96,6 +231,10 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
         var delivery = await ReadDeliveryAsync(connection, tx, station, job, ct);
         if (delivery is null) return Results.NotFound();
         // 写入完成与 Windows 弹出是两个独立事实。按作业锁保证重发只登记一次。
+        if (input.Action == "CancelUnwritten")
+            return await CancelUnwrittenAsync(connection, tx, delivery, job, ct);
+        if (input.Action == "BatchDelivered")
+            return await BatchDeliveredAsync(connection, tx, delivery, job, ct);
         if (input.Action == "Ejected" && delivery.State == "Delivered")
         {
             await using var record = connection.Command(tx, """
@@ -306,4 +445,5 @@ internal sealed class DeliveryStore(NpgsqlDataSource database, RequestFiles file
     }
 
     private sealed record DeliveryRow(Guid RequestId, Guid BindingId, string State, bool PhysicalWriteStarted, bool EjectAuthorized);
+    private sealed record BatchJob(Guid JobId, Guid RequestId, string Number, IReadOnlyList<DeliveryFile> Files);
 }

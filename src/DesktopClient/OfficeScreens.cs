@@ -175,10 +175,12 @@ internal sealed partial class MainWindow
         {
             if(workbenchHost.Children.Count>1)return;
             var reviewers = await api.GetAsync<Reviewer[]>("requests/reviewers");
-            var reviewer = new ComboBox { ItemsSource = reviewers, DisplayMemberPath = "DisplayName", MinWidth = 0,
+            var reviewer = new ComboBox { ItemsSource = reviewers, DisplayMemberPath = "DisplayName", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
                 SelectedItem = reviewers.FirstOrDefault(r => r.Login == original?.Reviewer) ?? (reviewers.Length == 1 ? reviewers[0] : null) };
             var recipient = new TextBox { Text = original?.Recipient ?? "", MaxLength = 256 };
-            var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, Height = 70, AcceptsReturn = true, VerticalContentAlignment = VerticalAlignment.Top, TextWrapping = TextWrapping.Wrap };
+            var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, MinHeight = 48, AcceptsReturn = true,
+                VerticalContentAlignment = VerticalAlignment.Top, VerticalAlignment = VerticalAlignment.Stretch,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap };
             var selected = new List<string>();
             var list = new ListBox { Padding = new Thickness(8), BorderThickness = new Thickness(0), Background = Brushes.Transparent,
                 MinHeight = 112, SelectionMode = SelectionMode.Extended, AllowDrop = true };
@@ -217,12 +219,24 @@ internal sealed partial class MainWindow
             var editColumns=new Grid();
             editColumns.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(1,GridUnitType.Star) });
             editColumns.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(1.5,GridUnitType.Star) });
-            var form=Form(Label("申请信息"),Field("接收方",recipient),Field("外发用途",purpose),Field("审批人",reviewer));
-            form.Margin=new Thickness(0);
+            // 审批人固定在用途上方，不放进滚动区域，避免下拉被挡住。
+            var form=new Grid{Margin=new Thickness(0)};
+            form.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+            form.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+            form.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+            form.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
+            var heading=Label("申请信息");
+            var recipientField=Field("接收方",recipient);
+            var reviewerField=Field("审批人",reviewer);
+            var purposeHost=new DockPanel();
+            var purposeLabel=Label("外发用途");
+            DockPanel.SetDock(purposeLabel,Dock.Top);purposeHost.Children.Add(purposeLabel);purposeHost.Children.Add(purpose);
+            Grid.SetRow(heading,0);Grid.SetRow(recipientField,1);Grid.SetRow(reviewerField,2);Grid.SetRow(purposeHost,3);
+            form.Children.Add(heading);form.Children.Add(recipientField);form.Children.Add(reviewerField);form.Children.Add(purposeHost);
             var filePanel=new DockPanel();
             var fileActions=Row(Label("文件添加区"),choose,remove);
             DockPanel.SetDock(fileActions,Dock.Top);filePanel.Children.Add(fileActions);filePanel.Children.Add(dropZone);
-            var formCard=Card(Scroll(form),new Thickness(9),new Thickness(0,0,8,0));
+            var formCard=Card(form,new Thickness(9),new Thickness(0,0,8,0));
             var fileCard=Card(filePanel,new Thickness(9),new Thickness(0));
             Grid.SetColumn(fileCard,1);editColumns.Children.Add(formCard);editColumns.Children.Add(fileCard);
             editor.Children.Add(editColumns);

@@ -22,6 +22,7 @@ internal sealed class StationCoordinator
     private readonly object exportLock = new();
     private CancellationTokenSource? activeExport;
     private Guid activeRequest;
+    private Guid[] activeBatch = [];
     private string? activeToken;
     private string JournalPath => Path.Combine(root, "operation.json");
     private string StationPath => $"stations/{station:D}";
@@ -123,8 +124,8 @@ internal sealed class StationCoordinator
             {
                 "Bind" or "Release" => await ChangeBindingAsync(input, ct, progress),
                 "CancelPreparation" => await CancelPreparationAsync(input.Token, ct),
-                "Export" when input.RequestId is Guid request && !string.IsNullOrEmpty(input.Token) =>
-                    await ExportWithCancellationAsync(request, input.Token, ct, progress),
+                "Export" when !string.IsNullOrEmpty(input.Token) && RequestList(input) is { Length: > 0 } requests =>
+                    await ExportWithCancellationAsync(requests, input.Token, ct, progress),
                 _ => "无法识别操作或缺少授权。"
             };
         }
@@ -135,19 +136,33 @@ internal sealed class StationCoordinator
     {
         lock(exportLock)
         {
-            if(activeExport is null||input.RequestId!=activeRequest||input.Token is null||
-                !string.Equals(input.Token,activeToken,StringComparison.Ordinal))
+            if (activeExport is null || input.RequestId is not Guid request || input.Token is null ||
+                !string.Equals(input.Token, activeToken, StringComparison.Ordinal) ||
+                (request != activeRequest && !activeBatch.Contains(request)))
                 return "没有可取消的当前外发任务。";
             activeExport.Cancel();
             return "已请求取消，正在停止写入并登记实际结果。";
         }
     }
 
-    private async Task<string> ExportWithCancellationAsync(Guid request,string token,CancellationToken serviceToken,Action<int,string>? progress)
+    private static Guid[] RequestList(StationCommand input)
     {
+        if (input.RequestIds is { Length: > 0 } ids) return ids;
+        return input.RequestId is Guid one ? [one] : [];
+    }
+
+    private async Task<string> ExportWithCancellationAsync(Guid[] requests,string token,CancellationToken serviceToken,Action<int,string>? progress)
+    {
+        if (requests.Length is < 1 or > 20 || requests.Distinct().Count() != requests.Length)
+            return "请选择 1 至 20 项已批准的申请。";
         using var cancel=CancellationTokenSource.CreateLinkedTokenSource(serviceToken);
-        lock(exportLock){activeExport=cancel;activeRequest=request;activeToken=token;}
-        try{return await ExportAsync(request,token,cancel.Token,progress);}
+        lock(exportLock){activeExport=cancel;activeRequest=requests[0];activeBatch=requests;activeToken=token;}
+        try
+        {
+            return requests.Length==1
+                ? await ExportAsync(requests[0],token,cancel.Token,progress)
+                : await ExportBatchAsync(requests,token,cancel.Token,progress);
+        }
         catch(Exception error) when(cancel.IsCancellationRequested&&!serviceToken.IsCancellationRequested&&error is not OutOfMemoryException)
         {
             bridge.ReleaseIdleHandle();
@@ -166,7 +181,7 @@ internal sealed class StationCoordinator
                 return "已停止外发，结果尚待核对。请刷新任务状态。";
             }
         }
-        finally{lock(exportLock){activeExport=null;activeToken=null;activeRequest=Guid.Empty;}}
+        finally{lock(exportLock){activeExport=null;activeToken=null;activeRequest=Guid.Empty;activeBatch=[];}}
     }
 
     internal bool SamplePhysicalRemoval() => bridge.SamplePhysicalRemoval();
@@ -300,6 +315,129 @@ internal sealed class StationCoordinator
         return new(file.Id, file.Name, path, file.Length, file.Sha256);
     }
 
+    // 多项申请共用一次插盘、一次写盘和一次弹出。每项仍单独领取并登记。
+    private async Task<string> ExportBatchAsync(Guid[] requestIds, string token, CancellationToken ct, Action<int,string>? progress)
+    {
+        var current = await CurrentAsync(ct);
+        if (current is null) return "输出机未绑定专用 U 盘。";
+        var observed = await bridge.ExecuteAsync(new("Observe", DeviceInstanceId: current.Binding.DeviceInstanceId), ct);
+        if (!observed.InitializedEmpty || observed.FileSystem != current.FileSystem || string.IsNullOrWhiteSpace(observed.Attachment) ||
+            MediaInsertionPolicy.Evaluate(station, current.Binding, observed.Observation) != InsertionDecision.AwaitApprovedClaim)
+            return "请插入本机绑定的可用 U 盘。";
+
+        var members = requestIds.Select(id => new BatchMember(Guid.NewGuid(), id, "", [])).ToArray();
+        var pending = new Journal(members[0].JobId, current, observed.Attachment, "Writing", Batch: members);
+        Save(pending);
+        using var claim = new HttpRequestMessage(HttpMethod.Post, $"{StationPath}/exports");
+        claim.Headers.Authorization = new("Bearer", token);
+        claim.Content = JsonContent.Create(new { jobId = pending.Id, requestId = requestIds[0], bindingId = current.BindingId,
+            current.Binding.DeviceInstanceId, current.Binding.HardwareSerial, requestIds,
+            jobIds = members.Select(member => member.JobId).ToArray() });
+        using var response = await api.SendAsync(claim, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            if ((int)response.StatusCode < 500) Finish(pending);
+            return $"领取请求未能确认（HTTP {(int)response.StatusCode}）。";
+        }
+        var claimed = await response.Content.ReadFromJsonAsync<BatchClaim>(ct) ?? throw new IOException("领取响应没有文件清单。");
+        if (claimed.Jobs.Length != members.Length || claimed.Jobs.Any(job => job.Files.Length == 0))
+            throw new IOException("领取清单为空。");
+        var usedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var staged = new List<StagedFile>();
+        var updated = new BatchMember[members.Length];
+        long downloaded = 0, total = claimed.Jobs.Sum(job => job.Files.Sum(file => file.Length));
+        var downloadClock = System.Diagnostics.Stopwatch.StartNew();
+        for (int index = 0; index < claimed.Jobs.Length; index++)
+        {
+            var job = claimed.Jobs[index];
+            if (job.JobId != members[index].JobId || job.RequestId != members[index].RequestId)
+                throw new InvalidDataException("领取清单与所选申请不一致。");
+            var folder = UniqueFolder(ExportFolder(job.Number, job.RequestId), usedFolders);
+            foreach (var file in job.Files)
+            {
+                void Report(long currentLength) => progress?.Invoke(0,
+                    $"正在下载 {folder}/{file.Name}，已下载 {(downloaded + currentLength) / 1048576d:0.0}/{total / 1048576d:0.0} MiB，平均速度 {(downloaded + currentLength) / 1048576d / Math.Max(0.1, downloadClock.Elapsed.TotalSeconds):0.0} MiB/s");
+                Report(0);
+                staged.Add((await DownloadAsync(job.JobId, file, ct, Report)) with { Folder = folder });
+                downloaded += file.Length;
+            }
+            updated[index] = new(job.JobId, job.RequestId, folder, job.Files.Select(file => file.Id).ToArray());
+        }
+        pending = pending with { Batch = updated };
+        Save(pending);
+        foreach (var member in updated)
+        {
+            if (await SendDeliveryAsync(member.JobId, "BeginWrite", null, ct)) continue;
+            await SettleOpenBatchAsync(updated, ct);
+            Finish(pending);
+            return "写入授权已失效，本次批量作业未开始写盘。";
+        }
+        ct.ThrowIfCancellationRequested();
+        var result = await bridge.ExecuteAsync(Operation(pending, "Write") with { Files = staged }, ct, progress);
+        var verified = result.VerifiedFiles?.ToHashSet() ?? [];
+        if (!verified.IsSubsetOf(staged.Select(file => file.Id)))
+            throw new InvalidDataException("介质组件回执不属于获批文件清单。");
+        Save(pending with { Phase = "WriteReported", VerifiedFiles = verified.ToArray(),
+            WriteComplete = result.Ok && verified.Count == staged.Count });
+        return await RecoverAsync(ct) ?? "请刷新输出状态。";
+    }
+
+    private async Task<string?> FinishBatchReportsAsync(Journal pending, CancellationToken ct)
+    {
+        var batch = pending.Batch ?? throw new InvalidDataException("批量作业缺少申请清单。");
+        if (!pending.WriteComplete)
+        {
+            await SettleOpenBatchAsync(batch, ct);
+            Finish(pending);
+            return "专用盘暂停使用并等待核对，已取得的文件回执已登记。";
+        }
+        var verified = pending.VerifiedFiles?.ToHashSet() ?? [];
+        foreach (var member in batch)
+        {
+            if (member.FileIds.Length == 0 || member.FileIds.Any(id => !verified.Contains(id)))
+                throw new InvalidDataException("批量回执缺少已核验文件。");
+            foreach (var fileId in member.FileIds)
+                await SendDeliveryAsync(member.JobId, "FileVerified", fileId, ct);
+            if (member.JobId != pending.Id)
+                await SendDeliveryAsync(member.JobId, "BatchDelivered", null, ct);
+        }
+        Save(pending with { Phase = "ReadyToEject" });
+        return null;
+    }
+
+    private async Task SettleOpenBatchAsync(BatchMember[] batch, CancellationToken ct)
+    {
+        foreach (var member in batch)
+        {
+            using var response = await api.PostAsJsonAsync($"{StationPath}/exports/{member.JobId:D}/events",
+                new { action = "CancelUnwritten" }, ct);
+            if (response.StatusCode == HttpStatusCode.NotFound) continue;
+            if (response.StatusCode == HttpStatusCode.Conflict)
+            {
+                await SendDeliveryAsync(member.JobId, "Uncertain", null, ct);
+                continue;
+            }
+            response.EnsureSuccessStatusCode();
+        }
+    }
+
+    private static string ExportFolder(string number, Guid requestId)
+    {
+        var cleaned = new string((number ?? "").Where(c => char.IsAsciiLetterOrDigit(c) || c == '-').ToArray());
+        return cleaned.Length is >= 1 and <= 40 ? cleaned : requestId.ToString("N")[..12];
+    }
+
+    private static string UniqueFolder(string folder, HashSet<string> used)
+    {
+        var name = folder;
+        for (int suffix = 2; !used.Add(name); suffix++)
+        {
+            var tail = "-" + suffix.ToString();
+            name = (folder.Length + tail.Length <= 40 ? folder : folder[..(40 - tail.Length)]) + tail;
+        }
+        return name;
+    }
+
     private async Task<string?> RecoverAsync(CancellationToken ct, bool allowEject = true)
     {
         if (!File.Exists(JournalPath)) return null;
@@ -308,12 +446,26 @@ internal sealed class StationCoordinator
         switch (pending.Phase)
         {
             case "Writing":
+                if (pending.Batch is { Length: > 0 } openBatch)
+                {
+                    await SettleOpenBatchAsync(openBatch, ct);
+                    Finish(pending);
+                    return "上次批量作业已取消，请刷新领取任务。";
+                }
                 using (var response = await api.PostAsJsonAsync($"{StationPath}/exports/{pending.Id:D}/events",
                     new { action = "Uncertain" }, ct))
                     if (response.StatusCode != HttpStatusCode.NotFound) response.EnsureSuccessStatusCode();
                 Finish(pending);
                 return "上次作业已完成状态核对，请刷新领取任务。";
             case "WriteReported":
+                if (pending.Batch is { Length: > 0 })
+                {
+                    var batchMessage = await FinishBatchReportsAsync(pending, ct);
+                    if (batchMessage is not null) return batchMessage;
+                    pending = JsonSerializer.Deserialize<Journal>(await File.ReadAllTextAsync(JournalPath, ct), StationWorker.Json)
+                        ?? throw new InvalidDataException("本地待核对记录无效。");
+                    goto case "ReadyToEject";
+                }
                 foreach (var fileId in pending.VerifiedFiles ?? [])
                     await SendDeliveryAsync(pending.Id, "FileVerified", fileId, ct);
                 if (!pending.WriteComplete)
@@ -574,7 +726,10 @@ internal sealed class StationCoordinator
     }
 
     private sealed record Journal(Guid Id, BindingView Binding, string Attachment, string Phase,
-        Guid[]? VerifiedFiles = null, bool WriteComplete = false);
+        Guid[]? VerifiedFiles = null, bool WriteComplete = false, BatchMember[]? Batch = null);
+    private sealed record BatchMember(Guid JobId, Guid RequestId, string Folder, Guid[] FileIds);
+    private sealed record BatchClaim(BatchJob[] Jobs);
+    private sealed record BatchJob(Guid JobId, Guid RequestId, string Number, DeliveryFile[] Files);
     private sealed record BindingView(Guid BindingId, string AssetTag, ActiveBinding Binding, string FileSystem = "FAT32");
     private sealed record DeliveryFile(Guid Id, string Name, long Length, string Sha256);
     private sealed record BindingPreparation(Guid Id);

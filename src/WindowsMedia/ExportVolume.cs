@@ -9,7 +9,7 @@ using DiscUtils.ExFat.Internal.Filesystem;
 
 namespace FileExport.WindowsMedia;
 
-public sealed record ApprovedPayload(Guid Id, string Name, string Path, long Length, string Sha256);
+public sealed record ApprovedPayload(Guid Id, string Name, string Path, long Length, string Sha256, string? Folder = null);
 public sealed record MediaWriteResult(bool Complete, Guid[] VerifiedFiles);
 
 internal sealed record VolumeLayout(uint Start, uint Length, byte PartitionType, string FileSystem);
@@ -105,8 +105,11 @@ internal sealed class ExportVolume
     {
         if (!IsEmpty()) throw new InvalidDataException("仅可向已清理的数据区写入。");
         var format = InspectLayout().FileSystem;
-        if (files.Count is < 1 or > 20 || files.Select(file => file.Id).Distinct().Count() != files.Count ||
-            files.Select(file => file.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Count ||
+        // 单次申请最多 20 个文件。批量导出按申请分目录，上限为 20 项申请。
+        int maxFiles = files.Any(file => !string.IsNullOrEmpty(file.Folder)) ? 400 : 20;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (files.Count < 1 || files.Count > maxFiles || files.Select(file => file.Id).Distinct().Count() != files.Count ||
+            files.Any(file => !names.Add((file.Folder ?? "") + "/" + file.Name)) ||
             files.Any(file => !Valid(file) || (format == "FAT32" && file.Length > uint.MaxValue)))
             throw new InvalidDataException("获批清单包含重复或无效的文件。");
 
@@ -136,7 +139,7 @@ internal sealed class ExportVolume
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                string name = @"\" + file.Name;
+                string name = EntryPath(file);
                 using (var volume = new VolumeStream(disk, start, length, true, cancellationToken))
                 using (var fs = Open(volume, format))
                 using (var source = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -144,6 +147,7 @@ internal sealed class ExportVolume
                     if (source.Length != file.Length || Convert.ToHexString(SHA256.HashData(source)) != file.Sha256)
                         throw new IOException("本地暂存文件与获批清单不一致。");
                     source.Position = 0;
+                    if (!string.IsNullOrEmpty(file.Folder) && !fs.DirectoryExists(@"\" + file.Folder)) fs.CreateDirectory(@"\" + file.Folder);
                     using var output = fs.OpenFile(name, FileMode.CreateNew, FileAccess.Write);
                     var buffer = new byte[128 * 1024];
                     int count;
@@ -159,7 +163,7 @@ internal sealed class ExportVolume
                 // 重新打开文件系统，从设备读回，避免用原写入对象的缓存作为校验结果。
                 using var reread = new VolumeStream(disk, start, length, false, cancellationToken);
                 using var checkedFs = Open(reread, format);
-                using var written = checkedFs.OpenFile(name, FileMode.Open, FileAccess.Read);
+                using var written = checkedFs.OpenFile(EntryPath(file), FileMode.Open, FileAccess.Read);
                 if (written.Length != file.Length) throw new IOException("盘内文件长度核对失败。");
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 var readBuffer = new byte[128 * 1024];
@@ -189,11 +193,29 @@ internal sealed class ExportVolume
         if (files.Count == 0 || files.Any(file => !Valid(file))) return false;
         using var volume = new VolumeStream(disk, start, length, false, ct);
         using var fs = Open(volume, InspectLayout().FileSystem);
-        if (fs.Root.GetDirectories().Any() || fs.Root.GetFiles().Count() != files.Count) return false;
+        bool grouped = files.Any(file => !string.IsNullOrEmpty(file.Folder));
+        if (!grouped)
+        {
+            if (fs.Root.GetDirectories().Any() || fs.Root.GetFiles().Count() != files.Count) return false;
+        }
+        else
+        {
+            var folders = files.Select(file => file.Folder!).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var directories = fs.Root.GetDirectories().ToArray();
+            if (fs.Root.GetFiles().Any() || directories.Length != folders.Length ||
+                folders.Any(folder => !directories.Any(directory => directory.Name.Equals(folder, StringComparison.OrdinalIgnoreCase))))
+                return false;
+            foreach (var folder in folders)
+            {
+                var directory = directories.First(item => item.Name.Equals(folder, StringComparison.OrdinalIgnoreCase));
+                int expected = files.Count(file => file.Folder!.Equals(folder, StringComparison.OrdinalIgnoreCase));
+                if (directory.GetDirectories().Any() || directory.GetFiles().Count() != expected) return false;
+            }
+        }
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
-            using var input = fs.OpenFile(@"\" + file.Name, FileMode.Open, FileAccess.Read);
+            using var input = fs.OpenFile(EntryPath(file), FileMode.Open, FileAccess.Read);
             if (input.Length != file.Length || Convert.ToHexString(SHA256.HashData(input)) != file.Sha256)
                 return false;
         }
@@ -300,11 +322,16 @@ internal sealed class ExportVolume
         return sector;
     }
 
+    private static string EntryPath(ApprovedPayload file) =>
+        string.IsNullOrEmpty(file.Folder) ? @"\" + file.Name : @"\" + file.Folder + @"\" + file.Name;
+
     private static bool Valid(ApprovedPayload file) =>
         file.Id != Guid.Empty && file.Length >= 0 && file.Sha256.Length == 64 &&
         Path.IsPathFullyQualified(file.Path) && file.Name.Length is >= 1 and <= 180 &&
         file.Name == file.Name.Trim() && !file.Name.EndsWith('.') &&
         !file.Name.Any(char.IsControl) && file.Name.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) < 0 &&
+        (string.IsNullOrEmpty(file.Folder) || file.Folder.Length is >= 1 and <= 40 &&
+            file.Folder.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')) &&
         !System.Text.RegularExpressions.Regex.IsMatch(file.Name.Split('.')[0],
             "^(CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 }
