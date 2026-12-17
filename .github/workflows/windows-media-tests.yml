@@ -1,7 +1,7 @@
 name: Windows build, media tests and test installer
 on:
   push:
-    branches: [main, winusb-multifs, fix/complete-uninstall]
+    branches: [main, universal-usb, winusb-multifs]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -113,7 +113,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           foreach ($component in @(@('Server','server'),@('DesktopClient','desktop'),@('StationService','station'))) {
-            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.20
+            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.21
             if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
           }
       - name: Bundle offline document tools
@@ -164,25 +164,32 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' }
           }
-          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.20
-          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.20.exe
-          Get-FileHash $exe.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-Setup-x64-0.2.20.exe" } | Set-Content ./dist/SHA256.txt
+          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.21
+          $exe=Get-Item ./dist/FileExport-Setup-x64-0.2.21.exe
+          Get-FileHash $exe.FullName -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  FileExport-Setup-x64-0.2.21.exe" } | Set-Content ./dist/SHA256.txt
       - name: Publish private GitHub prerelease
-        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/complete-uninstall'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/universal-usb'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          # 卸载分支单独发预发布，不覆盖 main 上的 v0.2.20。安装包约 1.2 GB，超过 Actions 产物配额。
-          $tag = if ($env:GITHUB_REF -eq 'refs/heads/fix/complete-uninstall') { 'v0.2.20-complete-uninstall' } else { 'v0.2.20' }
-          $title = if ($tag -eq 'v0.2.20-complete-uninstall') { 'FileExport 0.2.20 complete-uninstall test' } else { 'FileExport 0.2.20 Windows x64' }
-          $notes = if ($tag -eq 'v0.2.20-complete-uninstall') { '完全卸载分支的 Windows x64 测试安装包。卸载向导可选保留数据或彻底删除；静默卸载默认保留，彻底删除需加 /PURGEDATA。' } else { 'Windows x64 完整测试安装包。卸载向导可选保留数据或彻底删除；静默卸载默认保留，彻底删除需加 /PURGEDATA。保留后再次安装单机验收会恢复数据库和服务。覆盖升级仍就地更新并保留数据库。请先在测试环境验证。真实 U 盘快速插拔、安全弹出及重启恢复仍需实机验收。' }
+          # 两条开发线各自发布，标签不同，避免互相覆盖。安装包约 1.2 GB，超过 Actions 产物配额。
+          $version='0.2.21'
+          $setup="FileExport-Setup-x64-$version.exe"
+          $universal = $env:GITHUB_REF -eq 'refs/heads/universal-usb'
+          $tag = if ($universal) { "v$version-universal-usb" } else { "v$version" }
+          $title = if ($universal) { "FileExport $version 通用 U 盘版本" } else { "FileExport $version 专用输出机版本" }
+          $notes = if ($universal) {
+            '通用 U 盘版本的 Windows x64 预发布。已同步专用输出机版本的完全卸载、保留数据重装、两端图标和按申请汇总的审计界面。设备级隔离尚未完成，安装单台虚拟机验收仍会按专用输出机处理 USB 存储驱动，不得安装到普通办公电脑。'
+          } else {
+            '专用输出机版本的 Windows x64 预发布。包含完全卸载与保留数据重装、办公端和输出端图标、按申请汇总的审计界面。卸载向导可选保留数据或彻底删除；静默卸载默认保留，彻底删除需加 /PURGEDATA。请在专用测试机验证。'
+          }
           $tags=gh release list --repo $env:GITHUB_REPOSITORY --limit 100 --json tagName --jq '.[].tagName'
           if ($LASTEXITCODE -ne 0) { throw '读取 GitHub Release 列表失败' }
           if ($tags -contains $tag) {
-            gh release upload $tag ./dist/FileExport-Setup-x64-0.2.20.exe ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag "./dist/$setup" ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag ./dist/FileExport-Setup-x64-0.2.20.exe ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title $title --notes $notes --prerelease
+            gh release create $tag "./dist/$setup" ./dist/SHA256.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title $title --notes $notes --prerelease
           }
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release 发布失败' }
