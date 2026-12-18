@@ -142,7 +142,7 @@ foreach ($file in $files) {
 $record = [ordered]@{ previous=$PreviousVersion; version=$manifest.version; installedAt=[DateTime]::UtcNow.ToString('o'); files=$changed }
 $recordPath = Join-Path $AppDir 'upgrade-history'
 New-Item -ItemType Directory -Path $recordPath,$backup -Force | Out-Null
-$restart = ($server -or $output) -and (($changed -match '^(server|station)\\').Count -gt 0 -or [IO.File]::Exists((Join-Path $Payload 'tools\postgresql-installer.exe')))
+$restart = ($server -or $output) -and ($changed.Contains('client-site.json') -or ($changed -match '^(server|station)\\').Count -gt 0 -or [IO.File]::Exists((Join-Path $Payload 'tools\postgresql-installer.exe')))
 try {
     if ($restart) {
         Write-Output 'STEP=STOP'
@@ -160,6 +160,10 @@ try {
         Copy-Item -LiteralPath (Join-Path $Payload $relative) -Destination $target -Force
     }
     if ($restart) {
+        if ($server -and !$output) {
+            . (Join-Path $AppDir 'tools\WindowsServerIdentity.ps1')
+            Update-FileExportHttpsCertificate -Root (Join-Path $env:ProgramData 'FileExportVM')
+        }
         Write-Output 'STEP=START'
         [array]::Reverse($services)
         foreach ($name in $services) {

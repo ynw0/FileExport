@@ -11,14 +11,17 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args.Length == 0 || !Uri.TryCreate(args[0], UriKind.Absolute, out var address) ||
-            address.Scheme != Uri.UriSchemeHttps)
+        var site = FileExport.MediaPolicy.ClientSite.Load();
+        var address = site?.Address;
+        if (address is null && (args.Length == 0 || !Uri.TryCreate(args[0], UriKind.Absolute, out address) ||
+            address.Scheme != Uri.UriSchemeHttps))
         {
             MessageBox.Show("请在启动参数中提供业务服务器的 HTTPS 地址。", "文件外发管控");
             return;
         }
 
-        bool station=args.Contains("--station",StringComparer.Ordinal);
+        bool station = args.Contains("--station", StringComparer.Ordinal) ||
+            (site is not null && System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "station", "StationService.exe")));
         SetCurrentProcessExplicitAppUserModelID(station?"FileExport.Output":"FileExport.Office");
         ClientDiagnostics.Write("启动", station ? "输出端" : "办公端");
         var app = new Application();
