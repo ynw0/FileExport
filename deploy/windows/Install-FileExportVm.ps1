@@ -254,6 +254,7 @@ if (!$ServerOnly) {
     }
     & (Join-Path $PSScriptRoot 'Initialize-FileExportDiagnostics.ps1') -Services
     Set-FileExportScanRecovery
+    if ($ServerOnly) { Update-FileExportHttpsCertificate -Root $root }
     foreach ($name in (@($databaseService) + $serverServices)) {
         $service = Get-Service -Name $name -ErrorAction SilentlyContinue
         if (!$service) { continue }
@@ -390,13 +391,12 @@ $caFile = Join-Path $root 'vm-ca.cer'
 Export-Certificate -Cert $ca -FilePath $caFile | Out-Null
 Import-Certificate -FilePath $caFile -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
 $provider = 'Microsoft Software Key Storage Provider'
-$dnsNames = @('localhost')
+. (Join-Path $PSScriptRoot 'WindowsServerIdentity.ps1')
 if ($ServerOnly) {
-    $dnsNames += $env:COMPUTERNAME
-    $dnsNames += [Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName
-    $dnsNames = @($dnsNames | Select-Object -Unique)
+    $serverCertificate = New-FileExportHttpsCertificate -Authority $ca
+} else {
+    $serverCertificate = New-SelfSignedCertificate -Type SSLServerAuthentication -DnsName 'localhost' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider $provider -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(1)
 }
-$serverCertificate = New-SelfSignedCertificate -Type SSLServerAuthentication -DnsName $dnsNames -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider $provider -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(1)
 if (!$ServerOnly) {
     $stationCertificate = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileExport VM Station' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider $provider -KeyAlgorithm RSA -KeyLength 2048 -KeyUsage DigitalSignature -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.2' -NotAfter (Get-Date).AddYears(1)
     $stationCer = Join-Path $root 'station.cer'

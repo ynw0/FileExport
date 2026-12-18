@@ -12,7 +12,7 @@ namespace FileExport.DesktopClient;
 
 internal sealed class Gateway(Uri address) : IDisposable
 {
-    private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false })
+    private readonly HttpClient http = new(ClientSite.Handler(address))
         { BaseAddress = address, Timeout = Timeout.InfiniteTimeSpan };
 
     internal string? Token { get; set; }

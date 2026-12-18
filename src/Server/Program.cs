@@ -108,12 +108,9 @@ app.UseStaticFiles();
 ManagementApi.Map(app);
 if (app.Configuration.GetValue<bool>("StationEnrollment"))
 {
-    app.MapGet("/downloads/{edition}", (string edition) =>
-    {
-        if (edition is not ("office" or "output")) return Results.NotFound();
-        var file = Path.Combine(AppContext.BaseDirectory, "Downloads", edition + ".exe");
-        return File.Exists(file) ? Results.File(file, "application/octet-stream", $"FileExport-{edition}.exe") : Results.NotFound();
-    });
+    var siteCertificate = httpsCertificate ?? throw new InvalidOperationException("缺少站点 HTTPS 证书。");
+    app.MapGet("/downloads/{edition}", (HttpContext http, string edition) =>
+        ClientDownload.SendAsync(http, edition, siteCertificate));
 }
 app.MapGet("/health/ready", async (NpgsqlDataSource source, CancellationToken ct) =>
 {

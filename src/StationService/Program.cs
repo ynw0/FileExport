@@ -6,6 +6,15 @@ using FileExport.Diagnostics;
 using FileExport.StationService;
 using FileExport.WindowsMedia;
 
+if (args is ["--check-site"])
+{
+    var address = ClientSite.Load()!.Address;
+    using var client = new HttpClient(ClientSite.Handler(address)) { Timeout = TimeSpan.FromSeconds(15) };
+    using var result = await client.GetAsync(new Uri(address, "health/ready"));
+    result.EnsureSuccessStatusCode();
+    return;
+}
+
 if (args is ["--usb-provisioner"])
 {
     var provisioner = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings
@@ -62,7 +71,7 @@ builder.Services.AddWindowsService(options => options.ServiceName = StationSecur
 var configuration = builder.Configuration;
 DiagnosticLogProvider.Add(builder.Logging, configuration["DiagnosticsDirectory"]);
 var station = Guid.Parse(configuration["StationId"] ?? "");
-var url = new Uri(configuration["ServerUrl"] ?? "");
+var url = ClientSite.Load()?.Address ?? new Uri(configuration["ServerUrl"] ?? "");
 if (station == Guid.Empty || url.Scheme != Uri.UriSchemeHttps)
     throw new InvalidOperationException("输出服务必须配置已登记的输出机编号和 HTTPS 地址。");
 using var certStore = new X509Store(StoreName.My, StoreLocation.LocalMachine);
@@ -71,7 +80,7 @@ var certificates = certStore.Certificates.Find(X509FindType.FindByThumbprint, co
 if (certificates.Count != 1 || !certificates[0].HasPrivateKey)
     throw new InvalidOperationException("找不到唯一的输出机证书及私钥。");
 using var cert = certificates[0];
-using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+using var handler = ClientSite.Handler(url);
 handler.ClientCertificates.Add(cert);
 using var api = new HttpClient(handler) { BaseAddress = url, Timeout = TimeSpan.FromMinutes(3) };
 

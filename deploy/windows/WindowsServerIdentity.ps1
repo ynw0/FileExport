@@ -26,6 +26,44 @@ function Grant-FileExportCertificateKeyRead {
     finally { if ($rsa) { $rsa.Dispose() } }
 }
 
+function New-FileExportHttpsCertificate {
+    param([Parameter(Mandatory)]$Authority)
+    # DNS 名与 IP 地址必须分别使用对应的 SAN 类型。
+    $names = @('localhost', $env:COMPUTERNAME)
+    $domain = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().DomainName
+    if ($domain) { $names += "$env:COMPUTERNAME.$domain" }
+    $san = @($names | Select-Object -Unique | ForEach-Object { "DNS=$_" })
+    $addresses = foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ($nic.OperationalStatus -ne 'Up') { continue }
+        foreach ($entry in $nic.GetIPProperties().UnicastAddresses) {
+            if (!$entry.Address.IsIPv6LinkLocal) { $entry.Address.ToString() }
+        }
+    }
+    $san += @($addresses | Sort-Object -Unique | ForEach-Object { "IPAddress=$_" })
+    $expires = (Get-Date).AddYears(1)
+    if ($Authority.NotAfter -lt $expires) { $expires = $Authority.NotAfter }
+    New-SelfSignedCertificate -Type Custom -Subject 'CN=localhost' -Signer $Authority -CertStoreLocation 'Cert:\LocalMachine\My' -Provider 'Microsoft Software Key Storage Provider' -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy NonExportable -KeyUsage DigitalSignature,KeyEncipherment -TextExtension @(
+        ('2.5.29.17={text}' + ($san -join '&')),
+        '2.5.29.37={text}1.3.6.1.5.5.7.3.1'
+    ) -NotAfter $expires
+}
+
+function Update-FileExportHttpsCertificate {
+    param([Parameter(Mandatory)][string]$Root)
+    $path = Join-Path $Root 'api.json'
+    $config = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (!$config.StationEnrollment) { return }
+    $public = [Security.Cryptography.X509Certificates.X509Certificate2]::new((Join-Path $Root 'vm-ca.cer'))
+    try { $authority = Get-Item -LiteralPath ('Cert:\LocalMachine\My\' + $public.Thumbprint) }
+    finally { $public.Dispose() }
+    $cert = New-FileExportHttpsCertificate -Authority $authority
+    Grant-FileExportCertificateKeyRead $cert 'NT SERVICE\FileExportApi'
+    $config.WindowsHttpsCertificateThumbprint = $cert.Thumbprint
+    $tempConfig = $path + '.new'
+    $config | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $tempConfig -Encoding UTF8
+    [IO.File]::Replace($tempConfig, $path, ($path + '.previous'))
+}
+
 function Initialize-FileExportEventLog {
     foreach ($source in @('FileExport-Api','FileExport-Scan')) {
         $logName = [Diagnostics.EventLog]::LogNameFromSourceName($source,'.')

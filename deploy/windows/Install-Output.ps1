@@ -8,7 +8,12 @@ trap {
 if (!$ServerUrl.IsAbsoluteUri -or $ServerUrl.Scheme -ne 'https' -or $ServerUrl.UserInfo -or
     $ServerUrl.PathAndQuery -ne '/' -or $ServerUrl.Fragment) { throw '请输入服务器 HTTPS 根地址。' }
 # 在更改设备策略前确认服务端可连接且证书已受信。
-Invoke-WebRequest -UseBasicParsing -Uri ([uri]::new($ServerUrl,'health/ready')) -TimeoutSec 15 -MaximumRedirection 0 | Out-Null
+if (Test-Path -LiteralPath (Join-Path $AppDir 'client-site.json')) {
+    & (Join-Path $AppDir 'station\StationService.exe') --check-site
+    if ($LASTEXITCODE) { throw '无法连接安装包指定的 HTTPS 站点，请核对网络和服务器状态。' }
+} else {
+    Invoke-WebRequest -UseBasicParsing -Uri ([uri]::new($ServerUrl,'health/ready')) -TimeoutSec 15 -MaximumRedirection 0 | Out-Null
+}
 $root = Join-Path $env:ProgramData 'FileExportVM'
 $data = Join-Path $root 'station'
 $folder = Join-Path $AppDir 'station'

@@ -64,6 +64,10 @@ Name: "vm"; Description: "后台服务"; Types: fixed; Flags: fixed
 #endif
 #endif
 [Files]
+#if Edition == "Office" || Edition == "Output"
+Source: "Read-ClientSite.ps1"; Flags: dontcopy
+Source: "{tmp}\client-site.json"; DestDir: "{code:InstallRoot}"; Flags: external ignoreversion; Check: HasSite
+#endif
 Source: "Update-FileExport.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "Uninstall-FileExport.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion
 Source: "release.json"; DestDir: "{code:InstallRoot}"; Flags: ignoreversion
@@ -125,25 +129,34 @@ Name: "{group}\服务端管理网页"; Filename: "https://localhost:7443/"; Comp
 Name: "{group}\诊断日志（管理员）"; Filename: "{commonappdata}\FileExportDiagnostics"
 #if Edition == "Office" || Edition == "VM"
 Name: "{group}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Office"; Components: desktop
+Name: "{commondesktop}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Office"; Components: desktop
 #endif
 #if Edition == "Output" || Edition == "VM"
 Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress} --station"; IconFilename: "{app}\desktop\output.ico"; AppUserModelID: "FileExport.Output"; Components: vm
+Name: "{commondesktop}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress} --station"; IconFilename: "{app}\desktop\output.ico"; AppUserModelID: "FileExport.Output"; Components: vm
 #endif
 #if Edition == "VM"
 Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
 #endif
 
 [UninstallDelete]
+Type: files; Name: "{app}\client-site.json"
 Type: files; Name: "{app}\tools\Uninstall-FileExport.ps1"
 Type: dirifempty; Name: "{app}\tools"
 Type: dirifempty; Name: "{app}"
 
 [Code]
 var
+  SiteAddress: String;
   OptionsPage: TInputQueryWizardPage;
   Upgrading: Boolean;
   PreviousVersion, Bundles, UpgradeError: String;
   CleanupNeedsRestart: Boolean;
+
+function HasSite: Boolean;
+begin
+  Result := SiteAddress <> '';
+end;
 
 function NeedBundle(Name: String): Boolean;
 begin
@@ -195,7 +208,20 @@ begin
 end;
 
 procedure InitializeWizard;
+var
+  Captured: TExecOutput;
+  Code: Integer;
+  Args: String;
 begin
+#if Edition == "Office" || Edition == "Output"
+  ExtractTemporaryFile('Read-ClientSite.ps1');
+  Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
+    ExpandConstant('{tmp}\Read-ClientSite.ps1') + '" -Installer "' + ExpandConstant('{srcexe}') + '"';
+  if not ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args,
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, Captured) or (Code <> 0) then
+    RaiseException('无法读取安装包的站点配置，请从服务器重新下载。');
+  if GetArrayLength(Captured.StdOut) > 0 then SiteAddress := Trim(Captured.StdOut[0]);
+#endif
   OptionsPage := CreateInputQueryPage(wpSelectComponents, '连接设置', '配置客户端地址',
     '请填写业务服务器的 HTTPS 地址。');
   OptionsPage.Add('已有服务器 HTTPS 地址：', False);
@@ -204,12 +230,13 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = OptionsPage.ID) and HasServer;
+  Result := (PageID = OptionsPage.ID) and (HasServer or HasSite);
 end;
 
 function ServerAddress(Param: String): String;
 begin
   if HasServer then Result := 'https://localhost:7443/'
+  else if HasSite then Result := SiteAddress
   else Result := Trim(OptionsPage.Values[0]);
 end;
 
@@ -224,14 +251,17 @@ begin
   Result := True;
   if (CurPageID = wpSelectComponents) and HasServer and ('{#Edition}' = 'VM') and
      not FileExists(ExpandConstant('{app}\server\Server.exe')) then begin
-    Result := MsgBox('单机测试模式将禁用本机普通 USB 存储驱动。请仅在专用测试机或虚拟机安装，确认没有正在使用的移动存储设备。是否继续？',
+    Result := MsgBox('单机验收将安装本地数据库及 USB 管理服务。是否继续？',
       mbConfirmation, MB_YESNO) = IDYES;
     Exit;
   end;
-  if (CurPageID <> OptionsPage.ID) or HasServer then Exit;
+  if HasServer then Exit;
+  if HasSite then begin
+    if CurPageID <> wpReady then Exit;
+  end else if CurPageID <> OptionsPage.ID then Exit;
   if ('{#Edition}' = 'Output') and not FileExists(ExpandConstant('{app}\station\StationService.exe')) then
-    if MsgBox('专用输出端会停用普通 USB 存储。请确认这台电脑是专用输出机。', mbConfirmation, MB_YESNO) <> IDYES then begin Result := False; Exit; end;
-  Value := Trim(OptionsPage.Values[0]);
+    if MsgBox('即将在本机安装通用 U 盘输出服务。是否继续？', mbConfirmation, MB_YESNO) <> IDYES then begin Result := False; Exit; end;
+  Value := ServerAddress('');
   Result := (Pos('https://', Lowercase(Value)) = 1) and (Length(Value) > 8) and
             (Pos('"', Value) = 0) and (Pos(' ', Value) = 0) and (Pos(#9, Value) = 0);
   if not Result then MsgBox('请输入有效的 HTTPS 服务器地址。', mbError, MB_OK);
