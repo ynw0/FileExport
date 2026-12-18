@@ -197,15 +197,18 @@ internal sealed record Reviewer(Guid Id, string Login, string FullName)
 {
     public string DisplayName => Login == FullName ? Login : $"{FullName}（{Login}）";
 }
-internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages, bool HasPreview = false)
+internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages, bool HasPreview = false, int Progress = 0, string? ProgressDetail = null)
 {
     public string SizeText => Length < 1024 ? $"{Length} B" : Length < 1048576 ? $"{Length / 1024d:0.##} KiB" : Length < 1073741824 ? $"{Length / 1048576d:0.##} MiB" : $"{Length / 1073741824d:0.##} GiB";
     internal Match[] Matches { get; } = JsonSerializer.Deserialize<Match[]>(Findings ?? "[]", Gateway.Json) ?? [];
+    public int ScanPercent => ScanStatus is "Complete" or "Incomplete" ? 100 : Progress;
     public string Result
     {
         get
         {
-            if (ScanStatus == "Pending") return "待检测";
+            if (ScanStatus == "Pending")
+                return Progress <= 0 && string.IsNullOrEmpty(ProgressDetail) ? "待检测" :
+                    "检测中" + (Progress > 0 ? $" {Progress}%" : "") + (string.IsNullOrEmpty(ProgressDetail) ? "" : $" · {ProgressDetail}");
             var summary = Matches.Length == 0 ? "未发现关键词" :
                 string.Join("、", Matches.Select(m => m.Marker).Distinct().Take(4)) + $" · {Matches.Length} 处";
             if (Matches.Any(m => m.Note is not null || m.Location.Contains("批注"))) summary = "批注命中 · " + summary;

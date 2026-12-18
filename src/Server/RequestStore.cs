@@ -237,9 +237,11 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
             )
             SELECT r.id,owner.login,reviewer.login,r.recipient,r.purpose,r.status,r.decision_message,r.created_at,
                    f.id,f.file_name,f.length,f.scan_status,f.scan_message,f.findings::text,f.preview_pages,
-                   r.supersedes_id,r.cancel_requested_at,f.preview_key,r.request_number,r.signer_name,r.decided_at
+                   r.supersedes_id,r.cancel_requested_at,f.preview_key,r.request_number,r.signer_name,r.decided_at,
+                   coalesce(p.percent,0)::int, coalesce(p.detail,'')
             FROM selected r JOIN app_user owner ON owner.id=r.requester_id
               JOIN app_user reviewer ON reviewer.id=r.reviewer_id LEFT JOIN request_file f ON f.request_id=r.id
+              LEFT JOIN scan_live_progress p ON p.file_id=f.id
             ORDER BY r.created_at DESC,r.id,f.file_name
             """, actor.Id);
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -258,7 +260,8 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
                     reader.IsDBNull(20) ? null : reader.GetDateTime(20)));
             }
             if (!reader.IsDBNull(8)) items!.Add(new(reader.GetGuid(8), reader.GetString(9), reader.GetInt64(10),
-                reader.GetString(11), OptionalText(reader, 12), OptionalText(reader, 13), reader.GetInt32(14), !reader.IsDBNull(17)));
+                reader.GetString(11), OptionalText(reader, 12), OptionalText(reader, 13), reader.GetInt32(14), !reader.IsDBNull(17),
+                reader.GetInt32(21), reader.GetString(22) is { Length: > 0 } detail ? detail : null));
         }
         return Results.Ok(result);
     }

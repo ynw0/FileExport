@@ -38,7 +38,8 @@ internal static class DeliveryApi
 }
 
 internal sealed record StationIdentity(Guid Id, string Fingerprint);
-internal sealed record ClaimRequest(Guid JobId, Guid RequestId, Guid BindingId, string DeviceInstanceId, string HardwareSerial);
+internal sealed record ClaimRequest(Guid JobId, Guid RequestId, Guid BindingId, string DeviceInstanceId, string HardwareSerial,
+    Guid[]? RequestIds = null, Guid[]? JobIds = null);
 internal sealed record DeliveryFile(Guid Id, string Name, long Length, string Sha256);
 internal sealed record DeliveryEvent(string Action, Guid? FileId);
 internal sealed record ReturnEvent(Guid BindingId, string DeviceInstanceId, string HardwareSerial, string Action);

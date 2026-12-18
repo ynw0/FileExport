@@ -26,7 +26,7 @@ internal static class ArchivePreview
     internal static string MemberPath(string directory, int id) => Path.Combine(directory, "members", id.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     internal static async Task<Inspection> ScanAsync(string source, string name, string directory,
-        DocumentTools tools, FindingCollector evidence, ArchiveBudget budget, int depth, CancellationToken ct)
+        DocumentTools tools, FindingCollector evidence, ArchiveBudget budget, int depth, CancellationToken ct, ScanReport? report = null)
     {
         if (depth >= tools.Options.MaxArchiveDepth) return new("", evidence, $"嵌套压缩包超过 {tools.Options.MaxArchiveDepth} 层检测上限。");
         Directory.CreateDirectory(directory);
@@ -58,11 +58,11 @@ internal static class ArchivePreview
                 };
             }
         }
-        async Task<(int, Inspection)> InspectMember(int id, string entryName, string child, string raw)
+        async Task<(int, Inspection)> InspectMember(int id, string entryName, string child, string raw, ScanReport? memberReport)
         {
             try
             {
-                var result = await ContentInspection.ScanAsync(raw, entryName, child, tools, ct, budget, depth + 1);
+                var result = await ContentInspection.ScanAsync(raw, entryName, child, tools, ct, budget, depth + 1, memberReport);
                 if (result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0)
                     await File.WriteAllTextAsync(Path.Combine(child, "text.txt"), result.Preview, ct);
                 return (id, result);
@@ -120,7 +120,7 @@ internal static class ArchivePreview
                     ContentInspection.AddMatches(entryName, entryName + " / 压缩包成员名", evidence);
                     string child = MemberPath(directory, 0);
                     Directory.CreateDirectory(child);
-                    var result = await ContentInspection.ScanAsync(unwrapped, entryName, child, tools, ct, budget, depth + 1);
+                    var result = await ContentInspection.ScanAsync(unwrapped, entryName, child, tools, ct, budget, depth + 1, report);
                     bool hasPreview = result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0;
                     if (hasPreview) await File.WriteAllTextAsync(Path.Combine(child, "text.txt"), result.Preview, ct);
                     foreach (var finding in result.Findings.Where(f => f.Location != "文件名"))
@@ -136,6 +136,12 @@ internal static class ArchivePreview
                     return new(entryName, evidence, incomplete, 0, true);
                 }
             }
+            int archiveFiles;
+            using (var counter = File.OpenRead(archiveSource))
+            using (var counted = ArchiveFactory.OpenArchive(counter))
+                archiveFiles = counted.Entries.Count(entry => !entry.IsDirectory);
+            var portions = new PortionProgress(Math.Max(archiveFiles, 1), report);
+            int fileIndex = 0;
             using var stream = File.OpenRead(archiveSource);
             using var archive = ArchiveFactory.OpenArchive(stream);
             foreach (var entry in archive.Entries)
@@ -155,6 +161,9 @@ internal static class ArchivePreview
                 var raw = Path.Combine(child, "member-input");
                 var nested = Supports(Path.GetExtension(entryName).ToLowerInvariant());
                 if (nested) await FinishBatch();
+                int slot = Math.Min(fileIndex, Math.Max(archiveFiles - 1, 0));
+                if (fileIndex < archiveFiles) fileIndex++;
+                var memberReport = portions.For(slot, $"第 {slot + 1}/{Math.Max(archiveFiles, 1)} 个 · {Path.GetFileName(entryName)}");
                 members.Add(new(id, entryName, entry.Size, false, false, false, 0, null));
                 try
                 {
@@ -186,10 +195,11 @@ internal static class ArchivePreview
                     var reason = error is InvalidDataException ? error.Message : "压缩包成员无法读取。";
                     members[id] = members[id] with { IncompleteReason = reason };
                     incomplete ??= $"{entryName}：{reason}";
+                    await memberReport(100, "");
                     continue;
                 }
                 // 顺序读压缩流，最多两个普通成员同时转换。嵌套压缩包独占展开预算。
-                pending.Add(InspectMember(id, entryName, child, raw));
+                pending.Add(InspectMember(id, entryName, child, raw, memberReport));
                 if (nested || pending.Count == 2) await FinishBatch();
             }
         }

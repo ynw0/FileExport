@@ -14,6 +14,8 @@ internal static class ManagementApi
         var group = RequestApi.UserRoutes(app, "/management");
         group.AddEndpointFilter(async (context, next) =>
             RequestApi.User(context.HttpContext).Has("Admin") ? await next(context) : Results.StatusCode(403));
+        if (app.Configuration.GetValue<bool>("StationEnrollment"))
+            group.MapPost("/stations/{id:guid}/enroll", EnrollStationAsync);
         group.MapGet("/dashboard", DashboardAsync);
         group.MapGet("/settings", SettingsAsync);
         group.MapPut("/settings", SaveSettingsAsync);
@@ -33,7 +35,7 @@ internal static class ManagementApi
     private static async Task<IResult> SetupStatusAsync(HttpContext http, NpgsqlDataSource db, CancellationToken ct)
     {
         await using var command = db.CreateCommand("SELECT EXISTS(SELECT 1 FROM user_role WHERE role='Admin')");
-        return Results.Ok(new { initialized = await command.ExecuteScalarAsync(ct) is true, local = Local(http) });
+        return Results.Ok(new { initialized = await command.ExecuteScalarAsync(ct) is true, local = Local(http), downloads = http.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("StationEnrollment") });
     }
 
     private static async Task<IResult> SetupAsync(InitialPassword input, HttpContext http, NpgsqlDataSource db,
@@ -144,6 +146,28 @@ internal static class ManagementApi
     }
 
     private sealed record StationSetting(bool Enabled);
+
+    private static async Task<IResult> EnrollStationAsync(Guid id, HttpContext http, NpgsqlDataSource db, CancellationToken ct)
+    {
+        var fingerprint = await StationCertificate.GetFingerprintAsync(http, ct);
+        if (id == Guid.Empty || fingerprint is null) return Results.StatusCode(403);
+        var admin = RequestApi.User(http);
+        await using var create = db.CreateCommand("""
+            WITH added AS (
+                INSERT INTO station(id,certificate_sha256,station_number)
+                VALUES ($1,$2,to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYYMMDD')||'-'||$3||'-'||nextval('station_serial'))
+                ON CONFLICT DO NOTHING RETURNING id
+            )
+            INSERT INTO management_audit(actor_id,action,detail)
+            SELECT $4,'EnrollStation',id::text FROM added
+            """);
+        create.Parameters.AddWithValue(id);
+        create.Parameters.AddWithValue(fingerprint);
+        create.Parameters.AddWithValue(admin.Login);
+        create.Parameters.AddWithValue(admin.Id);
+        if (await create.ExecuteNonQueryAsync(ct) == 1) return Results.NoContent();
+        return await StationHeartbeatAsync(id, http, db, ct);
+    }
 
     private static async Task<IResult> StationHeartbeatAsync(Guid id,HttpContext http,NpgsqlDataSource db,CancellationToken ct)
     {

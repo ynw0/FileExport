@@ -64,6 +64,8 @@ builder.WebHost.ConfigureKestrel(options =>
     options.ConfigureHttpsDefaults(https =>
     {
         https.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
+        if (builder.Configuration.GetValue<bool>("StationEnrollment"))
+            https.ClientCertificateValidation = StationCertificate.ValidateClient;
         if (httpsCertificate is not null) https.ServerCertificate = httpsCertificate;
     });
 });
@@ -104,6 +106,15 @@ app.Use(async (http, next) =>
 app.UseDefaultFiles();
 app.UseStaticFiles();
 ManagementApi.Map(app);
+if (app.Configuration.GetValue<bool>("StationEnrollment"))
+{
+    app.MapGet("/downloads/{edition}", (string edition) =>
+    {
+        if (edition is not ("office" or "output")) return Results.NotFound();
+        var file = Path.Combine(AppContext.BaseDirectory, "Downloads", edition + ".exe");
+        return File.Exists(file) ? Results.File(file, "application/octet-stream", $"FileExport-{edition}.exe") : Results.NotFound();
+    });
+}
 app.MapGet("/health/ready", async (NpgsqlDataSource source, CancellationToken ct) =>
 {
     await using var command = source.CreateCommand("SELECT 1");

@@ -109,10 +109,10 @@ internal sealed partial class MainWindow
         return stack;
     }
 
-    private static Grid FlowStrip(string[] labels, int active, bool terminal = false)
+    private static Grid FlowStrip(string[] labels, int active, bool terminal = false, bool compact = false)
     {
-        var grid=new Grid { Margin=new Thickness(0,4,0,12) };
-        for(int i=0;i<labels.Length*2-1;i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = i%2==0 ? new GridLength(76) : new GridLength(1,GridUnitType.Star) });
+        var grid=new Grid { Margin=new Thickness(0,compact?2:4,0,compact?4:12), HorizontalAlignment=compact?HorizontalAlignment.Left:HorizontalAlignment.Stretch };
+        for(int i=0;i<labels.Length*2-1;i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = i%2==0 ? new GridLength(compact?54:76) : compact ? new GridLength(4) : new GridLength(1,GridUnitType.Star) });
         for(int i=0;i<labels.Length;i++)
         {
             bool done=i<active || terminal;
@@ -124,7 +124,7 @@ internal sealed partial class MainWindow
                     Foreground=done?Brush("Success"):current?Brushes.White:Brush("Muted"), HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center } };
             var item=new StackPanel { HorizontalAlignment=HorizontalAlignment.Center };
             item.Children.Add(circle);
-            item.Children.Add(new TextBlock { Text=labels[i], FontSize=11, Margin=new Thickness(0,5,0,0), Foreground=current?Brush("Accent"):Brush("Muted"), HorizontalAlignment=HorizontalAlignment.Center });
+            item.Children.Add(new TextBlock { Text=labels[i], FontSize=11, Margin=new Thickness(0,5,0,0), Foreground=current?Brush("Accent"):Brush("Muted"), HorizontalAlignment=HorizontalAlignment.Center, TextAlignment=TextAlignment.Center, TextWrapping=compact?TextWrapping.Wrap:TextWrapping.NoWrap, MaxWidth=compact?54:double.PositiveInfinity });
             Grid.SetColumn(item,i*2);grid.Children.Add(item);
             if(i<labels.Length-1)
             {

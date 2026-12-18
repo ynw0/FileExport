@@ -29,7 +29,7 @@ internal static class ContentInspection
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static async Task<Inspection> ScanAsync(string source, string name, string previewDirectory,
-        DocumentTools tools, CancellationToken ct, ArchiveBudget? budget = null, int depth = 0)
+        DocumentTools tools, CancellationToken ct, ArchiveBudget? budget = null, int depth = 0, ScanReport? report = null)
     {
         ct.ThrowIfCancellationRequested();
         var evidence = new FindingCollector(tools.Options.Keywords);
@@ -49,13 +49,16 @@ internal static class ContentInspection
                     if (tools.CanRender(extension))
                     {
                         try { pages=await tools.RenderAsync(source,extension,previewDirectory,
-                            (content,location)=>Append(content,location,preview,evidence),MarkIncomplete,ct); }
+                            (content,location)=>Append(content,location,preview,evidence),MarkIncomplete,ct,report); }
                         catch(Exception error) when(error is not OutOfMemoryException && !ct.IsCancellationRequested)
                         { MarkIncomplete("网页排版渲染未完成，仍可查看提取的文字。"); }
                     }
                     break;
                 case var textFormat when TextFormats.Contains(textFormat):
-                    using (var input = File.OpenRead(source)) InspectText(input, extension, "正文", preview, evidence);
+                    string body;
+                    using (var input = File.OpenRead(source)) body = InspectText(input, extension, "正文", preview, evidence);
+                    if (SourcePreview.IsCode(extension))
+                        pages = await SourcePreview.Render(body, name, previewDirectory, tools.Options.MaxPages, ct, report);
                     if(extension is ".csv" or ".tsv")
                     {
                         try { WorkbookPreview.WriteDelimited(source,extension,previewDirectory); }
@@ -64,7 +67,7 @@ internal static class ContentInspection
                     break;
                 case var archiveFormat when ArchivePreview.Supports(archiveFormat):
                     return await ArchivePreview.ScanAsync(source, name, previewDirectory, tools, evidence,
-                        budget ?? new ArchiveBudget(tools.Options), depth, ct);
+                        budget ?? new ArchiveBudget(tools.Options), depth, ct, report);
                 case ".ofd":
                     EngineeringPreview.InspectOfd(source, (content,location) => Append(content,location,preview,evidence),
                         (content,location) => AddMatches(content,location,evidence), ct);
@@ -130,7 +133,7 @@ internal static class ContentInspection
                     if (!tools.CanRender(extension))
                         return new(preview.ToString(), evidence, "当前部署缺少该格式的完整扫描和预览能力。");
                     pages = await tools.RenderAsync(source, extension, previewDirectory,
-                        (content, location) => Append(content, location, preview, evidence), MarkIncomplete, ct);
+                        (content, location) => Append(content, location, preview, evidence), MarkIncomplete, ct, report);
                     break;
             }
 
@@ -140,6 +143,10 @@ internal static class ContentInspection
         catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
         {
             return new(preview.ToString(), evidence, "文件无法完整读取，可能已加密、损坏或编码不受支持。");
+        }
+        finally
+        {
+            if (report is not null) await report(100, "");
         }
     }
 
@@ -288,7 +295,7 @@ internal static class ContentInspection
         }
     }
 
-    private static void InspectText(Stream input, string extension, string location, StringBuilder preview, FindingCollector evidence)
+    private static string InspectText(Stream input, string extension, string location, StringBuilder preview, FindingCollector evidence)
     {
         var text = ReadText(input, MaxText * 4);
         if (text.Length > MaxText - preview.Length) throw new InvalidDataException("文件正文超过检测预算。");
@@ -318,6 +325,7 @@ internal static class ContentInspection
                     AddMatches(xml.Value, decodedLocation, evidence);
             }
         }
+        return text;
     }
 
     private static void InspectJson(JsonElement element, string location, FindingCollector evidence)

@@ -41,21 +41,41 @@ internal sealed partial class MainWindow
         var token = api.Token;
         var unread = await api.GetAsync<NotificationRow[]>("notifications");
         if (api.Token != token || notificationTab != tab) return;
+        var fresh = unread.Where(n => n.ReadAt is null).OrderByDescending(n => n.CreatedAt).ToArray();
+        if (fresh.Length > 0 && fresh[0].CreatedAt > lastAlert)
+        {
+            lastAlert = fresh[0].CreatedAt;
+            tray ??= new System.Windows.Forms.NotifyIcon
+            {
+                Icon = trayIcon ??= new System.Drawing.Icon(TerminalIconPath),
+                Text = station ? "文件外发 · 输出端" : "文件外发 · 办公端", Visible = true
+            };
+            tray.ShowBalloonTip(6000, fresh[0].Message, $"{fresh[0].Number}    共 {fresh.Length} 条未读通知",
+                System.Windows.Forms.ToolTipIcon.Info);
+        }
+        var settled = fresh.Where(item => item.IsSettled).ToArray();
+        if (settled.Length > 0)
+        {
+            var now = DateTime.UtcNow;
+            var done = new HashSet<Guid>();
+            foreach (var item in settled)
+            {
+                try
+                {
+                    await api.PutAsync($"notifications/{item.RequestId:D}/read", new { });
+                    done.Add(item.RequestId);
+                }
+                catch (Exception error) when (error is System.IO.IOException or System.Net.Http.HttpRequestException or TaskCanceledException)
+                { ClientDiagnostics.Write("通知自动已读失败", error.GetType().Name); }
+            }
+            if (api.Token != token || notificationTab != tab) return;
+            unread = unread.Select(item => done.Contains(item.RequestId) ? item with { ReadAt = item.ReadAt ?? now } : item).ToArray();
+        }
         if (tab.IsSelected) updateNotifications?.Invoke(unread);
-        var items = unread.Where(n => n.ReadAt is null).OrderByDescending(n => n.CreatedAt).ToArray();
+        var items = unread.Where(n => n.ReadAt is null && !n.IsSettled).OrderByDescending(n => n.CreatedAt).ToArray();
         tab.Header = items.Length > 0 ? $"通知（{items.Length}）" : "通知";
         if (notificationNavButton?.Content is StackPanel nav && nav.Children.OfType<TextBlock>().LastOrDefault() is TextBlock label)
             label.Text = items.Length > 0 ? $"通知（{items.Length}）" : "通知";
-        if (items.Length == 0) return;
-        var latest = items[0];
-        if (latest.CreatedAt <= lastAlert) return;
-        lastAlert = latest.CreatedAt;
-        tray ??= new System.Windows.Forms.NotifyIcon
-        {
-            Icon = trayIcon ??= new System.Drawing.Icon(TerminalIconPath), Text = station?"文件外发 · 输出端":"文件外发 · 办公端", Visible = true
-        };
-        tray.ShowBalloonTip(6000, latest.Message, $"{latest.Number}    共 {items.Length} 条未读通知",
-            System.Windows.Forms.ToolTipIcon.Info);
     }
 
     private sealed record NotificationRow(Guid RequestId, string Kind, string RequestState, DateTime CreatedAt, DateTime? ReadAt, string Number, string? Decision, string? Signer)
@@ -63,6 +83,9 @@ internal sealed partial class MainWindow
         public DateTime LocalTime => CreatedAt.ToLocalTime();
         public string Signature => Signer is null ? "" : $"{Signer}  {CreatedAt.ToUniversalTime().AddHours(8):yyyy-MM-dd}";
         public string ReadState => ReadAt.HasValue ? "已读" : "未读";
+        // 审批或导出已经结束的通知不再要求手动点已读。
+        public bool IsSettled => Kind == "Rejected" || RequestState is "Delivered" or "Canceled" or "Rejected"
+            || (Kind == "Review" && RequestState != "Review");
         public string Message => Kind switch
         {
             "Review" => "收到新的外发审批申请",

@@ -11,7 +11,10 @@ $Payload = (Get-Item -LiteralPath $Payload).FullName
 $manifest = Get-Content -LiteralPath (Join-Path $Payload 'release.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ([version]$manifest.version -lt [version]$PreviousVersion) { throw '不能用较早的安装包降级。' }
 $server = Test-Path -LiteralPath (Join-Path $Payload 'server\Server.exe')
-$services = @('FileExportStation','FileExportUsbProvisioner','FileExportScan','FileExportApi')
+$output = Test-Path -LiteralPath (Join-Path $Payload 'station\StationService.exe')
+$services = @()
+if ($output) { $services += 'FileExportStation','FileExportUsbProvisioner' }
+if ($server) { $services += 'FileExportScan','FileExportApi' }
 $running = @()
 $backup = Join-Path $Payload '..\previous'
 $changed = [Collections.Generic.List[string]]::new()
@@ -139,14 +142,13 @@ foreach ($file in $files) {
 $record = [ordered]@{ previous=$PreviousVersion; version=$manifest.version; installedAt=[DateTime]::UtcNow.ToString('o'); files=$changed }
 $recordPath = Join-Path $AppDir 'upgrade-history'
 New-Item -ItemType Directory -Path $recordPath,$backup -Force | Out-Null
-$restart = $server -and (($changed -match '^(server|station)\\').Count -gt 0 -or [IO.File]::Exists((Join-Path $Payload 'tools\postgresql-installer.exe')))
+$restart = ($server -or $output) -and (($changed -match '^(server|station)\\').Count -gt 0 -or [IO.File]::Exists((Join-Path $Payload 'tools\postgresql-installer.exe')))
 try {
     if ($restart) {
         Write-Output 'STEP=STOP'
         $running = @($services | Where-Object { (Get-Service -Name $_).Status -eq 'Running' })
         foreach ($name in $running) { Stop-Service -Name $name -ErrorAction Stop }
-        Write-Output 'STEP=DATABASE'
-        Update-Database
+        if ($server) { Write-Output 'STEP=DATABASE'; Update-Database }
     }
     foreach ($relative in $changed) {
         Write-Output "COPY=$($applied.Count+1)/$($changed.Count)"
@@ -159,7 +161,8 @@ try {
     }
     if ($restart) {
         Write-Output 'STEP=START'
-        foreach ($name in 'FileExportApi','FileExportScan','FileExportUsbProvisioner','FileExportStation') {
+        [array]::Reverse($services)
+        foreach ($name in $services) {
             Start-Service -Name $name -ErrorAction Stop
         }
     }

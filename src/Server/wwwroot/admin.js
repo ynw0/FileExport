@@ -21,6 +21,7 @@ function reset(){sessionStorage.removeItem("fileexport.session");sessionStorage.
 async function checkSetup(){
  $("loginError").textContent="";$("retrySetup").hidden=true;$("loginForm").hidden=true;$("setupForm").hidden=true;
  try{const s=await api("/management/setup");
+ $("clientDownloads").hidden=!s.downloads;
  if(s.initialized){$("loginTitle").textContent="管理员登录";$("loginDescription").textContent="使用拥有系统管理权限的账号登录。";$("loginForm").hidden=false}
  else{$("loginTitle").textContent="初始化管理中心";$("loginDescription").textContent=s.local?"首次使用，请为 admin 设置登录密码。":"请在业务服务器本机浏览器完成管理员初始化。";$("setupForm").hidden=!s.local}}
  catch(e){$("loginError").textContent=e.message;$("retrySetup").hidden=false}

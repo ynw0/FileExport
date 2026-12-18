@@ -34,6 +34,13 @@ try
         Assert(!volume.IsEmpty(), format + " 文件存在");
         volume.Clean(expected, CancellationToken.None);
         Assert(volume.IsEmpty() && volume.InspectLayout() == expected, format + " 归还清理");
+        var folderA = payload with { Id = Guid.NewGuid(), Name = "同名.txt", Folder = "req-1" };
+        var folderB = payload with { Id = Guid.NewGuid(), Name = "同名.txt", Folder = "req-2" };
+        var batch = volume.Write([folderA, folderB], CancellationToken.None);
+        Assert(batch.Complete && batch.VerifiedFiles.Length == 2, format + " 按申请目录批量写入");
+        Assert(new ExportVolume(disk).Verify([folderA, folderB], CancellationToken.None), format + " 批量目录复核");
+        volume.Clean(expected, CancellationToken.None);
+        Assert(volume.IsEmpty(), format + " 批量写入后清理");
         var previous = disk.Writes;
         try { volume.Clean(expected with { Length = expected.Length - 1 }, CancellationToken.None); throw new Exception("不匹配的分区未被拒绝"); }
         catch (InvalidDataException) { }
