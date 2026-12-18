@@ -11,6 +11,7 @@ internal static class MediaAdministration
         routes.MapGet("/", ListAsync);
         routes.MapPost("/devices", RegisterDeviceAsync);
         routes.MapPost("/{stationId:guid}/{bindingId:guid}/retire", RetireAsync);
+        routes.MapPost("/{stationId:guid}/{bindingId:guid}/restore", RestoreAsync);
     }
 
     private static async Task<IResult> ListAsync(HttpContext http, NpgsqlDataSource database, CancellationToken ct)
@@ -27,7 +28,7 @@ internal static class MediaAdministration
             ) d ON true
             LEFT JOIN export_request r ON r.id=d.request_id
             LEFT JOIN app_user u ON u.id=d.actor_id
-            LEFT JOIN binding_audit a ON a.binding_id=b.id AND a.action IN ('ReportLost','Quarantine')
+            LEFT JOIN binding_audit a ON a.binding_id=b.id AND a.action IN ('ReportLost','Quarantine','Restore')
             WHERE b.released_at IS NULL OR b.state IN ('Lost','NeedsReview')
             ORDER BY b.released_at IS NOT NULL,coalesce(b.released_at,b.bound_at) DESC,b.id LIMIT 200
             """);
@@ -120,6 +121,76 @@ internal static class MediaAdministration
             INSERT INTO binding_audit(binding_id,operator_id,action,operation_id,reason) VALUES ($1,$2,$3,$4,$5)
             ON CONFLICT(operation_id) DO NOTHING
             """, bindingId, actor.Id, input.Action, input.OperationId, reason);
+        if (await audit.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("操作编号已用于其他处置。");
+        await tx.CommitAsync(ct);
+        return Results.NoContent();
+    }
+
+    // 待核对且尚未退役的盘恢复为可用，未交付的申请恢复为可再次导出。
+    private static async Task<IResult> RestoreAsync(HttpContext http, Guid stationId, Guid bindingId,
+        RetireMedia input, NpgsqlDataSource database, CancellationToken ct)
+    {
+        var actor = RequestApi.User(http);
+        if (!actor.Has("Admin")) return Results.StatusCode(403);
+        if (input.OperationId == Guid.Empty || input.Action != "Restore" || input.ExpectedState != "NeedsReview" ||
+            string.IsNullOrWhiteSpace(input.Reason) || input.Reason.Length > 500)
+            return Results.BadRequest("请填写恢复原因。");
+
+        var reason = input.Reason.Trim();
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using var station = connection.Command(tx, "SELECT id FROM station WHERE id=$1 FOR UPDATE", stationId);
+        if (await station.ExecuteScalarAsync(ct) is null) return Results.NotFound();
+        await using var authorized = connection.Command(tx, """
+            SELECT 1 FROM app_user u JOIN user_role r ON r.user_id=u.id
+            WHERE u.id=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
+            """, actor.Id);
+        if (await authorized.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
+        await using var preparing = connection.Command(tx, """
+            SELECT 1 FROM media_preparation WHERE station_id=$1 AND state='Pending'
+            """, stationId);
+        if (await preparing.ExecuteScalarAsync(ct) is not null)
+            return Results.Conflict("介质配置尚未完成，请先核对。");
+
+        await using var previous = connection.Command(tx, """
+            SELECT binding_id=$2 AND operator_id=$3 AND action='Restore' AND reason=$4
+            FROM binding_audit a JOIN media_binding b ON a.binding_id=b.id
+            WHERE a.operation_id=$1 AND b.station_id=$5
+            """, input.OperationId, bindingId, actor.Id, reason, stationId);
+        if (await previous.ExecuteScalarAsync(ct) is bool same)
+            return same ? Results.NoContent() : Results.Conflict("操作编号已用于其他处置。");
+
+        await using var active = connection.Command(tx, """
+            SELECT 1 FROM delivery WHERE binding_id=$1 AND state IN ('Writing','ReadyToEject')
+            """, bindingId);
+        if (await active.ExecuteScalarAsync(ct) is not null)
+            return Results.Conflict("仍有进行中的交付，不能恢复。");
+
+        await using var closed = connection.Command(tx, """
+            WITH closed AS (
+                UPDATE delivery SET state='Canceled'
+                WHERE binding_id=$1 AND state='NeedsReview'
+                RETURNING id, request_id
+            ), restored AS (
+                UPDATE export_request SET status='Approved'
+                WHERE id IN (SELECT request_id FROM closed) AND status='NeedsReview'
+                RETURNING id
+            )
+            INSERT INTO workflow_audit(request_id,actor_id,delivery_id,action)
+            SELECT request_id,$2,id,'Restore' FROM closed
+            """, bindingId, actor.Id);
+        await closed.ExecuteNonQueryAsync(ct);
+
+        await using var update = connection.Command(tx, """
+            UPDATE media_binding SET state='Available', checkout_id=NULL
+            WHERE id=$1 AND station_id=$2 AND state='NeedsReview' AND released_at IS NULL
+            """, bindingId, stationId);
+        if (await update.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("盘状态已变化，请刷新后重试。");
+
+        await using var audit = connection.Command(tx, """
+            INSERT INTO binding_audit(binding_id,operator_id,action,operation_id,reason) VALUES ($1,$2,'Restore',$3,$4)
+            ON CONFLICT(operation_id) DO NOTHING
+            """, bindingId, actor.Id, input.OperationId, reason);
         if (await audit.ExecuteNonQueryAsync(ct) != 1) return Results.Conflict("操作编号已用于其他处置。");
         await tx.CommitAsync(ct);
         return Results.NoContent();

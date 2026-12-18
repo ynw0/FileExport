@@ -244,7 +244,7 @@ internal sealed record AuditRow(DateTime Time, string Action, Guid? Request, str
     {
         "ReviewDownload" => "审批人请求下载原件",
         "Bind" => "绑定专用盘", "Release" => "解除绑定", "ReportLost" => "挂失",
-        "Quarantine" => "隔离退役", "FileContentPurged" => "清理到期内容", _ => Action
+        "Quarantine" => "隔离退役", "Restore" => "恢复待核对", "FileContentPurged" => "清理到期内容", _ => Action
     };
 }
 

@@ -232,6 +232,7 @@ internal static class AuditApi
         "Ejected"=>"确认安全弹出","ReleasedBeforeWrite"=>"写入前取消领取","NeedsReview"=>"输出结果待核对",
         "ReturnBegin"=>"开始归还介质","ReturnCleaned"=>"介质归还完成","ReturnFailed"=>"介质归还失败",
         "Bind"=>"绑定专用盘","Release"=>"解除绑定","ReportLost"=>"介质挂失","Quarantine"=>"隔离退役",
+        "Restore"=>"恢复待核对",
         "FileContentPurged"=>"清理到期文件内容",_=>"其他操作"
     };
     internal sealed record AuditPage(List<AuditRecordView> Records,bool HasMore);

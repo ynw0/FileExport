@@ -13,7 +13,7 @@ $compiler = (Get-Item -LiteralPath $InnoCompiler).FullName
 $postgres = (Get-Item -LiteralPath $PostgreSqlInstaller).FullName
 $payload = (Get-Item -LiteralPath $PublishedPayload).FullName
 $output = [IO.Path]::GetFullPath($OutputDirectory)
-foreach ($entry in @('server/Server.exe','server/Migrations/008_management.sql','server/Migrations/012_advisory_scan.sql','server/Migrations/013_review_download.sql','server/Migrations/014_review_workflow.sql','server/playwright.ps1','server/wwwroot/index.html','server/wwwroot/admin.js',
+foreach ($entry in @('server/Server.exe','server/Migrations/008_management.sql','server/Migrations/012_advisory_scan.sql','server/Migrations/013_review_download.sql','server/Migrations/014_review_workflow.sql','server/Migrations/016_restore_review.sql','server/playwright.ps1','server/wwwroot/index.html','server/wwwroot/admin.js',
     'desktop/DesktopClient.exe','station/StationService.exe','server/coreclr.dll','desktop/coreclr.dll','station/coreclr.dll',
     'server/Tools/LibreOffice/program/soffice.exe','server/Tools/Poppler/Library/bin/pdftoppm.exe',
     'server/Tools/Tesseract/tesseract.exe','server/Tools/Tesseract/tessdata/chi_sim.traineddata',

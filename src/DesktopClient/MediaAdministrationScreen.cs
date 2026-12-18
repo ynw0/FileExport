@@ -12,7 +12,7 @@ internal sealed partial class MainWindow
         var details = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var reason = new TextBox { MaxLength = 500, Height = 70, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true };
         PendingRetirement? pending = null;
-        Button? lostButton = null, retireButton = null;
+        Button? lostButton = null, retireButton = null, restoreButton = null;
 
         async Task Refresh()
         {
@@ -49,13 +49,35 @@ internal sealed partial class MainWindow
             var row = table.SelectedItem as MediaRow;
             if (lostButton is not null) lostButton.IsEnabled = row is { ReleasedAt: null } && row.State is ("Available" or "CheckedOut" or "NeedsReview");
             if (retireButton is not null) retireButton.IsEnabled = row is { ReleasedAt: null, State: "NeedsReview" };
+            if (restoreButton is not null) restoreButton.IsEnabled = row is { ReleasedAt: null, State: "NeedsReview" };
             reason.Clear();
             details.Text = row?.LastJob is Guid job ? $"最近交付 {row.Number} · {row.DeliveryStateText}" : "";
         };
+        async Task Restore()
+        {
+            if (table.SelectedItem is not MediaRow row || row.ReleasedAt.HasValue || row.State != "NeedsReview")
+                throw new InvalidOperationException("请选择待核对的介质。");
+            if (string.IsNullOrWhiteSpace(reason.Text)) throw new InvalidOperationException("请填写处置原因。");
+            var note = reason.Text.Trim();
+            if (pending is null || pending.BindingId != row.BindingId || pending.Action != "Restore" || pending.Reason != note)
+            {
+                var response = MessageBox.Show(this,
+                    $"确认恢复专用盘“{row.AssetTag}”？盘将回到可用，尚未交付的待核对申请可以再次导出。盘内若已有残留文件，需解除绑定后重新格式化。",
+                    "确认恢复", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (response != MessageBoxResult.Yes) return;
+                pending = new(Guid.NewGuid(), row.BindingId, row.State, "Restore", note);
+            }
+            await api.PostAsync($"media-management/{row.StationId:D}/{row.BindingId:D}/restore", pending);
+            pending = null;
+            reason.Clear();
+            await Refresh();
+        }
+
         lostButton = Button("挂失并解除绑定", () => Retire(true));
         retireButton = Button("隔离退役并解除绑定", () => Retire(false));
-        lostButton.IsEnabled = retireButton.IsEnabled = false;
-        var footer = Form(details, Label("处置原因"), reason, Row(lostButton, retireButton));
+        restoreButton = Button("恢复待核对", Restore);
+        lostButton.IsEnabled = retireButton.IsEnabled = restoreButton.IsEnabled = false;
+        var footer = Form(details, Label("处置原因"), reason, Row(restoreButton, lostButton, retireButton));
         return (ListPage(Row(Button("刷新介质记录",Refresh)),table,footer),Refresh);
     }
 
