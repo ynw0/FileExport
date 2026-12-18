@@ -1,5 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "0.2.21"
+  #define AppVersion "0.2.23"
+#endif
+#ifndef Edition
+  #define Edition "VM"
 #endif
 [Setup]
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
@@ -13,7 +16,11 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 OutputDir={#OutputFolder}
+#if Edition == "VM"
 OutputBaseFilename=FileExport-Setup-x64-{#AppVersion}
+#else
+OutputBaseFilename=FileExport-{#Edition}-x64-{#AppVersion}
+#endif
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
@@ -36,6 +43,7 @@ WizardSelectComponents=选择安装内容
 WizardInstalling=正在安装文件外发管控
 WizardReady=准备安装
 
+#if Edition == "VM"
 [Types]
 Name: "vm"; Description: "单台虚拟机验收（服务端、申请端、输出端）"
 Name: "office"; Description: "仅安装申请客户端"
@@ -44,32 +52,86 @@ Name: "office"; Description: "仅安装申请客户端"
 Name: "desktop"; Description: "申请客户端"; Types: vm office; Flags: fixed
 Name: "vm"; Description: "本地服务端、数据库与输出端"; Types: vm
 
+#else
+[Types]
+Name: "fixed"; Description: "FileExport {#Edition}"
+[Components]
+#if Edition != "Server"
+Name: "desktop"; Description: "客户端"; Types: fixed; Flags: fixed
+#endif
+#if Edition != "Office"
+Name: "vm"; Description: "后台服务"; Types: fixed; Flags: fixed
+#endif
+#endif
 [Files]
 Source: "Update-FileExport.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "Uninstall-FileExport.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion
 Source: "release.json"; DestDir: "{code:InstallRoot}"; Flags: ignoreversion
+#if Edition != "Office"
 Source: "Initialize-FileExportDiagnostics.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+#endif
+#if Edition != "Server"
 Source: "{#Payload}\desktop\*"; DestDir: "{code:InstallRoot}\desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: desktop
+#endif
+#if Edition == "Server" || Edition == "VM"
 Source: "{#Payload}\server\*"; Excludes: "\Tools\LibreOffice\*,\Tools\Poppler\*,\Tools\Tesseract\*,\Tools\Browser\*"; DestDir: "{code:InstallRoot}\server"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
+#endif
+#if Edition == "Output" || Edition == "VM"
 Source: "{#Payload}\station\*"; DestDir: "{code:InstallRoot}\station"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
+#endif
+#if Edition == "Server" || Edition == "VM"
 Source: "Install-FileExportVm.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+#endif
+#if Edition == "Output" || Edition == "VM"
 Source: "Register-FileExportService.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+#endif
+#if Edition != "Office"
 Source: "ServiceRegistration.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+#endif
+#if Edition != "Office"
 Source: "WindowsServerIdentity.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+#endif
+#if Edition == "Output" || Edition == "VM"
 Source: "Set-FileExportUsbPolicy.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
+#endif
 Source: "..\部署与设备接入.md"; DestDir: "{code:InstallRoot}"; Flags: ignoreversion
+#if Edition == "Server" || Edition == "VM"
 Source: "{#Payload}\server\Tools\LibreOffice\*"; DestDir: "{code:InstallRoot}\server\Tools\LibreOffice"; Flags: ignoreversion recursesubdirs createallsubdirs solidbreak; Components: vm; Check: NeedBundle('LibreOffice')
+#endif
+#if Edition == "Server" || Edition == "VM"
 Source: "{#Payload}\server\Tools\Tesseract\*"; DestDir: "{code:InstallRoot}\server\Tools\Tesseract"; Flags: ignoreversion recursesubdirs createallsubdirs solidbreak; Components: vm; Check: NeedBundle('Tesseract')
+#endif
+#if Edition == "Server" || Edition == "VM"
 Source: "{#Payload}\server\Tools\Poppler\*"; DestDir: "{code:InstallRoot}\server\Tools\Poppler"; Flags: ignoreversion recursesubdirs createallsubdirs solidbreak; Components: vm; Check: NeedBundle('Poppler')
+#endif
+#if Edition == "Server" || Edition == "VM"
 Source: "{#Payload}\server\Tools\Browser\*"; DestDir: "{code:InstallRoot}\server\Tools\Browser"; Flags: ignoreversion recursesubdirs createallsubdirs solidbreak; Components: vm; Check: NeedBundle('Browser')
+#endif
+#if Edition == "Server" || Edition == "VM"
 Source: "{#PostgreSqlInstaller}"; DestDir: "{code:InstallRoot}\tools"; DestName: "postgresql-installer.exe"; Flags: ignoreversion solidbreak; Components: vm; Check: NeedBundle('PostgreSQL')
+#endif
 
+#if Edition == "Output"
+Source: "Install-Output.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion
+#endif
+#if Edition == "Server"
+Source: "{#Clients}\FileExport-Office-x64-{#AppVersion}.exe"; DestDir: "{code:InstallRoot}\server\Downloads"; DestName: "office.exe"; Flags: ignoreversion solidbreak
+Source: "{#Clients}\FileExport-Output-x64-{#AppVersion}.exe"; DestDir: "{code:InstallRoot}\server\Downloads"; DestName: "output.exe"; Flags: ignoreversion solidbreak
+#endif
 [Icons]
+#if Edition == "Server" || Edition == "VM"
 Name: "{group}\服务端管理网页"; Filename: "https://localhost:7443/"; Components: vm
+#endif
 Name: "{group}\诊断日志（管理员）"; Filename: "{commonappdata}\FileExportDiagnostics"
+#if Edition == "Office" || Edition == "VM"
 Name: "{group}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Office"; Components: desktop
-Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "https://localhost:7443/ --station"; IconFilename: "{app}\desktop\output.ico"; AppUserModelID: "FileExport.Output"; Components: vm
+#endif
+#if Edition == "Output" || Edition == "VM"
+Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress} --station"; IconFilename: "{app}\desktop\output.ico"; AppUserModelID: "FileExport.Output"; Components: vm
+#endif
+#if Edition == "VM"
 Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
+#endif
 
 [UninstallDelete]
 Type: files; Name: "{app}\tools\Uninstall-FileExport.ps1"
@@ -121,9 +183,20 @@ begin
   SaveLifecycleLog('install');
 end;
 
+function HasServer: Boolean;
+begin
+#if Edition == "Server"
+  Result := True;
+#elif Edition == "VM"
+  Result := WizardIsComponentSelected('vm');
+#else
+  Result := False;
+#endif
+end;
+
 procedure InitializeWizard;
 begin
-  OptionsPage := CreateInputQueryPage(wpSelectComponents, '连接设置', '配置申请端地址',
+  OptionsPage := CreateInputQueryPage(wpSelectComponents, '连接设置', '配置客户端地址',
     '请填写业务服务器的 HTTPS 地址。');
   OptionsPage.Add('已有服务器 HTTPS 地址：', False);
   OptionsPage.Values[0] := GetPreviousData('ServerAddress', 'https://localhost:7443/');
@@ -131,12 +204,12 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  Result := (PageID = OptionsPage.ID) and WizardIsComponentSelected('vm');
+  Result := (PageID = OptionsPage.ID) and HasServer;
 end;
 
 function ServerAddress(Param: String): String;
 begin
-  if WizardIsComponentSelected('vm') then Result := 'https://localhost:7443/'
+  if HasServer then Result := 'https://localhost:7443/'
   else Result := Trim(OptionsPage.Values[0]);
 end;
 
@@ -149,13 +222,15 @@ function NextButtonClick(CurPageID: Integer): Boolean;
 var Value: String;
 begin
   Result := True;
-  if (CurPageID = wpSelectComponents) and WizardIsComponentSelected('vm') and
+  if (CurPageID = wpSelectComponents) and HasServer and ('{#Edition}' = 'VM') and
      not FileExists(ExpandConstant('{app}\server\Server.exe')) then begin
     Result := MsgBox('单机测试模式将禁用本机普通 USB 存储驱动。请仅在专用测试机或虚拟机安装，确认没有正在使用的移动存储设备。是否继续？',
       mbConfirmation, MB_YESNO) = IDYES;
     Exit;
   end;
-  if (CurPageID <> OptionsPage.ID) or WizardIsComponentSelected('vm') then Exit;
+  if (CurPageID <> OptionsPage.ID) or HasServer then Exit;
+  if ('{#Edition}' = 'Output') and not FileExists(ExpandConstant('{app}\station\StationService.exe')) then
+    if MsgBox('专用输出端会停用普通 USB 存储。请确认这台电脑是专用输出机。', mbConfirmation, MB_YESNO) <> IDYES then begin Result := False; Exit; end;
   Value := Trim(OptionsPage.Values[0]);
   Result := (Pos('https://', Lowercase(Value)) = 1) and (Length(Value) > 8) and
             (Pos('"', Value) = 0) and (Pos(' ', Value) = 0) and (Pos(#9, Value) = 0);
@@ -190,7 +265,8 @@ begin
     Exit;
   end;
   WasServer := FileExists(ExpandConstant('{app}\server\Server.exe'));
-  if WasServer <> WizardIsComponentSelected('vm') then
+  if (WasServer <> HasServer) or
+     (FileExists(ExpandConstant('{app}\station\StationService.exe')) <> (('{#Edition}' = 'Output') or (HasServer and ('{#Edition}' = 'VM')))) then
     Result := '请选用原安装类型升级。';
   if (Result <> '') or not WasServer then Exit;
   ExtractTemporaryFile('Update-FileExport.ps1');
@@ -236,12 +312,22 @@ begin
       RaiseException('升级未完成。' + UpgradeError + #13#10 + SetupLogDescription);
     Exit;
   end;
-  if not WizardIsComponentSelected('vm') then Exit;
+#if Edition == "Output"
+  WizardForm.StatusLabel.Caption := '正在配置专用输出服务…';
+  Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
+    ExpandConstant('{app}\tools\Install-Output.ps1') + '" -AppDir "' + ExpandConstant('{app}') +
+    '" -ServerUrl "' + ServerAddress('') + '"';
+#else
+  if not HasServer then Exit;
   WizardForm.StatusLabel.Caption := '正在初始化本机数据库、账号与服务，请稍候…';
   Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + ExpandConstant('{app}\tools\Install-FileExportVm.ps1') +
     '" -AppDir "' + ExpandConstant('{app}') + '" -PostgreSqlInstaller "' +
     ExpandConstant('{app}\tools\postgresql-installer.exe') + '"';
-  Log('Launching FileExport VM configuration. The installer log exists before PowerShell starts.');
+#if Edition == "Server"
+  Args := Args + ' -ServerOnly';
+#endif
+#endif
+  Log('Configuring FileExport services.');
   try
     Started := ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args,
       ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code, Captured);
@@ -275,7 +361,7 @@ begin
   if Code <> 0 then begin
     if Phase = '' then Phase := 'PowerShell 启动';
     if Failure = '' then Failure := '配置程序未返回可显示的错误详情。';
-    RaiseException('单机验收安装失败，阶段 ' + Phase + '，退出码 ' + IntToStr(Code) +
+    RaiseException('安装配置失败，阶段 ' + Phase + '，退出码 ' + IntToStr(Code) +
       '。' + #13#10 + Failure + #13#10 + SetupLogDescription);
   end;
 end;
@@ -327,6 +413,7 @@ begin
   Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + Script +
     '" -AppDir "' + ExpandConstant('{app}') + '"';
   if KeepData then Args := Args + ' -KeepData';
+  Args := Args + ' -Edition {#Edition}';
   UninstallFailure := '';
   UninstallProgressForm.StatusLabel.Caption := '正在准备卸载…';
   UninstallProgressForm.ProgressBar.Style := npbstMarquee;

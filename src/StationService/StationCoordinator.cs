@@ -40,6 +40,15 @@ internal sealed class StationCoordinator
 
     internal async Task<string> HandleAsync(StationCommand input, CancellationToken ct, Action<int, string>? progress = null)
     {
+        if (input.Action == "Enroll" && !string.IsNullOrWhiteSpace(input.Token))
+        {
+            using var check = await api.PostAsync($"{StationPath}/heartbeat", null, ct);
+            if (check.IsSuccessStatusCode) return "ok";
+            using var enrollment = new HttpRequestMessage(HttpMethod.Post, $"management/stations/{station:D}/enroll");
+            enrollment.Headers.Authorization = new AuthenticationHeaderValue("Bearer", input.Token);
+            using var reply = await api.SendAsync(enrollment, ct);
+            return reply.IsSuccessStatusCode ? "ok" : $"输出机登记失败，请核对管理员权限和设备启用状态（HTTP {(int)reply.StatusCode}）。";
+        }
         // 归还格式化独占介质。只读查询直接返回进度，不排在长时间写盘操作之后。
         if (input.Action is "Binding" or "Status")
         {

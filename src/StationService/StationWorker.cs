@@ -68,7 +68,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                 var request = JsonSerializer.Deserialize<StationCommand>(bytes.AsSpan(0, count), Json);
                 if (request is null) continue;
                 string operation = request.Action is "Status" or "Binding" or "BindingCandidates" or "Bind" or "Release" or
-                    "Export" or "Eject" or "CancelPreparation" or "CancelExport" ? request.Action : "Unknown";
+                    "Enroll" or "Export" or "Eject" or "CancelPreparation" or "CancelExport" ? request.Action : "Unknown";
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 if (operation != "Status") logger.LogInformation("收到输出端命令：{Action}", operation);
                 if(cancelOnly)

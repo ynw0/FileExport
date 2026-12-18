@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)] [string] $PublishedPayload,
     [Parameter(Mandatory)] [string] $PostgreSqlInstaller,
     [Parameter(Mandatory)] [string] $OutputDirectory,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.2.22',
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.2.23',
     [ValidatePattern('^[0-9]+\.[0-9]+$')] [string] $PostgresVersion = '17.12'
 )
 $ErrorActionPreference = 'Stop'
@@ -37,7 +37,7 @@ $buildRoot = Join-Path ([IO.Path]::GetTempPath()) ("fileexport-iss-" + [Guid]::N
 $stage = Join-Path $buildRoot 'windows'
 New-Item -ItemType Directory -Path $stage | Out-Null
 $utf8Bom = [Text.UTF8Encoding]::new($true)
-foreach ($script in @('FileExportSetup.iss','Install-FileExportVm.ps1','Register-FileExportService.ps1',
+foreach ($script in @('FileExportSetup.iss','Install-FileExportVm.ps1','Install-Output.ps1','Register-FileExportService.ps1',
     'ServiceRegistration.ps1','WindowsServerIdentity.ps1','Set-FileExportUsbPolicy.ps1','Initialize-FileExportDiagnostics.ps1','Update-FileExport.ps1','Uninstall-FileExport.ps1')) {
     $contents = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $script))
     [IO.File]::WriteAllText((Join-Path $stage $script), $contents, $utf8Bom)
@@ -56,9 +56,13 @@ $inventory = foreach ($file in Get-ChildItem -LiteralPath $payload -File -Recurs
 [ordered]@{version=$Version; postgresql=$PostgresVersion; toolsRelease=[IO.File]::ReadAllText((Join-Path $payload 'server/Tools/THIRD-PARTY.txt')); files=$inventory} |
     ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stage 'release.json') -Encoding utf8
 try {
-    & $compiler "/DAppVersion=$Version" "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$output" (Join-Path $stage 'FileExportSetup.iss')
-    if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败，退出码 $LASTEXITCODE。" }
-    Get-Item -LiteralPath (Join-Path $output "FileExport-Setup-x64-$Version.exe")
+    foreach ($edition in 'Office','Output','Server','VM') {
+        $prefix = if ($edition -eq 'VM') { 'FileExport' } else { "FileExport-$edition" }
+        & $compiler '/Qp' "/DEdition=$edition" "/DClients=$output" "/DAppVersion=$Version" "/DPayload=$payload" "/DPostgreSqlInstaller=$postgres" "/DOutputFolder=$output" (Join-Path $stage 'FileExportSetup.iss')
+        if ($LASTEXITCODE -ne 0) { throw "$edition 编译失败，退出码 $LASTEXITCODE。" }
+        $name = if ($edition -eq 'VM') { "FileExport-Setup-x64-$Version.exe" } else { "$prefix-x64-$Version.exe" }
+        Get-Item -LiteralPath (Join-Path $output $name)
+    }
 }
 finally {
     $tempParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'

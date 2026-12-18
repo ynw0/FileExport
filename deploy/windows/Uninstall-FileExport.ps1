@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$AppDir,[switch]$KeepData)
+param([Parameter(Mandatory)][string]$AppDir,[switch]$KeepData,[ValidateSet("VM","Office","Output","Server")][string]$Edition="VM")
 $ErrorActionPreference = 'Stop'
 # Inno launches Windows PowerShell 5.1. Do not inherit PS7 module directories
 # (for example from an automated installation), which can register incompatible type data.
@@ -138,16 +138,16 @@ try {
     $stationExe=Join-Path $AppDir 'station\StationService.exe'
     # 只在本安装包含服务端或输出端时要求整套业务数据。办公端保留配置不依赖本机数据库。
     $vmInstall = (Test-Path -LiteralPath $serverExe -PathType Leaf) -or (Test-Path -LiteralPath $stationExe -PathType Leaf)
-    if ($KeepData -and $vmInstall) {
+    if ($KeepData -and $vmInstall -and $Edition -ne "Output") {
         foreach ($required in @(
             (Join-Path $root 'api.json'),
             (Join-Path $root 'scan.json'),
             (Join-Path $root 'migration.dpapi'),
             (Join-Path $root 'postgres\PG_VERSION'),
             (Join-Path $pgHome 'bin\pg_ctl.exe'),
-            (Join-Path $AppDir 'station\appsettings.json')
+            $(if ($Edition -ne 'Server') { Join-Path $AppDir 'station\appsettings.json' })
         )) {
-            if (!(Test-Path -LiteralPath $required -PathType Leaf)) {
+            if ($required -and !(Test-Path -LiteralPath $required -PathType Leaf)) {
                 throw "保留的数据不完整，未继续卸载：$required。请改用彻底删除。"
             }
         }
@@ -158,6 +158,17 @@ try {
         FileExportScan=$serverExe
         FileExportApi=$serverExe
         'FileExportVM-PostgreSQL'=(Join-Path $pgHome 'bin\pg_ctl.exe')
+    }
+    if ($Edition -eq 'Office') { return }
+    if ($Edition -eq 'Server') {
+        $servicePaths.Remove('FileExportStation')
+        $servicePaths.Remove('FileExportUsbProvisioner')
+        Get-NetFirewallRule -Name FileExportHttps -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    }
+    if ($Edition -eq 'Output') {
+        $servicePaths.Remove('FileExportApi')
+        $servicePaths.Remove('FileExportScan')
+        $servicePaths.Remove('FileExportVM-PostgreSQL')
     }
     # Check all service paths before stopping processes or changing machine state.
     foreach ($name in $servicePaths.Keys) { Assert-OwnedService $name $servicePaths[$name] }
@@ -190,8 +201,8 @@ try {
             if ($id -match '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}[^\\]*\\[^\\]+$') { [void]$ids.Add($id) }
         }
     }
-    if ((Test-Path -LiteralPath $usbKey) -or (Test-Path -LiteralPath $deviceKey) -or
-        (Test-Path -LiteralPath $stationExe)) {
+    if ($Edition -ne 'Server' -and ((Test-Path -LiteralPath $usbKey) -or (Test-Path -LiteralPath $deviceKey) -or
+        (Test-Path -LiteralPath $stationExe))) {
         $stationSid = $null
         try { $stationSid=([Security.Principal.NTAccount]::new('NT SERVICE\FileExportStation')).Translate([Security.Principal.SecurityIdentifier]).Value } catch {}
         $enum='HKLM:\SYSTEM\CurrentControlSet\Enum\USB'
@@ -252,22 +263,35 @@ try {
             $left=Get-Service -Name $name -ErrorAction SilentlyContinue
             if ($left) { $left.Dispose(); throw "卸载后仍存在服务：$name" }
         }
-        if ($vmInstall) {
+        if ($vmInstall -and $Edition -ne "Output") {
             foreach ($required in @(
                 (Join-Path $root 'api.json'),
                 (Join-Path $root 'scan.json'),
                 (Join-Path $root 'migration.dpapi'),
-                (Join-Path $root 'retained-station.json'),
+                $(if ($Edition -ne 'Server') { Join-Path $root 'retained-station.json' }),
                 (Join-Path $root 'postgres\PG_VERSION'),
                 (Join-Path $pgHome 'bin\pg_ctl.exe')
             )) {
-                if (!(Test-Path -LiteralPath $required -PathType Leaf)) { throw "保留数据时丢失：$required" }
+                if ($required -and !(Test-Path -LiteralPath $required -PathType Leaf)) { throw "保留数据时丢失：$required" }
             }
         }
         if ($restart) { exit 3010 }
         exit 0
     }
 
+    if ($Edition -eq 'Output') {
+        foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
+        $settings = Join-Path $AppDir 'station\appsettings.json'
+        if (Test-Path -LiteralPath $settings) {
+            $thumb = (Get-Content -Raw -LiteralPath $settings -Encoding UTF8 | ConvertFrom-Json).CertificateThumbprint
+            Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $thumb -and $_.Subject -like 'CN=FileExport Output *' } |
+                Remove-Item -DeleteKey -Force
+        }
+        foreach ($path in @((Join-Path $root 'station'),(Join-Path $root 'retained-station.json'),(Join-Path $AppDir 'station'),$diagnostics)) { Remove-ProductPath $path }
+        foreach ($key in @($deviceKey,$usbKey)) { if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force } }
+        if ($restart) { exit 3010 }
+        exit 0
+    }
     # Remove the isolated EDB installation using its own uninstaller first.
     $pgUninstaller=Join-Path $pgHome 'uninstall-postgresql.exe'
     if (Test-Path -LiteralPath $pgUninstaller -PathType Leaf) {

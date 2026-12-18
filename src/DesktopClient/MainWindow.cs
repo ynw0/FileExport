@@ -150,6 +150,15 @@ internal sealed partial class MainWindow : Window
             password.Clear();
             var session = await api.LoginAsync(login.Text.Trim(), credentials);
             api.Token = session.Token;
+            if (station && session.Roles.Contains("Admin"))
+            {
+                var result = await Gateway.StationAsync(new { action = "Enroll", token = session.Token });
+                if (result != "ok")
+                {
+                    await api.LogoutAsync();
+                    throw new InvalidOperationException(result);
+                }
+            }
             ClientDiagnostics.Write("登录成功");
             await ShowWorkspaceAsync(session);
         });

@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $AppDir,
-    [Parameter(Mandatory)] [string] $PostgreSqlInstaller
+    [Parameter(Mandatory)] [string] $PostgreSqlInstaller,
+    [switch] $ServerOnly
 )
 $ErrorActionPreference = 'Stop'
 $consoleEncoding = [Text.UTF8Encoding]::new($false)
@@ -44,6 +45,9 @@ $scanService = 'FileExportScan'
 $stationService = 'FileExportStation'
 $usbProvisioner = 'FileExportUsbProvisioner'
 $retained = Test-Path -LiteralPath (Join-Path $root 'retained-station.json')
+if ($ServerOnly) { $retained = Test-Path -LiteralPath (Join-Path $root 'api.json') }
+$serverServices = @($apiService,$scanService)
+if (!$ServerOnly) { $serverServices += $stationService }
 $serviceNames = @($databaseService,$apiService,$scanService,$stationService,$usbProvisioner)
 $existingServices = @(Get-Service -Name $serviceNames -ErrorAction SilentlyContinue | Where-Object { $_ })
 if (!$retained -and ((Test-Path -LiteralPath $pgHome) -or $existingServices)) {
@@ -210,14 +214,17 @@ if ($retained) {
     $apiConfig=Join-Path $root 'api.json'
     $scanConfig=Join-Path $root 'scan.json'
     $stationConfig=Join-Path $root 'retained-station.json'
+    if ($ServerOnly) { $stationConfig = $apiConfig }
     $psql = Join-Path $pgHome 'bin\psql.exe'
     foreach ($path in @($apiConfig,$scanConfig,$stationConfig,(Join-Path $root 'migration.dpapi'),(Join-Path $pgData 'PG_VERSION'),(Join-Path $pgHome 'bin\pg_ctl.exe'),$psql)) {
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "保留的数据不完整：$path" }
     }
-    $retainedStationId = [string](ConvertFrom-Json ([IO.File]::ReadAllText($stationConfig))).StationId
-    if ($retainedStationId -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
-        throw '保留的输出站编号无效。'
-    }
+if (!$ServerOnly) {
+        $retainedStationId = [string](ConvertFrom-Json ([IO.File]::ReadAllText($stationConfig))).StationId
+        if ($retainedStationId -notmatch '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
+            throw '保留的输出站编号无效。'
+        }
+}
     . (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
     . (Join-Path $PSScriptRoot 'WindowsServerIdentity.ps1')
     Initialize-FileExportEventLog
@@ -231,19 +238,21 @@ if ($retained) {
     if (!(Test-ServicePresent $scanService)) {
         Register-VirtualService $scanService $server ('scan --config "{0}"' -f $scanConfig)
     }
-    # 每次恢复都重新禁用普通 USB 存储。服务已存在时注册脚本不会再执行。
-    & (Join-Path $PSScriptRoot 'Set-FileExportUsbPolicy.ps1')
-    if (!(Test-ServicePresent $stationService)) {
-        & icacls.exe (Split-Path -Parent $station) '/setowner' '*S-1-5-32-544' '/T' '/Q' | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw '无法设置输出服务目录所有者。' }
-        & (Join-Path $AppDir 'tools\Register-FileExportService.ps1') -Mode Station -Executable $station -StationData $stationData -ReuseStationData
-    }
-    elseif (!(Test-ServicePresent $usbProvisioner)) { throw '保留的输出配置服务缺失。请彻底卸载后重新安装。' }
-    Copy-Item -LiteralPath $stationConfig -Destination (Join-Path $AppDir 'station\appsettings.json') -Force
-    Set-PrivatePath -Path (Join-Path $AppDir 'station\appsettings.json') -Accounts @("NT SERVICE\$stationService")
+if (!$ServerOnly) {
+        # 每次恢复都重新禁用普通 USB 存储。服务已存在时注册脚本不会再执行。
+        & (Join-Path $PSScriptRoot 'Set-FileExportUsbPolicy.ps1')
+        if (!(Test-ServicePresent $stationService)) {
+            & icacls.exe (Split-Path -Parent $station) '/setowner' '*S-1-5-32-544' '/T' '/Q' | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw '无法设置输出服务目录所有者。' }
+            & (Join-Path $AppDir 'tools\Register-FileExportService.ps1') -Mode Station -Executable $station -StationData $stationData -ReuseStationData
+        }
+        elseif (!(Test-ServicePresent $usbProvisioner)) { throw '保留的输出配置服务缺失。请彻底卸载后重新安装。' }
+        Copy-Item -LiteralPath $stationConfig -Destination (Join-Path $AppDir 'station\appsettings.json') -Force
+        Set-PrivatePath -Path (Join-Path $AppDir 'station\appsettings.json') -Accounts @("NT SERVICE\$stationService")
+}
     & (Join-Path $PSScriptRoot 'Initialize-FileExportDiagnostics.ps1') -Services
     Set-FileExportScanRecovery
-    foreach ($name in @($databaseService,$apiService,$scanService,$stationService,$usbProvisioner)) {
+    foreach ($name in (@($databaseService) + $serverServices)) {
         $service = Get-Service -Name $name -ErrorAction SilentlyContinue
         if (!$service) { continue }
         try {
@@ -252,10 +261,16 @@ if ($retained) {
         }
         finally { $service.Dispose() }
     }
+    if ($ServerOnly) {
+        Copy-Item -LiteralPath (Join-Path $root 'vm-ca.cer') -Destination (Join-Path $AppDir 'FileExport-Root.cer')
+        New-NetFirewallRule -Name FileExportHttps -DisplayName 'FileExport HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7443 -Profile Domain,Private -Program $server | Out-Null
+    }
     Wait-FileExportHttpsReady $uri
-    Confirm-FileExportStationSeen $psql (Get-MigrationSecret) $retainedStationId
-    Assert-FileExportUsbDisabled
-    Remove-Item -LiteralPath $stationConfig -Force
+if (!$ServerOnly) {
+        Confirm-FileExportStationSeen $psql (Get-MigrationSecret) $retainedStationId
+        Assert-FileExportUsbDisabled
+        Remove-Item -LiteralPath $stationConfig -Force
+}
     exit 0
 }
 
@@ -373,29 +388,36 @@ $caFile = Join-Path $root 'vm-ca.cer'
 Export-Certificate -Cert $ca -FilePath $caFile | Out-Null
 Import-Certificate -FilePath $caFile -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
 $provider = 'Microsoft Software Key Storage Provider'
-$serverCertificate = New-SelfSignedCertificate -Type SSLServerAuthentication -DnsName 'localhost' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider $provider -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(1)
-$stationCertificate = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileExport VM Station' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider $provider -KeyAlgorithm RSA -KeyLength 2048 -KeyUsage DigitalSignature -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.2' -NotAfter (Get-Date).AddYears(1)
-$stationCer = Join-Path $root 'station.cer'
-Export-Certificate -Cert $stationCertificate -FilePath $stationCer | Out-Null
-
-$requesterSecret = New-Secret
-$reviewerSecret = New-Secret
-$machine = [Guid]::NewGuid().ToString()
-Set-SetupPhase 'application-accounts'
-$env:ConnectionStrings__FileExport = "Host=127.0.0.1;Port=$port;Database=fileexport;Username=postgres;Password=$dbSecret"
-function Provision-User {
-    param([string] $Login, [string] $Secret, [string[]] $Roles)
-    $Secret | & $server provision user $Login @Roles
-    if ($LASTEXITCODE -ne 0) { throw "无法初始化账号 $Login。" }
+$dnsNames = @('localhost')
+if ($ServerOnly) {
+    $dnsNames += $env:COMPUTERNAME
+    $dnsNames += [Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName
+    $dnsNames = @($dnsNames | Select-Object -Unique)
 }
-try {
-    Provision-User 'applicant' $requesterSecret @('Applicant')
-    Provision-User 'reviewer' $reviewerSecret @('Approver')
-    & $server provision station $machine $stationCer
-    if ($LASTEXITCODE -ne 0) { throw '无法登记本机输出站。' }
-}
-finally { Remove-Item Env:ConnectionStrings__FileExport -ErrorAction SilentlyContinue }
+$serverCertificate = New-SelfSignedCertificate -Type SSLServerAuthentication -DnsName $dnsNames -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider $provider -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy Exportable -NotAfter (Get-Date).AddYears(1)
+if (!$ServerOnly) {
+    $stationCertificate = New-SelfSignedCertificate -Type Custom -Subject 'CN=FileExport VM Station' -Signer $ca -CertStoreLocation 'Cert:\LocalMachine\My' -Provider $provider -KeyAlgorithm RSA -KeyLength 2048 -KeyUsage DigitalSignature -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.2' -NotAfter (Get-Date).AddYears(1)
+    $stationCer = Join-Path $root 'station.cer'
+    Export-Certificate -Cert $stationCertificate -FilePath $stationCer | Out-Null
 
+    $requesterSecret = New-Secret
+    $reviewerSecret = New-Secret
+    $machine = [Guid]::NewGuid().ToString()
+    Set-SetupPhase 'application-accounts'
+    $env:ConnectionStrings__FileExport = "Host=127.0.0.1;Port=$port;Database=fileexport;Username=postgres;Password=$dbSecret"
+    function Provision-User {
+        param([string] $Login, [string] $Secret, [string[]] $Roles)
+        $Secret | & $server provision user $Login @Roles
+        if ($LASTEXITCODE -ne 0) { throw "无法初始化账号 $Login。" }
+    }
+    try {
+        Provision-User 'applicant' $requesterSecret @('Applicant')
+        Provision-User 'reviewer' $reviewerSecret @('Approver')
+        & $server provision station $machine $stationCer
+        if ($LASTEXITCODE -ne 0) { throw '无法登记本机输出站。' }
+    }
+    finally { Remove-Item Env:ConnectionStrings__FileExport -ErrorAction SilentlyContinue }
+}
 Set-SetupPhase 'windows-services'
 . (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
 . (Join-Path $PSScriptRoot 'WindowsServerIdentity.ps1')
@@ -404,11 +426,13 @@ $apiConfig = Join-Path $root 'api.json'
 $scanConfig = Join-Path $root 'scan.json'
 Register-VirtualService $apiService $server ('--config "{0}"' -f $apiConfig)
 Register-VirtualService $scanService $server ('scan --config "{0}"' -f $scanConfig)
-$stationFolder = Split-Path -Parent $station
-& icacls.exe $stationFolder '/setowner' '*S-1-5-32-544' '/T' '/Q' | Out-Null
-if ($LASTEXITCODE -ne 0) { throw '无法设置输出服务发布目录的受信所有者。' }
-Set-SetupPhase 'windows-services.FileExportStation'
-& (Join-Path $AppDir 'tools\Register-FileExportService.ps1') -Mode Station -Executable $station -StationData $stationData
+if (!$ServerOnly) {
+    $stationFolder = Split-Path -Parent $station
+    & icacls.exe $stationFolder '/setowner' '*S-1-5-32-544' '/T' '/Q' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '无法设置输出服务发布目录的受信所有者。' }
+    Set-SetupPhase 'windows-services.FileExportStation'
+    & (Join-Path $AppDir 'tools\Register-FileExportService.ps1') -Mode Station -Executable $station -StationData $stationData
+}
 $apiAccount = "NT SERVICE\$apiService"
 $scanAccount = "NT SERVICE\$scanService"
 $stationAccount = "NT SERVICE\$stationService"
@@ -419,10 +443,10 @@ catch {
     [Console]::Error.WriteLine('FILEEXPORT_DIAGNOSTICS: service logs unavailable; continuing installation.')
 }
 $rootAcl = Get-Acl -LiteralPath $root
-foreach ($account in @($apiAccount,$scanAccount,$stationAccount)) {
+foreach ($serviceName in $serverServices) {
     # 服务可遍历根目录和读取根目录权限，子文件权限仍由各自的独立 ACL 决定。
     $access = [System.Security.AccessControl.FileSystemAccessRule]::new(
-        $account,'ReadAndExecute','None','None','Allow')
+        "NT SERVICE\$serviceName",'ReadAndExecute','None','None','Allow')
     $rootAcl.AddAccessRule($access)
 }
 Set-Acl -LiteralPath $root -AclObject $rootAcl
@@ -436,7 +460,8 @@ Write-Json $apiConfig @{
     FileLibrary=$library
     DiagnosticsDirectory=(Join-Path $diagnostics 'Api')
     WindowsHttpsCertificateThumbprint=$serverCertificate.Thumbprint
-    Kestrel=@{Endpoints=@{Https=@{Url=$uri}}}
+    StationEnrollment=[bool]$ServerOnly
+    Kestrel=@{Endpoints=@{Https=@{Url=$(if ($ServerOnly) { 'https://0.0.0.0:7443' } else { $uri })}}}
 } @($apiAccount)
 
 $tools = @{
@@ -451,47 +476,54 @@ Write-Json $scanConfig @{
     ScanTools=$tools
 } @($scanAccount)
 
-Set-SetupPhase 'windows-keys.FileExportStation'
-Grant-FileExportCertificateKeyRead $stationCertificate $stationAccount
+if (!$ServerOnly) {
+    Set-SetupPhase 'windows-keys.FileExportStation'
+    Grant-FileExportCertificateKeyRead $stationCertificate $stationAccount
 
-Write-Json (Join-Path $AppDir 'station\appsettings.json') @{
-    StationId=$machine; ServerUrl="$uri/"; CertificateThumbprint=$stationCertificate.Thumbprint
-    StationData=$stationData
-    DiagnosticsDirectory=(Join-Path $diagnostics 'Station')
-} @($stationAccount)
+    Write-Json (Join-Path $AppDir 'station\appsettings.json') @{
+        StationId=$machine; ServerUrl="$uri/"; CertificateThumbprint=$stationCertificate.Thumbprint
+        StationData=$stationData
+        DiagnosticsDirectory=(Join-Path $diagnostics 'Station')
+    } @($stationAccount)
 
-$accounts = Join-Path $root 'Accounts.txt'
-@(
-    'FileExport 单机验收账号'
-    "服务器：$uri"
-    '管理员 admin：首次打开本机管理网页设置密码。'
-    "账号 applicant（申请和领取）：$requesterSecret"
-    "账号 reviewer（审批）：$reviewerSecret"
-    '管理网页：https://localhost:7443/；初始化后可在网页管理用户与角色。'
-) | Set-Content -LiteralPath $accounts -Encoding UTF8
-$installerIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
-try {
-    # 验收账号只允许安装者读取，避免快捷方式受 UAC 的管理员组权限影响。
-    Set-PrivatePath -Path $accounts -Accounts @($installerIdentity.Name) -Rights 'Read'
-    $rootAcl = Get-Acl -LiteralPath $root
-    $traverse = [Security.AccessControl.FileSystemAccessRule]::new(
-        $installerIdentity.User,'Traverse,ReadAttributes','None','None','Allow')
-    $rootAcl.AddAccessRule($traverse)
-    Set-Acl -LiteralPath $root -AclObject $rootAcl
+    $accounts = Join-Path $root 'Accounts.txt'
+    @(
+        'FileExport 单机验收账号'
+        "服务器：$uri"
+        '管理员 admin：首次打开本机管理网页设置密码。'
+        "账号 applicant（申请和领取）：$requesterSecret"
+        "账号 reviewer（审批）：$reviewerSecret"
+        '管理网页：https://localhost:7443/；初始化后可在网页管理用户与角色。'
+    ) | Set-Content -LiteralPath $accounts -Encoding UTF8
+    $installerIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        # 验收账号只允许安装者读取，避免快捷方式受 UAC 的管理员组权限影响。
+        Set-PrivatePath -Path $accounts -Accounts @($installerIdentity.Name) -Rights 'Read'
+        $rootAcl = Get-Acl -LiteralPath $root
+        $traverse = [Security.AccessControl.FileSystemAccessRule]::new(
+            $installerIdentity.User,'Traverse,ReadAttributes','None','None','Allow')
+        $rootAcl.AddAccessRule($traverse)
+        Set-Acl -LiteralPath $root -AclObject $rootAcl
+    }
+    finally { $installerIdentity.Dispose() }
 }
-finally { $installerIdentity.Dispose() }
-
 Set-SetupPhase 'service-readiness'
 # 检测进程异常退出时由 Windows 拉起。管理员主动停止不在此列。
 Set-FileExportScanRecovery
-foreach ($service in @($apiService,$scanService,$stationService)) {
+if ($ServerOnly) {
+    Copy-Item -LiteralPath $caFile -Destination (Join-Path $AppDir 'FileExport-Root.cer')
+    New-NetFirewallRule -Name FileExportHttps -DisplayName 'FileExport HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7443 -Profile Domain,Private -Program $server | Out-Null
+}
+foreach ($service in $serverServices) {
     Start-Service -Name $service
     Set-Service -Name $service -StartupType Automatic
 }
 Wait-FileExportHttpsReady $uri
-Set-SetupPhase 'station-authentication'
-# 公开的健康检查不能证明输出站证书可用，再用数据库里的最近心跳确认。
-Confirm-FileExportStationSeen $psql $dbSecret $machine
-Set-SetupPhase 'usb-policy-verification'
-Assert-FileExportUsbDisabled
+if (!$ServerOnly) {
+    Set-SetupPhase 'station-authentication'
+    # 公开的健康检查不能证明输出站证书可用，再用数据库里的最近心跳确认。
+    Confirm-FileExportStationSeen $psql $dbSecret $machine
+    Set-SetupPhase 'usb-policy-verification'
+    Assert-FileExportUsbDisabled
+}
 if ($transcriptStarted) { Stop-Transcript | Out-Null }

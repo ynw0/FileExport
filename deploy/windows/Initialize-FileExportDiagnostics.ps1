@@ -41,6 +41,7 @@ Protect-DiagnosticDirectory (Join-Path $root 'Installer')
 Protect-DiagnosticDirectory (Join-Path $root 'UsbProvisioner')
 if ($Services) {
     foreach ($name in @('Api','Scan','Station')) {
+        if (!(Get-Service -Name "FileExport$name" -ErrorAction SilentlyContinue)) { continue }
         $account = "NT SERVICE\FileExport$name"
         Protect-DiagnosticDirectory (Join-Path $root $name) $account
     }
