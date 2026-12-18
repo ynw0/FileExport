@@ -85,8 +85,15 @@ async function roles(root){const list=await api("/management/roles");const grid=
 async function media(root){
  const [s,records]=await Promise.all([api("/management/services"),api("/media-management")]);
  const q=el("input"), result=el("div");q.placeholder="搜索介质编号或领取人";q.setAttribute("aria-label","搜索介质");
- function render(){const rows=records.filter(r=>!q.value.trim()||(r.assetTag+" "+(r.lastOperator||"")).toLowerCase().includes(q.value.trim().toLowerCase()));result.replaceChildren(table(["介质编号","状态","最近领取人","最近交付","处置原因","操作"],rows.map(r=>[r.assetTag,pill(r.releasedAt&&r.state==="NeedsReview"?"已隔离退役":mediaNames[r.state]||r.state,r.state==="Available"?"good":"warn"),r.lastOperator,r.deliveryState==="Delivered"?"已交付":r.deliveryState==="ReadyToEject"?"待弹出":r.deliveryState==="NeedsReview"?"待核对":r.deliveryState==="Writing"?"写入中":"—",r.reason,add(el("div","actions"),...(!r.releasedAt&&["Available","CheckedOut","NeedsReview"].includes(r.state)?[btn("挂失",()=>retireDialog(r,"ReportLost"),"secondary danger")]:[]),...(!r.releasedAt&&r.state==="NeedsReview"?[btn("隔离退役",()=>retireDialog(r,"Quarantine"),"secondary danger")]:[]))])))}
+ function render(){const rows=records.filter(r=>!q.value.trim()||(r.assetTag+" "+(r.lastOperator||"")).toLowerCase().includes(q.value.trim().toLowerCase()));result.replaceChildren(table(["介质编号","状态","最近领取人","最近交付","处置原因","操作"],rows.map(r=>[r.assetTag,pill(r.releasedAt&&r.state==="NeedsReview"?"已隔离退役":mediaNames[r.state]||r.state,r.state==="Available"?"good":"warn"),r.lastOperator,r.deliveryState==="Delivered"?"已交付":r.deliveryState==="ReadyToEject"?"待弹出":r.deliveryState==="NeedsReview"?"待核对":r.deliveryState==="Writing"?"写入中":"—",r.reason,add(el("div","actions"),...(!r.releasedAt&&["Available","CheckedOut","NeedsReview"].includes(r.state)?[btn("挂失",()=>retireDialog(r,"ReportLost"),"secondary danger")]:[]),...(!r.releasedAt&&r.state==="NeedsReview"?[btn("恢复待核对",()=>restoreDialog(r),"secondary"),btn("隔离退役",()=>retireDialog(r,"Quarantine"),"secondary danger")]:[]))])))}
  q.oninput=render;render();root.append(header("介质管理","绑定及换盘在对应输出机操作。"),panel("已登记介质",add(el("div","filters"),q),result),panel("输出机绑定",stationTable(s.stations,false)))
+}
+function restoreDialog(row){
+ const d=el("dialog"),form=el("form","dialog-form"),reason=el("textarea"),err=el("p","error"),save=el("button","primary","恢复待核对");
+ reason.required=true;reason.maxLength=500;save.type="submit";const operationId=crypto.randomUUID();
+ form.append(el("h2",null,"恢复待核对 · "+row.assetTag),el("p","hint","盘回到可用，尚未交付的待核对申请可以再次导出。盘内若已有残留文件，需解除绑定后重新格式化。"),field("恢复原因",reason),err,add(el("div","actions"),save,btn("取消",()=>d.close())));
+ d.append(form);document.body.append(d);d.onclose=()=>d.remove();
+ form.onsubmit=async e=>{e.preventDefault();if(!reason.value.trim()){err.textContent="请填写恢复原因。";return}save.disabled=true;try{await api("/media-management/"+row.stationId+"/"+row.bindingId+"/restore","POST",{operationId,action:"Restore",expectedState:"NeedsReview",reason:reason.value.trim()});d.close();await navigate("media");notice("介质已恢复，可再次导出。")}catch(e){err.textContent=e.message}finally{save.disabled=false}};d.showModal();
 }
 function retireDialog(row,action){
  const label=action==="ReportLost"?"挂失":"隔离退役",d=el("dialog"),form=el("form","dialog-form"),reason=el("textarea"),err=el("p","error"),save=el("button","primary",label);

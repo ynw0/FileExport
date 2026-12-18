@@ -288,8 +288,9 @@ internal sealed class StationCoordinator
         if (!verified.IsSubsetOf(staged.Select(file => file.Id)))
             throw new InvalidDataException("介质组件回执不属于获批文件清单。");
         // 在网络回执前保存组件结果，断网后只重发已经取得的逐件回执。
+        if (!result.Ok) logger.LogWarning("写入未完成：{Reason}", result.Failure ?? "未返回原因");
         Save(pending with { Phase = "WriteReported", VerifiedFiles = verified.ToArray(),
-            WriteComplete = result.Ok && verified.Count == staged.Count });
+            WriteComplete = result.Ok && verified.Count == staged.Count, Failure = result.Failure });
         return await RecoverAsync(ct) ?? "请刷新输出状态。";
     }
 
@@ -351,7 +352,7 @@ internal sealed class StationCoordinator
         var claimed = await response.Content.ReadFromJsonAsync<BatchClaim>(ct) ?? throw new IOException("领取响应没有文件清单。");
         if (claimed.Jobs.Length != members.Length || claimed.Jobs.Any(job => job.Files.Length == 0))
             throw new IOException("领取清单为空。");
-        var usedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var staged = new List<StagedFile>();
         var updated = new BatchMember[members.Length];
         long downloaded = 0, total = claimed.Jobs.Sum(job => job.Files.Sum(file => file.Length));
@@ -361,16 +362,16 @@ internal sealed class StationCoordinator
             var job = claimed.Jobs[index];
             if (job.JobId != members[index].JobId || job.RequestId != members[index].RequestId)
                 throw new InvalidDataException("领取清单与所选申请不一致。");
-            var folder = UniqueFolder(ExportFolder(job.Number, job.RequestId), usedFolders);
             foreach (var file in job.Files)
             {
+                var diskName = UniqueDiskName(file.Name, usedNames);
                 void Report(long currentLength) => progress?.Invoke(0,
-                    $"正在下载 {folder}/{file.Name}，已下载 {(downloaded + currentLength) / 1048576d:0.0}/{total / 1048576d:0.0} MiB，平均速度 {(downloaded + currentLength) / 1048576d / Math.Max(0.1, downloadClock.Elapsed.TotalSeconds):0.0} MiB/s");
+                    $"正在下载 {diskName}，已下载 {(downloaded + currentLength) / 1048576d:0.0}/{total / 1048576d:0.0} MiB，平均速度 {(downloaded + currentLength) / 1048576d / Math.Max(0.1, downloadClock.Elapsed.TotalSeconds):0.0} MiB/s");
                 Report(0);
-                staged.Add((await DownloadAsync(job.JobId, file, ct, Report)) with { Folder = folder });
+                staged.Add((await DownloadAsync(job.JobId, file, ct, Report)) with { Name = diskName });
                 downloaded += file.Length;
             }
-            updated[index] = new(job.JobId, job.RequestId, folder, job.Files.Select(file => file.Id).ToArray());
+            updated[index] = new(job.JobId, job.RequestId, "", job.Files.Select(file => file.Id).ToArray());
         }
         pending = pending with { Batch = updated };
         Save(pending);
@@ -386,8 +387,9 @@ internal sealed class StationCoordinator
         var verified = result.VerifiedFiles?.ToHashSet() ?? [];
         if (!verified.IsSubsetOf(staged.Select(file => file.Id)))
             throw new InvalidDataException("介质组件回执不属于获批文件清单。");
+        if (!result.Ok) logger.LogWarning("批量写入未完成：{Reason}", result.Failure ?? "未返回原因");
         Save(pending with { Phase = "WriteReported", VerifiedFiles = verified.ToArray(),
-            WriteComplete = result.Ok && verified.Count == staged.Count });
+            WriteComplete = result.Ok && verified.Count == staged.Count, Failure = result.Failure });
         return await RecoverAsync(ct) ?? "请刷新输出状态。";
     }
 
@@ -398,7 +400,7 @@ internal sealed class StationCoordinator
         {
             await SettleOpenBatchAsync(batch, ct);
             Finish(pending);
-            return "专用盘暂停使用并等待核对，已取得的文件回执已登记。";
+            return ReviewMessage(pending.Failure);
         }
         var verified = pending.VerifiedFiles?.ToHashSet() ?? [];
         foreach (var member in batch)
@@ -430,22 +432,26 @@ internal sealed class StationCoordinator
         }
     }
 
-    private static string ExportFolder(string number, Guid requestId)
+    // 多项申请的文件都写在盘根目录。同名文件追加序号，不建申请子目录。
+    private static string UniqueDiskName(string name, HashSet<string> used)
     {
-        var cleaned = new string((number ?? "").Where(c => char.IsAsciiLetterOrDigit(c) || c == '-').ToArray());
-        return cleaned.Length is >= 1 and <= 40 ? cleaned : requestId.ToString("N")[..12];
+        var candidate = name;
+        for (int suffix = 2; !used.Add(candidate); suffix++)
+        {
+            int dot = name.LastIndexOf('.');
+            string stem = dot > 0 ? name[..dot] : name;
+            string extension = dot > 0 ? name[dot..] : "";
+            string tail = "-" + suffix.ToString();
+            if (stem.Length + tail.Length + extension.Length > 180)
+                stem = stem[..Math.Max(1, 180 - tail.Length - extension.Length)];
+            candidate = stem + tail + extension;
+        }
+        return candidate;
     }
 
-    private static string UniqueFolder(string folder, HashSet<string> used)
-    {
-        var name = folder;
-        for (int suffix = 2; !used.Add(name); suffix++)
-        {
-            var tail = "-" + suffix.ToString();
-            name = (folder.Length + tail.Length <= 40 ? folder : folder[..(40 - tail.Length)]) + tail;
-        }
-        return name;
-    }
+    private static string ReviewMessage(string? failure) =>
+        string.IsNullOrWhiteSpace(failure) ? "专用盘暂停使用并等待核对，已取得的文件回执已登记。"
+            : "专用盘暂停使用并等待核对。" + failure;
 
     private async Task<string?> RecoverAsync(CancellationToken ct, bool allowEject = true)
     {
@@ -528,7 +534,7 @@ internal sealed class StationCoordinator
             case "PartialReported":
                 await SendDeliveryAsync(pending.Id, "Uncertain", null, ct);
                 Finish(pending);
-                return "专用盘暂停使用并等待核对，已取得的文件回执已登记。";
+                return ReviewMessage(pending.Failure);
             case "StartingReturn":
             case "Cleaning":
             case "Cleaned":
@@ -725,9 +731,13 @@ internal sealed class StationCoordinator
 
     private void Finish(Journal completed)
     {
-        string directory = Path.Combine(root, completed.Id.ToString("N"));
-        if (Directory.Exists(directory))
+        var ids = new HashSet<Guid> { completed.Id };
+        if (completed.Batch is not null)
+            foreach (var member in completed.Batch) ids.Add(member.JobId);
+        foreach (var id in ids)
         {
+            string directory = Path.Combine(root, id.ToString("N"));
+            if (!Directory.Exists(directory)) continue;
             foreach (var file in Directory.EnumerateFiles(directory)) File.Delete(file);
             Directory.Delete(directory);
         }
@@ -735,7 +745,7 @@ internal sealed class StationCoordinator
     }
 
     private sealed record Journal(Guid Id, BindingView Binding, string Attachment, string Phase,
-        Guid[]? VerifiedFiles = null, bool WriteComplete = false, BatchMember[]? Batch = null);
+        Guid[]? VerifiedFiles = null, bool WriteComplete = false, BatchMember[]? Batch = null, string? Failure = null);
     private sealed record BatchMember(Guid JobId, Guid RequestId, string Folder, Guid[] FileIds);
     private sealed record BatchClaim(BatchJob[] Jobs);
     private sealed record BatchJob(Guid JobId, Guid RequestId, string Number, DeliveryFile[] Files);

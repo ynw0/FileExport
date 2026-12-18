@@ -10,7 +10,7 @@ using DiscUtils.ExFat.Internal.Filesystem;
 namespace FileExport.WindowsMedia;
 
 public sealed record ApprovedPayload(Guid Id, string Name, string Path, long Length, string Sha256, string? Folder = null);
-public sealed record MediaWriteResult(bool Complete, Guid[] VerifiedFiles);
+public sealed record MediaWriteResult(bool Complete, Guid[] VerifiedFiles, string? Failure = null);
 
 internal sealed record VolumeLayout(uint Start, uint Length, byte PartitionType, string FileSystem);
 
@@ -179,9 +179,9 @@ internal sealed class ExportVolume
                     throw new IOException("盘内文件读回核对失败。");
                 verified.Add(file.Id);
             }
-            catch (IOException)
+            catch (IOException error)
             {
-                return new(false, verified.ToArray());
+                return new(false, verified.ToArray(), error.Message);
             }
         }
         progress?.Invoke(100, "全部文件已写入并通过读回校验，正在安全弹出");

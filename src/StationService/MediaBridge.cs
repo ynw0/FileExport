@@ -7,7 +7,7 @@ internal sealed record BridgeOperation(string Action, Guid? Job = null, string? 
     string? HardwareSerial = null, string? Attachment = null, IReadOnlyList<StagedFile>? Files = null);
 internal sealed record StagedFile(Guid Id, string Name, string Path, long Length, string Sha256, string? Folder = null);
 internal sealed record BridgeReply(bool Ok, string? Attachment, MediaObservation? Observation, bool InitializedEmpty,
-    Guid[]? VerifiedFiles, string? FileSystem = null);
+    Guid[]? VerifiedFiles, string? FileSystem = null, string? Failure = null);
 
 internal sealed class MediaBridge(string stationData) : IDisposable
 {
@@ -68,7 +68,7 @@ internal sealed class MediaBridge(string stationData) : IDisposable
                     file.Length, file.Sha256, file.Folder)).ToArray()
                     ?? throw new InvalidDataException("缺少服务器批准的写入清单。");
                 var written = media.Write(job, instance, serial, attachment, files, ct, progress);
-                return new BridgeReply(written.Complete, null, null, false, written.VerifiedFiles);
+                return new BridgeReply(written.Complete, null, null, false, written.VerifiedFiles, Failure: written.Failure);
             case "Eject":
                 await media.EjectAsync(job, instance, serial, attachment, UsbProvisioningClient.EjectAsync, ct);
                 break;
