@@ -159,11 +159,12 @@ try {
         $applied.Add($relative)
         Copy-Item -LiteralPath (Join-Path $Payload $relative) -Destination $target -Force
     }
+    if ($server -and !$output) {
+        . (Join-Path $AppDir 'tools\WindowsServerIdentity.ps1')
+        Install-FileExportHttpsRules -ServerPath (Join-Path $AppDir 'server\Server.exe')
+        if ($restart) { Update-FileExportHttpsCertificate -Root (Join-Path $env:ProgramData 'FileExportVM') }
+    }
     if ($restart) {
-        if ($server -and !$output) {
-            . (Join-Path $AppDir 'tools\WindowsServerIdentity.ps1')
-            Update-FileExportHttpsCertificate -Root (Join-Path $env:ProgramData 'FileExportVM')
-        }
         Write-Output 'STEP=START'
         [array]::Reverse($services)
         foreach ($name in $services) {
