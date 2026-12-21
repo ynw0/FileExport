@@ -9,6 +9,7 @@ internal static class MediaAdministration
     {
         var routes = RequestApi.UserRoutes(app, "/media-management");
         routes.MapGet("/", ListAsync);
+        routes.MapGet("/devices", ListDevicesAsync);
         routes.MapPost("/devices", RegisterDeviceAsync);
         routes.MapPost("/{stationId:guid}/{bindingId:guid}/retire", RetireAsync);
         routes.MapPost("/{stationId:guid}/{bindingId:guid}/restore", RestoreAsync);
@@ -42,6 +43,22 @@ internal static class MediaAdministration
                 reader.IsDBNull(8) ? null : reader.GetString(8), reader.IsDBNull(9) ? null : reader.GetString(9),reader.IsDBNull(10) ? null : reader.GetString(10), reader.GetString(11)));
         }
         return Results.Ok(result);
+    }
+
+    // 登记不要求已有绑定，清单直接读取设备台账。
+    private static async Task<IResult> ListDevicesAsync(HttpContext http, NpgsqlDataSource database, CancellationToken ct)
+    {
+        if (!RequestApi.User(http).Has("Admin")) return Results.StatusCode(403);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var command = connection.Command(null, """
+            SELECT asset_tag, hardware_serial, registered_at FROM export_device
+            WHERE enabled ORDER BY registered_at DESC, id
+            """);
+        var devices = new List<RegisteredDevice>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            devices.Add(new(reader.GetString(0), reader.GetString(1), reader.GetDateTime(2)));
+        return Results.Ok(devices);
     }
 
     // 管理员只登记身份。各办公电脑随后自行拉取这份清单并配置对应实例的驱动。

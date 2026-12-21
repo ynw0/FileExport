@@ -4,3 +4,5 @@ public sealed record BindingCandidate(string DeviceInstanceId, string HardwareSe
     string AssetTag, string Model, long CapacityBytes, bool NeedsConfiguration = false);
 
 public sealed record BindingCandidatesReply(IReadOnlyList<BindingCandidate> Devices, string? Message = null);
+
+public sealed record RegisteredDevice(string AssetTag, string HardwareSerial, DateTime RegisteredAt);

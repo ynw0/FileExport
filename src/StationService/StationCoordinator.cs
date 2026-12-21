@@ -634,13 +634,13 @@ internal sealed class StationCoordinator
         var instances = await response.Content.ReadFromJsonAsync<string[]>(ct) ?? [];
         if (!instances.Any(item => item.Equals(instance, StringComparison.OrdinalIgnoreCase)))
             return "这只盘尚未登记，不能配置驱动。";
-        await UsbProvisioningClient.StageAsync(instance, ct);
         var candidate = bridge.ListEligibleMedia(ct).SingleOrDefault(device =>
-            device.NeedsConfiguration &&
             device.DeviceInstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase) &&
             device.HardwareSerial.Equals(serial, StringComparison.OrdinalIgnoreCase));
-        if (candidate is not null) await bridge.ConfigureSelectedMediaAsync(candidate, ct);
-        return "已登记。这台电脑已配置手里的这只专用盘；其他电脑会在它插入前预置同一实例。";
+        if (candidate is null) return "本机未检测到所选设备，请重新插入并检查驱动状态。";
+        // 配置流程会预置驱动，并在设备重新枚举后核验私有接口。
+        await bridge.ConfigureSelectedMediaAsync(candidate, ct);
+        return "本机驱动已就绪。首次使用请点击“绑定介质”，绑定时会格式化 U 盘。";
     }
 
     private async Task<string> CancelPreparationAsync(string? token, CancellationToken ct)
