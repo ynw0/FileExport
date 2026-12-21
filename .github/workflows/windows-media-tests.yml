@@ -113,7 +113,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           foreach ($component in @(@('Server','server'),@('DesktopClient','desktop'),@('StationService','station'))) {
-            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.24
+            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.25
             if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
           }
       - name: Bundle offline document tools
@@ -164,7 +164,7 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' }
           }
-          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.24
+          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.25
       - name: Publish private GitHub prerelease
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/universal-usb'
         env:
@@ -173,7 +173,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           # 两条开发线各自发布，标签不同，避免互相覆盖。安装包约 1.2 GB，超过 Actions 产物配额。
-          $version='0.2.24'
+          $version='0.2.25'
           $packages = @("FileExport-Setup","FileExport-Server") |
             ForEach-Object { (Get-Item "./dist/$_-x64-$version.exe").FullName }
           $universal = $env:GITHUB_REF -eq 'refs/heads/universal-usb'
