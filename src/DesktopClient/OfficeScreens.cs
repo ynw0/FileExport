@@ -41,7 +41,7 @@ internal sealed partial class MainWindow
     {
         var host = new Grid();
         var leftPane = new Grid();
-        var workbenchHost = new Grid();
+        var dashboard = new DockPanel();
         Action<IEnumerable<string>>? addToEditor = null;
         var infoText = Hint("请选择申请。");
         var approvalSlot = new ContentControl();
@@ -74,7 +74,6 @@ internal sealed partial class MainWindow
         var scanServiceDetail = Hint("");
         var scanResultHeadline=Hint("尚未选择申请。");
         var scanProgressLabel = Hint("选择申请查看文件检测进度。");
-        Button? newRequestButton=null;
         void UpdateOverview()
         {
             scanServiceState.Text = scanOnline switch { true => "检测服务运行正常", false => "检测服务离线", _ => "暂时无法确认检测服务状态" };
@@ -176,14 +175,14 @@ internal sealed partial class MainWindow
 
         async Task NewRequest(RequestRow? original = null)
         {
-            if(workbenchHost.Children.Count>1)return;
+            if (addToEditor is not null) return;
             var reviewers = await api.GetAsync<Reviewer[]>("requests/reviewers");
             var reviewer = new ComboBox { ItemsSource = reviewers, DisplayMemberPath = "DisplayName", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
                 SelectedItem = reviewers.FirstOrDefault(r => r.Login == original?.Reviewer) ?? (reviewers.Length == 1 ? reviewers[0] : null) };
             var recipient = new TextBox { Text = original?.Recipient ?? "", MaxLength = 256 };
-            var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, MinHeight = 48, AcceptsReturn = true,
+            var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, MinHeight = 96, AcceptsReturn = true,
                 VerticalContentAlignment = VerticalAlignment.Top, VerticalAlignment = VerticalAlignment.Stretch,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, TextWrapping = TextWrapping.Wrap };
+                VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, TextWrapping = TextWrapping.Wrap };
             var selected = new List<string>();
             var list = new ListBox { Padding = new Thickness(8), BorderThickness = new Thickness(0), Background = Brushes.Transparent,
                 MinHeight = 112, SelectionMode = SelectionMode.Extended, AllowDrop = true };
@@ -210,14 +209,14 @@ internal sealed partial class MainWindow
             var save = new Button { Content = "保存草稿" };
             var send = new Button { Content = "提交申请", Style = (Style)FindResource("PrimaryButton"), IsDefault = true };
             var close = new Button { Content = "返回列表" };
-            var note = Hint("可多选文件，也可将文件拖入下方列表；最多添加 20 个文件。");
+            var note = Hint("可多选文件或拖入文件添加区，最多添加 20 个文件。");
             var editor = new DockPanel { Margin = new Thickness(0) };
             var actions = Row(send, save, close);
             DockPanel.SetDock(actions, Dock.Bottom);editor.Children.Add(actions);
             DockPanel.SetDock(note,Dock.Bottom);editor.Children.Add(note);
             var steps=FlowStrip(["提交申请","安全检测","审批处理","输出外发"],0);
             DockPanel.SetDock(steps,Dock.Top);editor.Children.Add(steps);
-            var title=Label(original is null?"新建外发申请":"创建新版申请");
+            var title=SectionTitle(original is null?"新建外发申请":"创建新版申请");
             DockPanel.SetDock(title,Dock.Top);editor.Children.Add(title);
             var editColumns=new Grid();
             editColumns.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(1,GridUnitType.Star) });
@@ -243,18 +242,15 @@ internal sealed partial class MainWindow
             var fileCard=Card(filePanel,new Thickness(9),new Thickness(0));
             Grid.SetColumn(fileCard,1);editColumns.Children.Add(formCard);editColumns.Children.Add(fileCard);
             editor.Children.Add(editColumns);
-            var history = workbenchHost.Children[0];
-            history.Visibility = Visibility.Collapsed;
-            if(newRequestButton is not null)newRequestButton.IsEnabled=false;
-            requests.IsEnabled=false;search.IsEnabled=false;states.IsEnabled=false;
-            workbenchHost.Children.Add(editor);
+            // 编辑时使用整个工作区，保留列表实例及其筛选、选中状态。
+            var editorCard = Card(editor, new Thickness(14), new Thickness(0));
+            dashboard.Visibility = Visibility.Collapsed;
+            host.Children.Add(editorCard);
             void CloseEditor()
             {
                 addToEditor = null;
-                workbenchHost.Children.Remove(editor);
-                history.Visibility = Visibility.Visible;
-                if(newRequestButton is not null)newRequestButton.IsEnabled=true;
-                requests.IsEnabled=true;search.IsEnabled=true;states.IsEnabled=true;
+                host.Children.Remove(editorCard);
+                dashboard.Visibility = Visibility.Visible;
             }
             close.Click += (_, _) => CloseEditor();
             void AddFiles(IEnumerable<string> paths)
@@ -383,7 +379,7 @@ internal sealed partial class MainWindow
         states.SelectionChanged+=(_,_)=>UpdateTabs();UpdateTabs();
         var tabs=Row(allTab,reviewTab,outputTab);
         var listHeader=new DockPanel();
-        newRequestButton=Button("新建申请",()=>NewRequest());
+        var newRequestButton=Button("新建申请",()=>NewRequest());
         DockPanel.SetDock(newRequestButton,Dock.Right);listHeader.Children.Add(newRequestButton);listHeader.Children.Add(SectionTitle("申请单列表"));
         var top=new DockPanel();
         DockPanel.SetDock(listHeader,Dock.Top);top.Children.Add(listHeader);
@@ -423,13 +419,12 @@ internal sealed partial class MainWindow
         var fileCard2=new Border { BorderBrush=Brush("Line"), BorderThickness=new Thickness(1,0,1,0), Padding=new Thickness(10,0,10,0), Child=filePanel };Grid.SetColumn(fileCard2,1);
         var flow=Scroll(Form(Label("审批流程"),approvalSlot));Grid.SetColumn(flow,2);
         columns.Children.Add(info);columns.Children.Add(fileCard2);columns.Children.Add(flow);bottom.Children.Add(columns);
-        workbenchHost.Children.Add(bottom);
         editRequest = async paths =>
         {
             if (addToEditor is null) await NewRequest();
             addToEditor?.Invoke(paths);
         };
-        var bottomCard=Card(workbenchHost,new Thickness(10),new Thickness(0));Grid.SetRow(bottomCard,1);view.Children.Add(bottomCard);
+        var bottomCard=Card(bottom,new Thickness(10),new Thickness(0));Grid.SetRow(bottomCard,1);view.Children.Add(bottomCard);
         leftPane.Children.Add(view);
 
         var rightRail=new StackPanel();
@@ -448,7 +443,6 @@ internal sealed partial class MainWindow
         bodyGrid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(292)});
         bodyGrid.Children.Add(leftPane);Grid.SetColumn(railScroll,1);bodyGrid.Children.Add(railScroll);
         bodyGrid.SizeChanged+=(_,_)=>bodyGrid.ColumnDefinitions[1].Width=new GridLength(bodyGrid.ActualWidth<1000?248:306);
-        var dashboard=new DockPanel();
         var banner=WorkbenchBanner("申请与外发一体化工作台","文件申请 · 安全检测 · 审批流转 · 合规输出 · 全程留痕");
         DockPanel.SetDock(banner,Dock.Top);dashboard.Children.Add(banner);dashboard.Children.Add(bodyGrid);
         host.Children.Add(dashboard);
@@ -457,14 +451,14 @@ internal sealed partial class MainWindow
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         timer.Tick += async (_, _) =>
         {
-            if (busy || refreshingPending || !view.IsVisible || workbenchHost.Children.Count>1 || !all.Any(row => row.Status == "Scanning")) return;
+            if (busy || refreshingPending || !view.IsVisible || !all.Any(row => row.Status == "Scanning")) return;
             refreshingPending = true;
             int generation = ++refreshGeneration;
             try
             {
                 var rows = await api.GetAsync<RequestRow[]>("requests");
                 bool? online = await ReadScanHealth(rows);
-                if (generation != refreshGeneration || busy || !view.IsVisible || workbenchHost.Children.Count>1) return;
+                if (generation != refreshGeneration || busy || !view.IsVisible) return;
                 scanOnline = online;
                 refreshError.Visibility=Visibility.Collapsed;
                 all = rows;
