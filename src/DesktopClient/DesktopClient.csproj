@@ -15,6 +15,6 @@
     <Using Remove="System.Drawing" />
     <ProjectReference Include="../MediaPolicy/MediaPolicy.csproj" />
     <InternalsVisibleTo Include="DesktopClient.Tests" />
-    <None Update="office.ico;output.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="office.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

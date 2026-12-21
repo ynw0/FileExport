@@ -48,7 +48,7 @@ internal sealed partial class MainWindow
             tray ??= new System.Windows.Forms.NotifyIcon
             {
                 Icon = trayIcon ??= new System.Drawing.Icon(TerminalIconPath),
-                Text = station ? "文件外发 · 输出端" : "文件外发 · 办公端", Visible = true
+                Text = "文件外发管控系统", Visible = true
             };
             tray.ShowBalloonTip(6000, fresh[0].Message, $"{fresh[0].Number}    共 {fresh.Length} 条未读通知",
                 System.Windows.Forms.ToolTipIcon.Info);

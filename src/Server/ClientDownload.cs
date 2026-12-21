@@ -7,10 +7,9 @@ namespace FileExport.Server;
 
 internal static class ClientDownload
 {
-    internal static async Task SendAsync(HttpContext http, string edition, X509Certificate2 certificate)
+    internal static async Task SendAsync(HttpContext http, X509Certificate2 certificate)
     {
         var response = http.Response;
-        if (edition is not ("office" or "output")) { response.StatusCode = 404; return; }
         var host = http.Request.Host.Host.Trim('[', ']');
         if (IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip))
             host = Environment.MachineName;
@@ -22,7 +21,7 @@ internal static class ClientDownload
             return;
         }
         var address = new UriBuilder("https", host, http.Connection.LocalPort).Uri;
-        var path = Path.Combine(AppContext.BaseDirectory, "Downloads", edition + ".exe");
+        var path = Path.Combine(AppContext.BaseDirectory, "Downloads", "client.exe");
         if (!File.Exists(path)) { response.StatusCode = 404; return; }
         var caPath = Path.Combine(AppContext.BaseDirectory, "..", "FileExport-Root.cer");
         using var ca = X509CertificateLoader.LoadCertificateFromFile(caPath);
@@ -33,7 +32,7 @@ internal static class ClientDownload
         "FXSITE01"u8.CopyTo(trailer.AsSpan(4));
         await using var input = File.OpenRead(path);
         response.ContentType = "application/octet-stream";
-        response.Headers.ContentDisposition = $"attachment; filename=\"FileExport-{edition}.exe\"";
+        response.Headers.ContentDisposition = "attachment; filename=\"FileExport-Client.exe\"";
         response.ContentLength = input.Length + profile.Length + trailer.Length;
         await input.CopyToAsync(response.Body, http.RequestAborted);
         await response.Body.WriteAsync(profile, http.RequestAborted);

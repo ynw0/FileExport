@@ -113,7 +113,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           foreach ($component in @(@('Server','server'),@('DesktopClient','desktop'),@('StationService','station'))) {
-            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.23
+            dotnet publish "src/$($component[0])/$($component[0]).csproj" -c Release -r win-x64 --self-contained true -o "payload/$($component[1])" -p:Version=0.2.24
             if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
           }
       - name: Bundle offline document tools
@@ -164,7 +164,7 @@ jobs:
             choco install innosetup -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' }
           }
-          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.23
+          & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -PostgreSqlInstaller ./postgresql.exe -OutputDirectory ./dist -Version 0.2.24
       - name: Publish private GitHub prerelease
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/universal-usb'
         env:
@@ -173,14 +173,14 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           # 两条开发线各自发布，标签不同，避免互相覆盖。安装包约 1.2 GB，超过 Actions 产物配额。
-          $version='0.2.23'
-          $packages = @("FileExport-Setup","FileExport-Server","FileExport-Office","FileExport-Output") |
+          $version='0.2.24'
+          $packages = @("FileExport-Setup","FileExport-Server") |
             ForEach-Object { (Get-Item "./dist/$_-x64-$version.exe").FullName }
           $universal = $env:GITHUB_REF -eq 'refs/heads/universal-usb'
           $tag = if ($universal) { "v$version-universal-usb" } else { "v$version" }
           $title = if ($universal) { "FileExport $version 通用 U 盘版本" } else { "FileExport $version 专用输出机版本" }
           $notes = if ($universal) {
-            '通用 U 盘版本的 Windows x64 预发布。办公电脑不禁用普通 USB 存储；只按已登记实例隔离外发专用盘，并在同一客户端完成申请、审批和写入。尚未用真实 U 盘验收本分支的设备级隔离。'
+            '通用 U 盘版。安装 Server 后从服务网页下载已配置站点的统一客户端。Setup 用于单机验收。'
           } else {
             'Windows x64 独立部署。Server 内含办公端和输出端下载，Office 用于办公电脑，Output 仅用于专用输出机。Setup 为单机验收安装包。'
           }

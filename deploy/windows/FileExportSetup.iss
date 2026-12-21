@@ -1,12 +1,18 @@
 #ifndef AppVersion
-  #define AppVersion "0.2.23"
+  #define AppVersion "0.2.24"
 #endif
 #ifndef Edition
   #define Edition "VM"
 #endif
 [Setup]
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
-AppName=文件外发管控
+#if Edition == "Client"
+AppName=文件外发管控 · 统一客户端
+#elif Edition == "Server"
+AppName=文件外发管控 · 服务端
+#else
+AppName=文件外发管控 · 单机验收
+#endif
 AppVersion={#AppVersion}
 DefaultDirName={autopf}\FileExport
 DefaultGroupName=文件外发管控
@@ -45,12 +51,12 @@ WizardReady=准备安装
 
 #if Edition == "VM"
 [Types]
-Name: "vm"; Description: "单台虚拟机验收（服务端、申请端、输出端）"
-Name: "office"; Description: "仅安装申请客户端"
+Name: "vm"; Description: "单台虚拟机验收（服务端、统一客户端）"
+Name: "office"; Description: "仅安装桌面程序（不部署本机服务）"
 
 [Components]
-Name: "desktop"; Description: "申请客户端"; Types: vm office; Flags: fixed
-Name: "vm"; Description: "本地服务端、数据库与输出端"; Types: vm
+Name: "desktop"; Description: "统一客户端"; Types: vm office; Flags: fixed
+Name: "vm"; Description: "本地服务端、数据库与介质服务"; Types: vm
 
 #else
 [Types]
@@ -59,43 +65,35 @@ Name: "fixed"; Description: "FileExport {#Edition}"
 #if Edition != "Server"
 Name: "desktop"; Description: "客户端"; Types: fixed; Flags: fixed
 #endif
-#if Edition != "Office"
 Name: "vm"; Description: "后台服务"; Types: fixed; Flags: fixed
 #endif
-#endif
 [Files]
-#if Edition == "Office" || Edition == "Output"
+#if Edition == "Client"
 Source: "Read-ClientSite.ps1"; Flags: dontcopy
 Source: "{tmp}\client-site.json"; DestDir: "{code:InstallRoot}"; Flags: external ignoreversion; Check: HasSite
 #endif
 Source: "Update-FileExport.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "Uninstall-FileExport.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion
 Source: "release.json"; DestDir: "{code:InstallRoot}"; Flags: ignoreversion
-#if Edition != "Office"
 Source: "Initialize-FileExportDiagnostics.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
-#endif
 #if Edition != "Server"
 Source: "{#Payload}\desktop\*"; DestDir: "{code:InstallRoot}\desktop"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: desktop
 #endif
 #if Edition == "Server" || Edition == "VM"
 Source: "{#Payload}\server\*"; Excludes: "\Tools\LibreOffice\*,\Tools\Poppler\*,\Tools\Tesseract\*,\Tools\Browser\*"; DestDir: "{code:InstallRoot}\server"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
 #endif
-#if Edition == "Output" || Edition == "VM"
+#if Edition == "Client" || Edition == "VM"
 Source: "{#Payload}\station\*"; DestDir: "{code:InstallRoot}\station"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: vm
 #endif
 #if Edition == "Server" || Edition == "VM"
 Source: "Install-FileExportVm.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
 #endif
-#if Edition == "Output" || Edition == "VM"
+#if Edition == "Client" || Edition == "VM"
 Source: "Register-FileExportService.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
 #endif
-#if Edition != "Office"
 Source: "ServiceRegistration.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
-#endif
-#if Edition != "Office"
 Source: "WindowsServerIdentity.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
-#endif
-#if Edition == "Output" || Edition == "VM"
+#if Edition == "Client" || Edition == "VM"
 Source: "Set-FileExportUsbPolicy.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion; Components: vm
 #endif
 Source: "..\部署与设备接入.md"; DestDir: "{code:InstallRoot}"; Flags: ignoreversion
@@ -115,29 +113,30 @@ Source: "{#Payload}\server\Tools\Browser\*"; DestDir: "{code:InstallRoot}\server
 Source: "{#PostgreSqlInstaller}"; DestDir: "{code:InstallRoot}\tools"; DestName: "postgresql-installer.exe"; Flags: ignoreversion solidbreak; Components: vm; Check: NeedBundle('PostgreSQL')
 #endif
 
-#if Edition == "Output"
+#if Edition == "Client"
 Source: "Install-Output.ps1"; DestDir: "{code:InstallRoot}\tools"; Flags: ignoreversion
 #endif
 #if Edition == "Server"
-Source: "{#Clients}\FileExport-Office-x64-{#AppVersion}.exe"; DestDir: "{code:InstallRoot}\server\Downloads"; DestName: "office.exe"; Flags: ignoreversion solidbreak
-Source: "{#Clients}\FileExport-Output-x64-{#AppVersion}.exe"; DestDir: "{code:InstallRoot}\server\Downloads"; DestName: "output.exe"; Flags: ignoreversion solidbreak
+Source: "{#Clients}\client.exe"; DestDir: "{code:InstallRoot}\server\Downloads"; DestName: "client.exe"; Flags: ignoreversion solidbreak
 #endif
 [Icons]
 #if Edition == "Server" || Edition == "VM"
 Name: "{group}\服务端管理网页"; Filename: "https://localhost:7443/"; Components: vm
 #endif
 Name: "{group}\诊断日志（管理员）"; Filename: "{commonappdata}\FileExportDiagnostics"
-#if Edition == "Office" || Edition == "VM"
-Name: "{group}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Office"; Components: desktop
-Name: "{commondesktop}\文件外发申请和审批"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Office"; Components: desktop
-#endif
-#if Edition == "Output" || Edition == "VM"
-Name: "{group}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress} --station"; IconFilename: "{app}\desktop\output.ico"; AppUserModelID: "FileExport.Output"; Components: vm
-Name: "{commondesktop}\文件外发输出端"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress} --station"; IconFilename: "{app}\desktop\output.ico"; AppUserModelID: "FileExport.Output"; Components: vm
+#if Edition != "Server"
+Name: "{group}\文件外发管控系统"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Universal"; Components: desktop
+Name: "{commondesktop}\文件外发管控系统"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Universal"; Components: desktop
 #endif
 #if Edition == "VM"
 Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
 #endif
+
+[InstallDelete]
+Type: files; Name: "{group}\文件外发申请和审批.lnk"
+Type: files; Name: "{group}\文件外发输出端.lnk"
+Type: files; Name: "{commondesktop}\文件外发申请和审批.lnk"
+Type: files; Name: "{commondesktop}\文件外发输出端.lnk"
 
 [UninstallDelete]
 Type: files; Name: "{app}\client-site.json"
@@ -213,7 +212,7 @@ var
   Code: Integer;
   Args: String;
 begin
-#if Edition == "Office" || Edition == "Output"
+#if Edition == "Client"
   ExtractTemporaryFile('Read-ClientSite.ps1');
   Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
     ExpandConstant('{tmp}\Read-ClientSite.ps1') + '" -Installer "' + ExpandConstant('{srcexe}') + '"';
@@ -221,6 +220,7 @@ begin
       ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, Captured) or (Code <> 0) then
     RaiseException('无法读取安装包的站点配置，请从服务器重新下载。');
   if GetArrayLength(Captured.StdOut) > 0 then SiteAddress := Trim(Captured.StdOut[0]);
+  if not HasSite then RaiseException('请从本单位文件外发服务网页下载客户端。');
 #endif
   OptionsPage := CreateInputQueryPage(wpSelectComponents, '连接设置', '配置客户端地址',
     '请填写业务服务器的 HTTPS 地址。');
@@ -256,11 +256,7 @@ begin
     Exit;
   end;
   if HasServer then Exit;
-  if HasSite then begin
-    if CurPageID <> wpReady then Exit;
-  end else if CurPageID <> OptionsPage.ID then Exit;
-  if ('{#Edition}' = 'Output') and not FileExists(ExpandConstant('{app}\station\StationService.exe')) then
-    if MsgBox('即将在本机安装通用 U 盘输出服务。是否继续？', mbConfirmation, MB_YESNO) <> IDYES then begin Result := False; Exit; end;
+  if HasSite or (CurPageID <> OptionsPage.ID) then Exit;
   Value := ServerAddress('');
   Result := (Pos('https://', Lowercase(Value)) = 1) and (Length(Value) > 8) and
             (Pos('"', Value) = 0) and (Pos(' ', Value) = 0) and (Pos(#9, Value) = 0);
@@ -296,7 +292,7 @@ begin
   end;
   WasServer := FileExists(ExpandConstant('{app}\server\Server.exe'));
   if (WasServer <> HasServer) or
-     (FileExists(ExpandConstant('{app}\station\StationService.exe')) <> (('{#Edition}' = 'Output') or (HasServer and ('{#Edition}' = 'VM')))) then
+     (FileExists(ExpandConstant('{app}\station\StationService.exe')) <> (('{#Edition}' = 'Client') or (HasServer and ('{#Edition}' = 'VM')))) then
     Result := '请选用原安装类型升级。';
   if (Result <> '') or not WasServer then Exit;
   ExtractTemporaryFile('Update-FileExport.ps1');
@@ -342,8 +338,8 @@ begin
       RaiseException('升级未完成。' + UpgradeError + #13#10 + SetupLogDescription);
     Exit;
   end;
-#if Edition == "Output"
-  WizardForm.StatusLabel.Caption := '正在配置专用输出服务…';
+#if Edition == "Client"
+  WizardForm.StatusLabel.Caption := '正在配置本机外发服务…';
   Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
     ExpandConstant('{app}\tools\Install-Output.ps1') + '" -AppDir "' + ExpandConstant('{app}') +
     '" -ServerUrl "' + ServerAddress('') + '"';

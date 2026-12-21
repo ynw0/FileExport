@@ -10,7 +10,6 @@ namespace FileExport.DesktopClient;
 internal sealed partial class MainWindow : Window
 {
     private readonly Gateway api;
-    private readonly bool station;
     private readonly Grid root = new();
     private readonly Grid body = new();
     private readonly DockPanel header = new() { LastChildFill = false, Background = new LinearGradientBrush(Color.FromRgb(224,235,249), Color.FromRgb(244,248,253), 0) };
@@ -24,18 +23,17 @@ internal sealed partial class MainWindow : Window
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
     private FrameworkElement? page;
     private bool busy;
-    private string TerminalIconPath=>Path.Combine(AppContext.BaseDirectory,station?"output.ico":"office.ico");
+    private string TerminalIconPath=>Path.Combine(AppContext.BaseDirectory,"office.ico");
     private System.Drawing.Icon? trayIcon;
     private string signedInLogin = "";
     private readonly System.Windows.Threading.DispatcherTimer alerts = new() { Interval = TimeSpan.FromSeconds(20) };
     private TabItem? notificationTab;
     private bool polling;
 
-    internal MainWindow(Gateway api, bool station)
+    internal MainWindow(Gateway api)
     {
         this.api = api;
-        this.station = station;
-        Title = station ? "文件外发管控系统 · 输出终端" : "文件外发管控系统 · 办公终端";
+        Title = "文件外发管控系统";
         Icon=System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(TerminalIconPath,UriKind.Absolute));
         Width = 1480;
         Height = 920;
@@ -134,10 +132,10 @@ internal sealed partial class MainWindow : Window
         var login = new TextBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 120 };
         var password = new PasswordBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 256 };
         var form = new StackPanel { Margin = new Thickness(0) };
-        form.Children.Add(new TextBlock { Text = station ? "输出终端登录" : "办公终端登录", FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
+        form.Children.Add(new TextBlock { Text = "用户登录", FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
         form.Children.Add(new TextBlock
         {
-            Text = station ? "登录后领取已审批文件，管理本机专用 U 盘。" : "登录后提交外发申请、处理审批并查看检测结果。",
+            Text = "提交申请、处理审批和导出已批准的文件。",
             Foreground = Brush("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 24)
         });
         form.Children.Add(Label("账号"));
@@ -150,7 +148,7 @@ internal sealed partial class MainWindow : Window
             password.Clear();
             var session = await api.LoginAsync(login.Text.Trim(), credentials);
             api.Token = session.Token;
-            if (station && session.Roles.Contains("Admin"))
+            if (session.Roles.Contains("Admin"))
             {
                 var result = await Gateway.StationAsync(new { action = "Enroll", token = session.Token });
                 if (result != "ok")
@@ -176,7 +174,7 @@ internal sealed partial class MainWindow : Window
         var introContent = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         introContent.Children.Add(new TextBlock
         {
-            Text = station ? "专用介质外发" : "文件申请与审批",
+            Text = "文件外发",
             FontSize = 28, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White,
             HorizontalAlignment = HorizontalAlignment.Center
         });
@@ -213,7 +211,7 @@ internal sealed partial class MainWindow : Window
         var account = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var terminal=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
         terminal.Children.Add(new Image{Source=Icon,Width=20,Height=20,Margin=new Thickness(0,0,6,0),VerticalAlignment=VerticalAlignment.Center});
-        terminal.Children.Add(new TextBlock{Text=station?"输出终端":"办公终端",FontSize=12,Foreground=Brush("Ink"),VerticalAlignment=VerticalAlignment.Center,FontWeight=FontWeights.SemiBold});
+        terminal.Children.Add(new TextBlock{Text="统一客户端",FontSize=12,Foreground=Brush("Ink"),VerticalAlignment=VerticalAlignment.Center,FontWeight=FontWeights.SemiBold});
         account.Children.Add(new Border{Child=terminal,Background=Brush("AccentSoft"),CornerRadius=new CornerRadius(6),Height=30,Padding=new Thickness(9,0,9,0),VerticalAlignment=VerticalAlignment.Center});
         account.Children.Add(new TextBlock
         {
@@ -256,7 +254,7 @@ internal sealed partial class MainWindow : Window
         {
             screens.Add((key, label, glyph, factory()));
         }
-        foreach (var key in VisiblePages(station, session.Roles))
+        foreach (var key in VisiblePages(session.Roles))
         {
             switch (key)
             {
@@ -294,7 +292,7 @@ internal sealed partial class MainWindow : Window
 
         sidebar.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(55, 220, 235, 252)), Margin = new Thickness(8, 18, 8, 12) });
         var terminalInfo = new StackPanel { Margin = new Thickness(10, 0, 8, 0) };
-        terminalInfo.Children.Add(new TextBlock { Text = station ? "输出终端" : "办公终端", Foreground = Brushes.White, FontWeight = FontWeights.SemiBold });
+        terminalInfo.Children.Add(new TextBlock { Text = "统一客户端", Foreground = Brushes.White, FontWeight = FontWeights.SemiBold });
         terminalInfo.Children.Add(new TextBlock { Text = Environment.MachineName, Foreground = new SolidColorBrush(Color.FromRgb(180, 204, 230)), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
         sidebar.Children.Add(terminalInfo);
 

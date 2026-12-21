@@ -8,10 +8,8 @@ namespace FileExport.DesktopClient;
 
 internal sealed partial class MainWindow
 {
-    // 通用版本在同一个客户端里完成申请、审批和写盘。output 只保留给窗口标题，不再拆出独立输出端。
-    internal static string[] VisiblePages(bool output, IEnumerable<string> roles)
+    internal static string[] VisiblePages(IEnumerable<string> roles)
     {
-        _ = output;
         var set = roles.ToHashSet(StringComparer.Ordinal);
         var pages = new List<string>();
         if (set.Contains("Applicant")) { pages.Add("workbench"); pages.Add("output"); }

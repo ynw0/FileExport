@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$AppDir,[switch]$KeepData,[ValidateSet("VM","Office","Output","Server")][string]$Edition="VM")
+param([Parameter(Mandatory)][string]$AppDir,[switch]$KeepData,[ValidateSet("VM","Client","Server")][string]$Edition="VM")
 $ErrorActionPreference = 'Stop'
 # Inno launches Windows PowerShell 5.1. Do not inherit PS7 module directories
 # (for example from an automated installation), which can register incompatible type data.
@@ -138,7 +138,7 @@ try {
     $stationExe=Join-Path $AppDir 'station\StationService.exe'
     # 只在本安装包含服务端或输出端时要求整套业务数据。办公端保留配置不依赖本机数据库。
     $vmInstall = (Test-Path -LiteralPath $serverExe -PathType Leaf) -or (Test-Path -LiteralPath $stationExe -PathType Leaf)
-    if ($KeepData -and $vmInstall -and $Edition -ne "Output") {
+    if ($KeepData -and $vmInstall -and $Edition -ne "Client") {
         foreach ($required in @(
             (Join-Path $root 'api.json'),
             (Join-Path $root 'scan.json'),
@@ -159,13 +159,12 @@ try {
         FileExportApi=$serverExe
         'FileExportVM-PostgreSQL'=(Join-Path $pgHome 'bin\pg_ctl.exe')
     }
-    if ($Edition -eq 'Office') { return }
     if ($Edition -eq 'Server') {
         $servicePaths.Remove('FileExportStation')
         $servicePaths.Remove('FileExportUsbProvisioner')
         Get-NetFirewallRule -Name FileExportHttps -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     }
-    if ($Edition -eq 'Output') {
+    if ($Edition -eq 'Client') {
         $servicePaths.Remove('FileExportApi')
         $servicePaths.Remove('FileExportScan')
         $servicePaths.Remove('FileExportVM-PostgreSQL')
@@ -263,7 +262,7 @@ try {
             $left=Get-Service -Name $name -ErrorAction SilentlyContinue
             if ($left) { $left.Dispose(); throw "卸载后仍存在服务：$name" }
         }
-        if ($vmInstall -and $Edition -ne "Output") {
+        if ($vmInstall -and $Edition -ne "Client") {
             foreach ($required in @(
                 (Join-Path $root 'api.json'),
                 (Join-Path $root 'scan.json'),
@@ -279,7 +278,7 @@ try {
         exit 0
     }
 
-    if ($Edition -eq 'Output') {
+    if ($Edition -eq 'Client') {
         foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
         $settings = Join-Path $AppDir 'station\appsettings.json'
         if (Test-Path -LiteralPath $settings) {

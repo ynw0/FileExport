@@ -19,10 +19,9 @@ internal static class Program
         if (capture)
         using (var loginGateway = new Gateway(new Uri("https://localhost:7443/")))
         {
-            var login = new MainWindow(loginGateway, false);
+            var login = new MainWindow(loginGateway);
             SaveImage((FrameworkElement)login.Content, "desktop-login");
         }
-        foreach(bool outputMode in new[]{false,true})
         for(int mask=0;mask<16;mask++)
         {
             var names=new[]{"Applicant","Approver","Auditor","Admin"};
@@ -33,7 +32,7 @@ internal static class Program
             if((mask&4)!=0)expected.Add("audit");
             if((mask&8)!=0){expected.Add("accounts");expected.Add("media-admin");expected.Add("media");}
             if((mask&3)!=0)expected.Add("notifications");
-            Assert(MainWindow.VisiblePages(outputMode,roles).SequenceEqual(expected),"Role navigation mask "+mask+" output "+outputMode);
+            Assert(MainWindow.VisiblePages(roles).SequenceEqual(expected),"Role navigation mask "+mask);
         }
         var fitted=MainWindow.FitColumnWidths(900,[150,120,80],[0,1,2]);
         Assert(Math.Abs(fitted.Sum()-900)<.01 && fitted[0]==150 && fitted[2]>fitted[1],"Table fills viewport and reserves ID width");
@@ -84,9 +83,8 @@ internal static class Program
         Assert(Contrast(((SolidColorBrush)text.Foreground).Color, Colors.White) >= 4.5, "Selected tab content text contrast");
         Assert(Contrast(((SolidColorBrush)tab.Foreground).Color, Colors.White) >= 4.5, "Selected tab header text contrast");
         using var gateway = new Gateway(new Uri("https://localhost:7443/"));
-        var main = new MainWindow(gateway, false);
-        var output = new MainWindow(gateway, true);
-        Assert(main.Icon!=null && output.Icon!=null && !Equals(main.Icon,output.Icon),"Distinct terminal icons");
+        var main = new MainWindow(gateway);
+        Assert(main.Icon != null, "Unified client icon");
         var auditFile=new AuditFileRow("技术资料.zip",1024,"检测不完整","部分成员无法检测","[]",[1,2]);
         Assert(auditFile.OutputState.Contains("第 1、2 次") && auditFile.Evidence.Contains("部分成员"),"Audit file evidence and verification attempts");
         var auditFixture=new AuditDetailRow("20261211-applicant-0001","applicant","reviewer","合作单位","设备联调","同意外发","李强",DateTime.UtcNow,
@@ -104,8 +102,8 @@ internal static class Program
             (main, "MediaAdministrationScreen", ["恢复待核对","挂失并解除绑定","隔离退役并解除绑定"]),
             (main, "AuditScreen", ["查询","清除筛选"]),
             (main, "NotificationsScreen", ["标为已读"]),
-            (output, "OutputScreen", ["安全弹出 U 盘","导出所选申请"]),
-            (output, "BindingScreen", ["绑定介质","解除绑定","安全弹出 U 盘"])
+            (main, "OutputScreen", ["安全弹出 U 盘","导出所选申请"]),
+            (main, "BindingScreen", ["绑定介质","解除绑定","安全弹出 U 盘"])
         })
         {
             var method = typeof(MainWindow).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;

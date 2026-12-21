@@ -20,10 +20,8 @@ internal static class Program
             return;
         }
 
-        bool station = args.Contains("--station", StringComparer.Ordinal) ||
-            (site is not null && System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "station", "StationService.exe")));
-        SetCurrentProcessExplicitAppUserModelID(station?"FileExport.Output":"FileExport.Office");
-        ClientDiagnostics.Write("启动", station ? "输出端" : "办公端");
+        SetCurrentProcessExplicitAppUserModelID("FileExport.Universal");
+        ClientDiagnostics.Write("启动", "统一客户端");
         var app = new Application();
         app.Resources.MergedDictionaries.Add(new ResourceDictionary
         {
@@ -33,6 +31,6 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => ClientDiagnostics.Write("进程异常", e.ExceptionObject.GetType().Name);
         app.Exit += (_, _) => ClientDiagnostics.Write("退出");
         using var gateway = new Gateway(address);
-        app.Run(new MainWindow(gateway, station));
+        app.Run(new MainWindow(gateway));
     }
 }

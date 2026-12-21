@@ -109,8 +109,8 @@ ManagementApi.Map(app);
 if (app.Configuration.GetValue<bool>("StationEnrollment"))
 {
     var siteCertificate = httpsCertificate ?? throw new InvalidOperationException("缺少站点 HTTPS 证书。");
-    app.MapGet("/downloads/{edition}", (HttpContext http, string edition) =>
-        ClientDownload.SendAsync(http, edition, siteCertificate));
+    app.MapGet("/downloads/client", (HttpContext http) =>
+        ClientDownload.SendAsync(http, siteCertificate));
 }
 app.MapGet("/health/ready", async (NpgsqlDataSource source, CancellationToken ct) =>
 {
