@@ -10,7 +10,8 @@ namespace FileExport.StationService;
 
 internal sealed record StationCommand(string Action, string? Token, Guid? RequestId,
     string? DeviceInstanceId, string? HardwareSerial, Guid? BindingId, string? FileSystem = null,
-    long? CapacityBytes = null, bool ConfirmFormat = false, bool ReportProgress = false, Guid[]? RequestIds = null);
+    long? CapacityBytes = null, bool ConfirmFormat = false, bool ReportProgress = false, Guid[]? RequestIds = null,
+    bool IncludeMedia = false);
 
 internal sealed class StationWorker(StationCoordinator station, ILogger<StationWorker> logger) : BackgroundService
 {

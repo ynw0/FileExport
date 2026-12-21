@@ -242,7 +242,7 @@ public static class UsbProvisioning
             key.GetValueNames().Any(name => name.Equals(instance, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static bool DeviceIsPresent(string instance) =>
+    public static bool DeviceIsPresent(string instance) =>
         CM_Locate_DevNodeW(out _, instance, 0) == 0;
 
     private static void ConfigureCore(string instance, Action<string> stage)

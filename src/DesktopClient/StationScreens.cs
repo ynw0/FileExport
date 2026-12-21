@@ -23,7 +23,8 @@ internal sealed partial class MainWindow
         var transferMessage = Hint("");
         var selectedTask=Hint("请选择一项待输出申请。");
         var lastTaskText=Hint("");
-        var bindingLabel=Hint("尚未读取绑定信息。");
+        var bindingLabel=Hint("");
+        string? mediaStage = null;
         ExportRow? lastTask=null;
         var outputFlow=new ContentControl { Content=FlowStrip(["领取申请","文件写入","完整性校验","安全弹出"],-1,compact:true), HorizontalAlignment=HorizontalAlignment.Left };
         bool automaticCheck = false;
@@ -37,7 +38,7 @@ internal sealed partial class MainWindow
                 1 => $"{chosen[0].Number} · {chosen[0].Recipient} · {chosen[0].Purpose}",
                 _ => $"已选择 {chosen.Length} 项，一次写入后弹出"
             };
-            deviceChip.Text=readiness.Text.StartsWith("归还清理中", StringComparison.Ordinal) ? "清理中" : readiness.Text=="绑定盘已就绪。"?"已就绪":readiness.Text.Contains("等待安全弹出")?"待弹出":readiness.Text.Contains("等待归还")?"待归还":"请查看设备状态";
+            deviceChip.Text=mediaStage ?? (readiness.Text.StartsWith("归还清理中", StringComparison.Ordinal) ? "清理中" : readiness.Text=="绑定盘已就绪。"?"已就绪":readiness.Text.Contains("等待安全弹出")?"待弹出":readiness.Text.Contains("等待归还")?"待归还":"请查看设备状态");
             deviceChip.Foreground=readiness.Text=="绑定盘已就绪。"?Brush("Success"):Brush("Muted");
             lastTaskText.Text=lastTask is null?"本次会话尚未执行输出。":"最近执行："+lastTask.Number;
             if (exportButton is not null) exportButton.IsEnabled = chosen.Length>0 && readiness.Text == "绑定盘已就绪。";
@@ -52,23 +53,23 @@ internal sealed partial class MainWindow
                 UpdateExport();
             }
             try {
-                readiness.Text = await Gateway.StationAsync(new { action = "Status" });
+                // 同一次查询返回设备与状态，自动刷新时同步清除已拔出设备的信息。
+                var response = await Gateway.StationAsync(new { action = "Status", includeMedia = true });
+                if (!response.StartsWith('{')) throw new IOException(response);
+                var media = JsonSerializer.Deserialize<OutputMediaStatus>(response, Gateway.Json)
+                    ?? throw new IOException("输出服务未返回设备状态。");
+                readiness.Text = media.Detail;
+                mediaStage = media.Stage;
+                bindingLabel.Text = media.Device ?? "";
+                bindingLabel.Visibility = media.Device is null ? Visibility.Collapsed : Visibility.Visible;
                 if (readiness.Text.StartsWith("归还清理中", StringComparison.Ordinal)) SetOutputStage(-1);
-                if(manual)
-                {
-                    try
-                    {
-                        var binding=await Gateway.StationAsync(new { action="Binding" });
-                        var parts=binding.Split('|',2);
-                        bindingLabel.Text=binding=="none"?"尚未绑定专用 U 盘。":parts.Length==2&&Guid.TryParse(parts[0],out _)?"绑定介质："+parts[1]:"暂时无法读取介质编号及文件系统。";
-                    }
-                    catch(Exception error) when(error is not OutOfMemoryException){bindingLabel.Text="暂时无法读取绑定信息。";}
-                }
                 if(readiness.Text.Contains("等待安全弹出",StringComparison.Ordinal))SetOutputStage(3);
                 else if(readiness.Text.Contains("等待归还",StringComparison.Ordinal))SetOutputStage(3,true);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
+                mediaStage = null;
+                bindingLabel.Visibility = Visibility.Collapsed;
                 readiness.Text = "暂时无法确认 U 盘状态，请检查输出服务或刷新。";
                 ClientDiagnostics.Write("U 盘状态检查失败", error.GetType().Name);
                 if (manual) throw;

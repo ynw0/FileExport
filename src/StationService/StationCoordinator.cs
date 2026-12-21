@@ -50,12 +50,15 @@ internal sealed class StationCoordinator
             return reply.IsSuccessStatusCode ? "ok" : $"输出机登记失败，请核对管理员权限和设备启用状态（HTTP {(int)reply.StatusCode}）。";
         }
         // 归还格式化独占介质。只读查询直接返回进度，不排在长时间写盘操作之后。
+        string Status(string detail, BindingView? disk = null, string? stage = null) =>
+            input.IncludeMedia ? JsonSerializer.Serialize(new OutputMediaStatus(detail,
+                disk is null ? null : $"{disk.AssetTag} · {disk.FileSystem}", stage), StationWorker.Json) : detail;
         if (input.Action is "Binding" or "Status")
         {
             while (true)
             {
                 if (cleaning is { } progressState)
-                    return input.Action == "Binding" ? BindingDescription(progressState.Binding) : progressState.Detail;
+                    return input.Action == "Binding" ? BindingDescription(progressState.Binding) : Status(progressState.Detail, progressState.Binding);
                 if (await gate.WaitAsync(150, ct)) break;
             }
         }
@@ -95,24 +98,38 @@ internal sealed class StationCoordinator
             if (input.Action == "Status")
             {
                 var result = await RecoverAsync(ct, allowEject: false);
-                if (result is not null) return result;
-                var current = await OperatingBindingAsync(null, ct);
-                if (current is null) return "输出机未绑定专用 U 盘。";
+                if (result is not null) return Status(result);
+                // 输出工作台只展示实际插入的盘，不能用这台电脑的历史绑定代替。
+                var current = await OperatingBindingAsync(MediaState.Available, ct, connectedOnly: input.IncludeMedia);
+                if (current is null)
+                {
+                    if (!input.IncludeMedia) return "输出机未绑定专用 U 盘。";
+                    var registered = await api.GetFromJsonAsync<string[]>($"{StationPath}/export-devices", ct)
+                        ?? throw new IOException("服务端未返回专用盘清单。");
+                    var controlled = bridge.ConnectedExportDisks();
+                    if (controlled.Any(d => registered.Contains(d.InstanceId, StringComparer.OrdinalIgnoreCase)))
+                        return Status("请管理员在“专用 U 盘”中点击“绑定介质”。绑定会格式化所选 U 盘。", stage: "已登记，待绑定");
+                    if (!registered.Any(FileExport.WindowsMedia.UsbProvisioning.DeviceIsPresent))
+                        return registered.Length == 0
+                            ? Status("请管理员在“专用 U 盘”中登记设备。", stage: "尚未登记")
+                            : Status("请插入已登记并绑定的专用 U 盘。", stage: "未检测到专用盘");
+                    return Status("请管理员检查本机专用盘驱动配置。", stage: "已登记，驱动未就绪");
+                }
                 try
                 {
-                    if (current.Binding.State == MediaState.Cleaning) return "归还清理中，正在确认清理结果。";
-                    if (current.Binding.State == MediaState.NeedsReview) return "介质待核对，请联系管理员。";
+                    if (current.Binding.State == MediaState.Cleaning) return Status("归还清理中，正在确认清理结果。", current);
+                    if (current.Binding.State == MediaState.NeedsReview) return Status("介质待核对，请联系管理员。", current);
                     if (current.Binding.State == MediaState.CheckedOut && current.Binding.CheckoutId is Guid job &&
                         bridge.PendingEject(job) is not null)
-                        return "文件已导出，等待安全弹出。可重试弹出或使用 Windows 安全删除硬件。";
+                        return Status("文件已导出，等待安全弹出。可重试弹出或使用 Windows 安全删除硬件。", current);
                     var detected = await bridge.ExecuteAsync(new("Observe", current.Binding.CheckoutId,
                         current.Binding.DeviceInstanceId), ct);
                     var decision = MediaInsertionPolicy.Evaluate(station, current.Binding, detected.Observation);
                     if (decision == InsertionDecision.AwaitApprovedClaim)
-                        return detected.InitializedEmpty && detected.FileSystem == current.FileSystem
-                            ? "绑定盘已就绪。" : "绑定盘已插入，当前不能领取文件，可以安全弹出。";
-                    return current.Binding.State==MediaState.CheckedOut ? "U 盘已借出，等待归还清理。" :
-                        "请插入本机绑定的可用 U 盘。";
+                        return Status(detected.InitializedEmpty && detected.FileSystem == current.FileSystem
+                            ? "绑定盘已就绪。" : "绑定盘已插入，当前不能领取文件，可以安全弹出。", current);
+                    return Status(current.Binding.State==MediaState.CheckedOut ? "U 盘已借出，等待归还清理。" :
+                        "请插入已绑定的可用 U 盘。", current);
                 }
                 finally
                 {
@@ -267,8 +284,8 @@ internal sealed class StationCoordinator
 
     private async Task<string> ExportAsync(Guid requestId, string token, CancellationToken ct, Action<int,string>? progress)
     {
-        var current = await OperatingBindingAsync(MediaState.Available, ct);
-        if (current is null) return "输出机未绑定专用 U 盘。";
+        var current = await OperatingBindingAsync(MediaState.Available, ct, connectedOnly: true);
+        if (current is null) return "请插入已绑定的专用 U 盘。";
         var observed = await bridge.ExecuteAsync(new("Observe", DeviceInstanceId: current.Binding.DeviceInstanceId), ct);
         if (!observed.InitializedEmpty || observed.FileSystem != current.FileSystem || string.IsNullOrWhiteSpace(observed.Attachment) ||
             MediaInsertionPolicy.Evaluate(station, current.Binding, observed.Observation) != InsertionDecision.AwaitApprovedClaim)
@@ -352,8 +369,8 @@ internal sealed class StationCoordinator
     // 多项申请共用一次插盘、一次写盘和一次弹出。每项仍单独领取并登记。
     private async Task<string> ExportBatchAsync(Guid[] requestIds, string token, CancellationToken ct, Action<int,string>? progress)
     {
-        var current = await CurrentAsync(ct);
-        if (current is null) return "输出机未绑定专用 U 盘。";
+        var current = await OperatingBindingAsync(MediaState.Available, ct, connectedOnly: true);
+        if (current is null) return "请插入已绑定的专用 U 盘。";
         var observed = await bridge.ExecuteAsync(new("Observe", DeviceInstanceId: current.Binding.DeviceInstanceId), ct);
         if (!observed.InitializedEmpty || observed.FileSystem != current.FileSystem || string.IsNullOrWhiteSpace(observed.Attachment) ||
             MediaInsertionPolicy.Evaluate(station, current.Binding, observed.Observation) != InsertionDecision.AwaitApprovedClaim)
@@ -750,7 +767,7 @@ internal sealed class StationCoordinator
         await ReadBindingAsync(instance, serial, ct);
 
     // 优先使用当前插在本机、且状态符合操作的专用盘，使另一台电脑登记的盘也能在这里领取或归还。
-    private async Task<BindingView?> OperatingBindingAsync(MediaState? prefer, CancellationToken ct)
+    private async Task<BindingView?> OperatingBindingAsync(MediaState? prefer, CancellationToken ct, bool connectedOnly = false)
     {
         BindingView? connected = null;
         foreach (var disk in bridge.ConnectedExportDisks())
@@ -760,7 +777,7 @@ internal sealed class StationCoordinator
             if (prefer is MediaState wanted && match.Binding.State == wanted) return match;
             connected ??= match;
         }
-        return connected ?? await CurrentAsync(ct);
+        return connectedOnly ? connected : connected ?? await CurrentAsync(ct);
     }
 
     private async Task<BindingView?> ReadBindingAsync(string? instance, string? serial, CancellationToken ct)
