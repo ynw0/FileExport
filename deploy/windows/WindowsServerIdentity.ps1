@@ -1,3 +1,18 @@
+function Install-FileExportHttpsRules {
+    param([string] $ServerPath)
+    # 公用网络只开放直连子网，域和专用网络保留跨网段访问。
+    $https = @{
+        Direction = 'Inbound'; Action = 'Allow'; Protocol = 'TCP'
+        LocalPort = 7443; Program = $ServerPath
+    }
+    if (!(Get-NetFirewallRule -Name FileExportHttps -ErrorAction SilentlyContinue)) {
+        New-NetFirewallRule @https -Name FileExportHttps -DisplayName 'FileExport HTTPS' -Profile Domain,Private | Out-Null
+    }
+    if (!(Get-NetFirewallRule -Name FileExportHttpsLocal -ErrorAction SilentlyContinue)) {
+        New-NetFirewallRule @https -Name FileExportHttpsLocal -DisplayName 'FileExport HTTPS (Local subnet)' -Profile Public -RemoteAddress LocalSubnet | Out-Null
+    }
+}
+
 # Windows 服务使用本机证书库，由安装程序授予指定服务身份读取私钥。
 function Grant-FileExportCertificateKeyRead {
     param([Security.Cryptography.X509Certificates.X509Certificate2] $Certificate,[string] $ServiceAccount)

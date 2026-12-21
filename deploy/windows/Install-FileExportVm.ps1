@@ -266,7 +266,7 @@ if (!$ServerOnly) {
     }
     if ($ServerOnly) {
         Copy-Item -LiteralPath (Join-Path $root 'vm-ca.cer') -Destination (Join-Path $AppDir 'FileExport-Root.cer')
-        New-NetFirewallRule -Name FileExportHttps -DisplayName 'FileExport HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7443 -Profile Domain,Private -Program $server | Out-Null
+        Install-FileExportHttpsRules -ServerPath $server
     }
     Wait-FileExportHttpsReady $uri
     if (!$ServerOnly) {
@@ -514,7 +514,7 @@ Set-SetupPhase 'service-readiness'
 Set-FileExportScanRecovery
 if ($ServerOnly) {
     Copy-Item -LiteralPath $caFile -Destination (Join-Path $AppDir 'FileExport-Root.cer')
-    New-NetFirewallRule -Name FileExportHttps -DisplayName 'FileExport HTTPS' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7443 -Profile Domain,Private -Program $server | Out-Null
+    Install-FileExportHttpsRules -ServerPath $server
 }
 foreach ($service in $serverServices) {
     Start-Service -Name $service

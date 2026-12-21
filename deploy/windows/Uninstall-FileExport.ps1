@@ -162,7 +162,7 @@ try {
     if ($Edition -eq 'Server') {
         $servicePaths.Remove('FileExportStation')
         $servicePaths.Remove('FileExportUsbProvisioner')
-        Get-NetFirewallRule -Name FileExportHttps -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+        Get-NetFirewallRule -Name FileExportHttps,FileExportHttpsLocal -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     }
     if ($Edition -eq 'Client') {
         $servicePaths.Remove('FileExportApi')
