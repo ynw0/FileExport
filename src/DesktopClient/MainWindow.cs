@@ -25,6 +25,9 @@ internal sealed partial class MainWindow : Window
     private FrameworkElement? page;
     private bool busy;
     private string TerminalIconPath=>Path.Combine(AppContext.BaseDirectory,station?"output.ico":"office.ico");
+    private readonly List<string> pendingExplorerFiles = [];
+    private Action? selectWorkbench;
+    private Func<string[], Task>? editRequest;
     private System.Drawing.Icon? trayIcon;
     private string signedInLogin = "";
     private readonly System.Windows.Threading.DispatcherTimer alerts = new() { Interval = TimeSpan.FromSeconds(20) };
@@ -105,6 +108,10 @@ internal sealed partial class MainWindow : Window
 
     private void ShowLogin()
     {
+        signedInLogin = "";
+        selectWorkbench = null;
+        editRequest = null;
+        pendingExplorerFiles.Clear();
         alerts.Stop();
         notificationTab = null;
         notificationNavButton = null;
@@ -282,12 +289,17 @@ internal sealed partial class MainWindow : Window
             navigationButtons.Add(nav);
             nav.Margin = new Thickness(8,3,8,3);
             sidebar.Children.Add(nav);
-            nav.Click += async (_, _) =>
+            void SelectScreen()
             {
-                if (busy) return;
                 if (notificationTab is not null) notificationTab.IsSelected = item.Key == "notifications";
                 SetNavigationSelection(nav);
                 SetPage(item.Screen.View, item.Label);
+            }
+            if (item.Key == "workbench") selectWorkbench = SelectScreen;
+            nav.Click += async (_, _) =>
+            {
+                if (busy) return;
+                SelectScreen();
                 await RunAsync(item.Screen.Load);
             };
         }
@@ -359,6 +371,31 @@ internal sealed partial class MainWindow : Window
         displayed.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, Brush("Ink"));
     }
 
+    internal void ReceiveExplorerFiles(string[] paths)
+    {
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        pendingExplorerFiles.AddRange(paths);
+        if (signedInLogin.Length == 0)
+            status.Text = $"已选择 {pendingExplorerFiles.Count} 个文件，登录后继续申请。";
+        OpenPendingRequest();
+    }
+
+    private void OpenPendingRequest()
+    {
+        // 登录和其他操作完成后再切换页面，避免打断正在提交的申请。
+        if (busy || signedInLogin.Length == 0 || pendingExplorerFiles.Count == 0) return;
+        var paths = pendingExplorerFiles.ToArray();
+        pendingExplorerFiles.Clear();
+        if (selectWorkbench is null || editRequest is null)
+        {
+            status.Text = "当前账号没有文件外发申请权限。";
+            return;
+        }
+        selectWorkbench();
+        _ = RunAsync(() => editRequest(paths));
+    }
+
     private async Task RunAsync(Func<Task> action)
     {
         if (busy) return;
@@ -385,6 +422,7 @@ internal sealed partial class MainWindow : Window
             header.IsEnabled = true;
             sidebar.IsEnabled = true;
             if (page is not null) page.IsEnabled = true;
+            OpenPendingRequest();
         }
     }
 
