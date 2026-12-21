@@ -448,7 +448,7 @@ internal sealed partial class MainWindow
         host.Children.Add(dashboard);
         Update();UpdateOverview();
 
-        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += async (_, _) =>
         {
             if (busy || refreshingPending || !view.IsVisible || !all.Any(row => row.Status == "Scanning")) return;
