@@ -5,6 +5,9 @@
   #define Edition "VM"
 #endif
 [Setup]
+#if Edition != "Server"
+ChangesAssociations=yes
+#endif
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
 #if Edition == "Client"
 AppName=文件外发管控 · 统一客户端
@@ -130,6 +133,17 @@ Name: "{commondesktop}\文件外发管控系统"; Filename: "{app}\desktop\Deskt
 #endif
 #if Edition == "VM"
 Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
+#endif
+
+#if Edition != "Server"
+[Registry]
+; 多选文件通过同一个 DropTarget 交给客户端，卸载时删除本程序的菜单和类注册。
+Root: HKLM; Subkey: "Software\Classes\*\shell\FileExport.Request"; ValueType: string; ValueName: ""; ValueData: "申请文件外发"; Flags: uninsdeletekey; Components: desktop
+Root: HKLM; Subkey: "Software\Classes\*\shell\FileExport.Request"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\desktop\office.ico"; Components: desktop
+Root: HKLM; Subkey: "Software\Classes\*\shell\FileExport.Request"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Components: desktop
+Root: HKLM; Subkey: "Software\Classes\*\shell\FileExport.Request\DropTarget"; ValueType: string; ValueName: "CLSID"; ValueData: "{{BCCF50C6-94D0-4C0F-B25F-AD19092616D8}"; Components: desktop
+Root: HKLM; Subkey: "Software\Classes\CLSID\{{BCCF50C6-94D0-4C0F-B25F-AD19092616D8}"; Flags: uninsdeletekey; Components: desktop
+Root: HKLM; Subkey: "Software\Classes\CLSID\{{BCCF50C6-94D0-4C0F-B25F-AD19092616D8}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\desktop\DesktopClient.exe"" ""{code:ServerAddress}"""; Components: desktop
 #endif
 
 [InstallDelete]

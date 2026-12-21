@@ -42,6 +42,7 @@ internal sealed partial class MainWindow
         var host = new Grid();
         var leftPane = new Grid();
         var workbenchHost = new Grid();
+        Action<IEnumerable<string>>? addToEditor = null;
         var infoText = Hint("请选择申请。");
         var approvalSlot = new ContentControl();
         var workflowSlot = new ContentControl();
@@ -249,6 +250,7 @@ internal sealed partial class MainWindow
             workbenchHost.Children.Add(editor);
             void CloseEditor()
             {
+                addToEditor = null;
                 workbenchHost.Children.Remove(editor);
                 history.Visibility = Visibility.Visible;
                 if(newRequestButton is not null)newRequestButton.IsEnabled=true;
@@ -267,6 +269,7 @@ internal sealed partial class MainWindow
                 dropVisual.Visibility = combined.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
                 note.Text = $"已选择 {combined.Length} 个文件，可继续添加或提交。";
             }
+            addToEditor = AddFiles;
             choose.Click += (_, _) =>
             {
                 var picker = new OpenFileDialog { Multiselect = true, CheckFileExists = true };
@@ -421,6 +424,11 @@ internal sealed partial class MainWindow
         var flow=Scroll(Form(Label("审批流程"),approvalSlot));Grid.SetColumn(flow,2);
         columns.Children.Add(info);columns.Children.Add(fileCard2);columns.Children.Add(flow);bottom.Children.Add(columns);
         workbenchHost.Children.Add(bottom);
+        editRequest = async paths =>
+        {
+            if (addToEditor is null) await NewRequest();
+            addToEditor?.Invoke(paths);
+        };
         var bottomCard=Card(workbenchHost,new Thickness(10),new Thickness(0));Grid.SetRow(bottomCard,1);view.Children.Add(bottomCard);
         leftPane.Children.Add(view);
 
