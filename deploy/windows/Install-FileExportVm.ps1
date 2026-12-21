@@ -5,13 +5,8 @@ param(
     [switch] $ServerOnly
 )
 $ErrorActionPreference = 'Stop'
-$consoleEncoding = [Text.UTF8Encoding]::new($false)
-$outputWriter = [IO.StreamWriter]::new([Console]::OpenStandardOutput(),$consoleEncoding,1024,$true)
-$errorWriter = [IO.StreamWriter]::new([Console]::OpenStandardError(),$consoleEncoding,1024,$true)
-$outputWriter.AutoFlush = $true
-$errorWriter.AutoFlush = $true
-[Console]::SetOut($outputWriter)
-[Console]::SetError($errorWriter)
+. (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
+Initialize-SetupOutput
 $phase = 'preflight'
 $privateValues = [System.Collections.Generic.List[string]]::new()
 $transcriptStarted = $false
@@ -20,12 +15,6 @@ trap {
     foreach ($value in $privateValues) { $reason = $reason.Replace($value,'[redacted]') }
     [Console]::Error.WriteLine(('FILEEXPORT_ERROR: phase={0}; id={1}; {2}' -f $phase,$_.FullyQualifiedErrorId,$reason))
     exit 1
-}
-
-function Set-SetupPhase {
-    param([string] $Name)
-    $script:phase = $Name
-    [Console]::WriteLine("FILEEXPORT_STEP: $Name")
 }
 
 Set-SetupPhase 'preflight'
@@ -225,7 +214,6 @@ if (!$ServerOnly) {
             throw '保留的输出站编号无效。'
         }
 }
-    . (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
     . (Join-Path $PSScriptRoot 'WindowsServerIdentity.ps1')
     Initialize-FileExportEventLog
     if (!(Test-ServicePresent $databaseService)) {
@@ -419,7 +407,6 @@ if (!$ServerOnly) {
     finally { Remove-Item Env:ConnectionStrings__FileExport -ErrorAction SilentlyContinue }
 }
 Set-SetupPhase 'windows-services'
-. (Join-Path $PSScriptRoot 'ServiceRegistration.ps1')
 . (Join-Path $PSScriptRoot 'WindowsServerIdentity.ps1')
 Initialize-FileExportEventLog
 $apiConfig = Join-Path $root 'api.json'
@@ -442,14 +429,7 @@ try {
 catch {
     [Console]::Error.WriteLine('FILEEXPORT_DIAGNOSTICS: service logs unavailable; continuing installation.')
 }
-$rootAcl = Get-Acl -LiteralPath $root
-foreach ($serviceName in $serverServices) {
-    # 服务可遍历根目录和读取根目录权限，子文件权限仍由各自的独立 ACL 决定。
-    $access = [System.Security.AccessControl.FileSystemAccessRule]::new(
-        "NT SERVICE\$serviceName",'ReadAndExecute','None','None','Allow')
-    $rootAcl.AddAccessRule($access)
-}
-Set-Acl -LiteralPath $root -AclObject $rootAcl
+Grant-FileExportRootRead -Path $root -ServiceNames $serverServices
 New-Item -ItemType Directory -Path $library | Out-Null
 Set-PrivatePath -Path $library -Accounts @($apiAccount,$scanAccount) -Rights 'Modify'
 Set-SetupPhase 'windows-keys.FileExportApi'

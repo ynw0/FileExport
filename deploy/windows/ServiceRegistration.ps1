@@ -1,3 +1,32 @@
+function Initialize-SetupOutput {
+    # 安装器按 UTF-8 读取重定向的标准输出和错误流。
+    $encoding = [Text.UTF8Encoding]::new($false)
+    $stdout = [IO.StreamWriter]::new([Console]::OpenStandardOutput(),$encoding,1024,$true)
+    $stderr = [IO.StreamWriter]::new([Console]::OpenStandardError(),$encoding,1024,$true)
+    $stdout.AutoFlush = $true
+    $stderr.AutoFlush = $true
+    [Console]::SetOut($stdout)
+    [Console]::SetError($stderr)
+}
+
+function Set-SetupPhase {
+    param([string] $Name)
+    $script:phase = $Name
+    [Console]::WriteLine("FILEEXPORT_STEP: $Name")
+}
+
+function Grant-FileExportRootRead {
+    param([string] $Path, [string[]] $ServiceNames)
+    # 服务启动时检查父目录所有者及 ACL。读取权限仅用于根目录自身。
+    $acl = Get-Acl -LiteralPath $Path
+    foreach ($name in $ServiceNames) {
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new(
+            "NT SERVICE\$name",'ReadAndExecute','None','None','Allow')
+        $acl.AddAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
 # Windows PowerShell 5.1 不提供 ProcessStartInfo.ArgumentList。按 Windows 的参数规则转义，
 # 防止 SCM 接收到截断的 Program Files 路径或错误的服务启动参数。
 function ConvertTo-ServiceNativeArgument {
