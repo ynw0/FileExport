@@ -168,10 +168,20 @@ try {
         Install-FileExportHttpsRules -ServerPath (Join-Path $AppDir 'server\Server.exe')
         if ($restart) { Update-FileExportHttpsCertificate -Root (Join-Path $env:ProgramData 'FileExportVM') }
     }
+    # 上次安装可能在服务注册后启动失败。仅更新脚本时也要启动已停止的自动服务。
+    $startServices = @()
     if ($restart) {
+        $startServices = $services.Clone()
+    } elseif ($output -and !$server) {
+        $startServices = @($services | Where-Object {
+            $service = Get-Service -Name $_ -ErrorAction Stop
+            $service.Status -eq 'Stopped' -and $service.StartType -eq 'Automatic'
+        })
+    }
+    if ($startServices.Count) {
         Write-Output 'STEP=START'
-        [array]::Reverse($services)
-        foreach ($name in $services) {
+        [array]::Reverse($startServices)
+        foreach ($name in $startServices) {
             Start-Service -Name $name -ErrorAction Stop
         }
     }
