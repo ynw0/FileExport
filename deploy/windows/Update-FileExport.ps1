@@ -159,6 +159,10 @@ try {
         $applied.Add($relative)
         Copy-Item -LiteralPath (Join-Path $Payload $relative) -Destination $target -Force
     }
+    if ($output -and !$server) {
+        . (Join-Path $AppDir 'tools\ServiceRegistration.ps1')
+        Grant-FileExportRootRead -Path (Join-Path $env:ProgramData 'FileExportVM') -ServiceNames 'FileExportStation'
+    }
     if ($server -and !$output) {
         . (Join-Path $AppDir 'tools\WindowsServerIdentity.ps1')
         Install-FileExportHttpsRules -ServerPath (Join-Path $AppDir 'server\Server.exe')
