@@ -11,11 +11,12 @@ internal static class ManagementApi
         app.MapGet("/management/setup", SetupStatusAsync);
         app.MapPost("/management/setup", SetupAsync).RequireRateLimiting("credentials");
         app.MapPost("/stations/{id:guid}/heartbeat", StationHeartbeatAsync);
+        // 终端首次登记使用登录会话和本机服务证书，管理操作仍由管理员执行。
+        if (app.Configuration.GetValue<bool>("StationEnrollment"))
+            RequestApi.UserRoutes(app, "/management/stations").MapPost("/{id:guid}/enroll", EnrollStationAsync);
         var group = RequestApi.UserRoutes(app, "/management");
         group.AddEndpointFilter(async (context, next) =>
             RequestApi.User(context.HttpContext).Has("Admin") ? await next(context) : Results.StatusCode(403));
-        if (app.Configuration.GetValue<bool>("StationEnrollment"))
-            group.MapPost("/stations/{id:guid}/enroll", EnrollStationAsync);
         group.MapGet("/dashboard", DashboardAsync);
         group.MapGet("/settings", SettingsAsync);
         group.MapPut("/settings", SaveSettingsAsync);
@@ -151,7 +152,7 @@ internal static class ManagementApi
     {
         var fingerprint = await StationCertificate.GetFingerprintAsync(http, ct);
         if (id == Guid.Empty || fingerprint is null) return Results.StatusCode(403);
-        var admin = RequestApi.User(http);
+        var actor = RequestApi.User(http);
         await using var create = db.CreateCommand("""
             WITH added AS (
                 INSERT INTO station(id,certificate_sha256,station_number)
@@ -163,8 +164,8 @@ internal static class ManagementApi
             """);
         create.Parameters.AddWithValue(id);
         create.Parameters.AddWithValue(fingerprint);
-        create.Parameters.AddWithValue(admin.Login);
-        create.Parameters.AddWithValue(admin.Id);
+        create.Parameters.AddWithValue(actor.Login);
+        create.Parameters.AddWithValue(actor.Id);
         if (await create.ExecuteNonQueryAsync(ct) == 1) return Results.NoContent();
         return await StationHeartbeatAsync(id, http, db, ct);
     }

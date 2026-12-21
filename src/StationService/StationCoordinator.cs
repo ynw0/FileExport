@@ -17,6 +17,8 @@ internal sealed class StationCoordinator
     private readonly SemaphoreSlim gate = new(1);
     private sealed record CleaningStatus(BindingView Binding, string Detail);
     private volatile CleaningStatus? cleaning;
+    // 仅用于页面提示，所有输出操作仍由服务端逐次授权。
+    private volatile string? enrollmentNotice;
     private static string BindingDescription(BindingView binding) =>
         $"{binding.BindingId:D}|{binding.AssetTag} · {binding.FileSystem}";
     private readonly object exportLock = new();
@@ -43,11 +45,13 @@ internal sealed class StationCoordinator
         if (input.Action == "Enroll" && !string.IsNullOrWhiteSpace(input.Token))
         {
             using var check = await api.PostAsync($"{StationPath}/heartbeat", null, ct);
-            if (check.IsSuccessStatusCode) return "ok";
+            if (check.IsSuccessStatusCode) { enrollmentNotice = null; return "ok"; }
+            if (check.StatusCode != HttpStatusCode.Forbidden) return $"终端连接失败（HTTP {(int)check.StatusCode}）。";
             using var enrollment = new HttpRequestMessage(HttpMethod.Post, $"management/stations/{station:D}/enroll");
             enrollment.Headers.Authorization = new AuthenticationHeaderValue("Bearer", input.Token);
             using var reply = await api.SendAsync(enrollment, ct);
-            return reply.IsSuccessStatusCode ? "ok" : $"输出机登记失败，请核对管理员权限和设备启用状态（HTTP {(int)reply.StatusCode}）。";
+            enrollmentNotice = reply.IsSuccessStatusCode ? null : $"本机未获输出授权，请联系管理员（HTTP {(int)reply.StatusCode}）。";
+            return enrollmentNotice ?? "ok";
         }
         // 归还格式化独占介质。只读查询直接返回进度，不排在长时间写盘操作之后。
         string Status(string detail, BindingView? disk = null, string? stage = null) =>
@@ -97,6 +101,7 @@ internal sealed class StationCoordinator
             }
             if (input.Action == "Status")
             {
+                if (enrollmentNotice is { } notice) return Status(notice, stage: "输出未启用");
                 var result = await RecoverAsync(ct, allowEject: false);
                 if (result is not null) return Status(result);
                 // 输出工作台只展示实际插入的盘，不能用这台电脑的历史绑定代替。
@@ -217,6 +222,7 @@ internal sealed class StationCoordinator
     {
         using var response = await api.PostAsync($"{StationPath}/heartbeat", null, ct);
         response.EnsureSuccessStatusCode();
+        enrollmentNotice = null;
     }
 
     // 只预置尚未插入的已登记实例。已经以普通磁盘出现的盘不在这里改驱动，避免插盘后再切换。

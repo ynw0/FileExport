@@ -155,17 +155,20 @@ internal sealed partial class MainWindow : Window
             password.Clear();
             var session = await api.LoginAsync(login.Text.Trim(), credentials);
             api.Token = session.Token;
-            if (session.Roles.Contains("Admin"))
+            // 终端登记使用当前登录会话，办公功能不依赖本机输出服务。
+            string enrollment;
+            try
             {
-                var result = await Gateway.StationAsync(new { action = "Enroll", token = session.Token });
-                if (result != "ok")
-                {
-                    await api.LogoutAsync();
-                    throw new InvalidOperationException(result);
-                }
+                enrollment = await Gateway.StationAsync(new { action = "Enroll", token = session.Token });
+            }
+            catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException or OperationCanceledException)
+            {
+                ClientDiagnostics.Write("终端登记未完成", error.GetType().Name);
+                enrollment = "本机输出服务未连接，请检查服务后重新登录。";
             }
             ClientDiagnostics.Write("登录成功");
             await ShowWorkspaceAsync(session);
+            if (enrollment != "ok") status.Text = enrollment;
         });
         submit.IsDefault = true;
         submit.HorizontalAlignment = HorizontalAlignment.Stretch;
