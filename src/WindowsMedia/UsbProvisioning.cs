@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
@@ -96,15 +95,51 @@ public static class UsbProvisioning
             if (!string.IsNullOrWhiteSpace(friendly)) model = friendly;
         }
         catch (IOException) { }
-        return new(instance, serial, $"USB-{hardware[4..8]}-{hardware[13..17]}-{serial}", model, 0, true);
+        return new(instance, serial, $"USB-{hardware[4..8]}-{hardware[13..17]}-{serial}", model, 0, true, DeviceDiscovery.DiskChild(data.DevInst));
     }
 
-    public static void Configure(string instance)
+    // 旧版登记后 USB 父节点已使用 WinUSB。只接受系统记录中父实例、序列号都吻合的唯一磁盘。
+    public static string? HistoricalDisk(string instance)
+    {
+        const uint allClasses = 4, stringType = 18;
+        using var set = SetupDiGetClassDevsW(0, "USBSTOR", 0, allClasses);
+        Require(!set.IsInvalid);
+        var parentKey = new PropertyKey { Format = new Guid("4340a6c5-93fa-4706-972c-7b648008a5a7"), Id = 8 };
+        var policy = new ExportDevicePolicy(instance, null);
+        string? match = null;
+        for (uint i = 0; ; i++)
+        {
+            var data = NewDevice();
+            if (!SetupDiEnumDeviceInfo(set, i, ref data))
+            {
+                if (Marshal.GetLastWin32Error() == NoMoreItems) return match;
+                throw new Win32Exception();
+            }
+            var id = new StringBuilder(200);
+            if (!SetupDiGetDeviceInstanceIdW(set, ref data, id, (uint)id.Capacity, out _) ||
+                !policy.MatchesDisk(id.ToString())) continue;
+            var bytes = new byte[400];
+            if (!SetupDiGetDevicePropertyW(set, ref data, ref parentKey, out var type, bytes, (uint)bytes.Length, out var size, 0) ||
+                type != stringType || !Encoding.Unicode.GetString(bytes, 0, (int)size).TrimEnd('\0')
+                    .Equals(instance, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match is not null) return null;
+            match = id.ToString();
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PropertyKey { internal Guid Format; internal uint Id; }
+
+    [DllImport("setupapi.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern bool SetupDiGetDevicePropertyW(DeviceSet set, ref DeviceInfo data, ref PropertyKey property,
+        out uint type, [Out] byte[] buffer, uint capacity, out uint needed, uint flags);
+
+    public static void Configure(string instance, bool automatic = false)
     {
         string stage = "核对设备和防护策略";
         try
         {
-            ConfigureCore(instance, value => stage = value);
+            ConfigureCore(instance, automatic, value => stage = value);
         }
         catch (Exception error)
         {
@@ -207,51 +242,30 @@ public static class UsbProvisioning
     }
 
     // 设备不在本机时预写该实例的 WinUSB 节点，使用户第一次插入就已经受控。
-    // 盘已经插在本机时不改它的现有驱动；管理员绑定流程会单独切换这一只盘。
-    public static void StageRegistered(string instance)
+    public static void StageRegistered(ExportDevicePolicy policy)
     {
         RequireSystem();
-        if (!ExportDeviceIdentity.TryParse(instance, out var vid, out var pid, out var serial))
-            throw new InvalidOperationException("专用盘实例无效，不能预置驱动。");
-        var hardware = $@"USB\VID_{vid}&PID_{pid}";
-        var canonical = hardware + "\\" + serial;
-        using (var owned = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\FileExport\RegisteredDevices"))
-            owned.SetValue(canonical, 1, RegistryValueKind.DWord);
-        if (DeviceIsPresent(instance) || DeviceIsPresent(canonical)) return;
-        using var key = Registry.LocalMachine.CreateSubKey($@"SYSTEM\CurrentControlSet\Enum\USB\{hardware}\{serial}");
-        key.SetValue("Service", "WINUSB");
-        key.SetValue("DeviceDesc", "FileExport export disk");
-        key.SetValue("Class", "USBDevice");
-        key.SetValue("ClassGUID", "{88bae032-5a81-49f0-bc3d-a4ff138216d6}");
-        key.SetValue("HardwareID", new[] { hardware }, RegistryValueKind.MultiString);
-        key.SetValue("CompatibleIDs", new[] { @"USB\MS_COMP_WINUSB" }, RegistryValueKind.MultiString);
-        key.SetValue("ConfigFlags", 0, RegistryValueKind.DWord);
-        var sid = (SecurityIdentifier)new NTAccount(StationSecurity.AccountName).Translate(typeof(SecurityIdentifier));
-        var descriptor = new RawSecurityDescriptor($"O:SYG:SYD:P(A;;GRGW;;;{sid.Value})");
-        var binary = new byte[descriptor.BinaryLength];
-        descriptor.GetBinaryForm(binary, 0);
-        key.SetValue("Security", binary, RegistryValueKind.Binary);
-        using var parameters = key.CreateSubKey("Device Parameters");
-        parameters.SetValue("DeviceInterfaceGUIDs", InterfaceIds, RegistryValueKind.MultiString);
-    }
-
-    internal static bool IsRegistered(string instance)
-    {
-        using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\FileExport\RegisteredDevices");
-        return key is not null && ExportDeviceIdentity.TryParse(instance, out _, out _, out _) &&
-            key.GetValueNames().Any(name => name.Equals(instance, StringComparison.OrdinalIgnoreCase));
+        DiskInstallPolicy.Apply(policy);
     }
 
     public static bool DeviceIsPresent(string instance) =>
         CM_Locate_DevNodeW(out _, instance, 0) == 0;
 
-    private static void ConfigureCore(string instance, Action<string> stage)
+    private static void ConfigureCore(string instance, bool automatic, Action<string> stage)
     {
         RequireSystem();
-        if (!IsRegistered(instance))
-            throw new InvalidOperationException("专用盘尚未登记，不能配置驱动。");
+        var policy = DiskInstallPolicy.RequireApplied(instance);
         var candidate = ListCandidates().SingleOrDefault(x => x.DeviceInstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("未找到具有唯一硬件序列号的 USB BOT 存储设备。");
+        if (candidate.DiskInstanceId is not null &&
+            !string.Equals(candidate.DiskInstanceId, policy.DiskInstanceId, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("磁盘子实例与登记记录不符。");
+        if (automatic)
+        {
+            // 后台不强拆已挂载的普通磁盘，只有子设备已被策略隔离时才切换。
+            if (candidate.DiskInstanceId is null) throw new IOException("尚未确认磁盘子实例。");
+            DeviceDiscovery.EnsureExportDeviceIsolated(instance);
+        }
         stage("打开所选设备实例");
         using var set = SetupDiCreateDeviceInfoList(0, 0);
         Require(!set.IsInvalid);
@@ -288,6 +302,7 @@ public static class UsbProvisioning
         var node = data.DevInst;
         try
         {
+            if (automatic) DeviceDiscovery.EnsureExportDeviceIsolated(instance);
             stage("隔离所选设备");
             Disable(node, requireDisabledProblem: needsDriver);
             stage("配置设备访问权限");

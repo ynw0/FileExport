@@ -51,13 +51,13 @@ internal static class MediaAdministration
         if (!RequestApi.User(http).Has("Admin")) return Results.StatusCode(403);
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var command = connection.Command(null, """
-            SELECT asset_tag, hardware_serial, registered_at FROM export_device
+            SELECT asset_tag, hardware_serial, registered_at, disk_instance FROM export_device
             WHERE enabled ORDER BY registered_at DESC, id
             """);
         var devices = new List<RegisteredDevice>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
-            devices.Add(new(reader.GetString(0), reader.GetString(1), reader.GetDateTime(2)));
+            devices.Add(new(reader.GetString(0), reader.GetString(1), reader.GetDateTime(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
         return Results.Ok(devices);
     }
 
@@ -72,15 +72,19 @@ internal static class MediaAdministration
             !BindRequest.ValidText(input.AssetTag, 120))
             return Results.BadRequest();
         await using var connection = await database.OpenConnectionAsync(ct);
+        var policy = new ExportDevicePolicy(input.DeviceInstanceId, input.DiskInstanceId);
+        if (!policy.MatchesDisk(input.DiskInstanceId))
+            return Results.BadRequest("未取得匹配的 USBSTOR 磁盘实例，请在能识别原始磁盘的终端补采。");
         await using var update = connection.Command(null, """
-            UPDATE export_device SET enabled=true, asset_tag=$2, device_instance=$3, vid=$4, pid=$5
-            WHERE upper(hardware_serial)=upper($1)
-            """, serial, input.AssetTag, input.DeviceInstanceId, vid, pid);
+            UPDATE export_device SET enabled=true, asset_tag=$2, disk_instance=$4
+            WHERE upper(hardware_serial)=upper($1) AND upper(device_instance)=upper($3)
+              AND (disk_instance IS NULL OR upper(disk_instance)=upper($4))
+            """, serial, input.AssetTag, input.DeviceInstanceId, input.DiskInstanceId!);
         if (await update.ExecuteNonQueryAsync(ct) > 0) return Results.NoContent();
         await using var insert = connection.Command(null, """
-            INSERT INTO export_device(id,asset_tag,hardware_serial,device_instance,vid,pid)
-            VALUES ($1,$2,$3,$4,$5,$6)
-            """, Guid.NewGuid(), input.AssetTag, serial, input.DeviceInstanceId, vid, pid);
+            INSERT INTO export_device(id,asset_tag,hardware_serial,device_instance,vid,pid,disk_instance)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
+            """, Guid.NewGuid(), input.AssetTag, serial, input.DeviceInstanceId, vid, pid, input.DiskInstanceId!);
         try
         {
             await insert.ExecuteNonQueryAsync(ct);
@@ -88,7 +92,7 @@ internal static class MediaAdministration
         }
         catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation)
         {
-            return Results.Conflict("这只专用盘刚刚已登记。");
+            return Results.Conflict("序列号已登记，请核对 USB 和磁盘实例是否与原登记一致。");
         }
     }
 
@@ -217,7 +221,7 @@ internal static class MediaAdministration
         (action, state) is ("ReportLost", "Available" or "CheckedOut" or "NeedsReview") or
             ("Quarantine", "NeedsReview");
 
-    private sealed record ExportDeviceRegistration(string AssetTag, string DeviceInstanceId, string HardwareSerial);
+    private sealed record ExportDeviceRegistration(string AssetTag, string DeviceInstanceId, string HardwareSerial, string? DiskInstanceId);
     private sealed record RetireMedia(Guid OperationId, string Action, string ExpectedState, string Reason);
     private sealed record MediaView(Guid StationId, Guid BindingId, string AssetTag, string State, DateTime? ReleasedAt,
         Guid? LastJob, Guid? LastRequest, string? DeliveryState, string? LastOperator, string? Reason, string? Number, string StationNumber);

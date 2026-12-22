@@ -7,7 +7,7 @@ using FileExport.MediaPolicy;
 
 namespace FileExport.StationService;
 
-internal sealed class StationCoordinator
+internal sealed partial class StationCoordinator
 {
     private readonly HttpClient api;
     private readonly Guid station;
@@ -61,6 +61,8 @@ internal sealed class StationCoordinator
         {
             while (true)
             {
+                if (configuringDevice && input.Action == "Status")
+                    return Status("正在核验 WinUSB 接口，请勿拔盘。", stage: "正在配置专用盘");
                 if (cleaning is { } progressState)
                     return input.Action == "Binding" ? BindingDescription(progressState.Binding) : Status(progressState.Detail, progressState.Binding);
                 if (await gate.WaitAsync(150, ct)) break;
@@ -114,11 +116,7 @@ internal sealed class StationCoordinator
                     var controlled = bridge.ConnectedExportDisks();
                     if (controlled.Any(d => registered.Contains(d.InstanceId, StringComparer.OrdinalIgnoreCase)))
                         return Status("请管理员在“专用 U 盘”中点击“绑定介质”。绑定会格式化所选 U 盘。", stage: "已登记，待绑定");
-                    if (!registered.Any(FileExport.WindowsMedia.UsbProvisioning.DeviceIsPresent))
-                        return registered.Length == 0
-                            ? Status("请管理员在“专用 U 盘”中登记设备。", stage: "尚未登记")
-                            : Status("请插入已登记并绑定的专用 U 盘。", stage: "未检测到专用盘");
-                    return Status("请管理员检查本机专用盘驱动配置。", stage: "已登记，驱动未就绪");
+                    return JsonSerializer.Serialize(UnboundDeviceStatus(registered), StationWorker.Json);
                 }
                 try
                 {
@@ -142,11 +140,11 @@ internal sealed class StationCoordinator
                 }
             }
 
-            if (input.Action == "BindingCandidates")
+            if (input.Action is "BindingCandidates" or "RegistrationCandidates")
             {
                 var available = File.Exists(JournalPath)
                     ? new BindingCandidatesReply([], "上次作业尚待对账，请先刷新输出机状态。")
-                    : await ListBindingCandidatesAsync(input.Token, ct);
+                    : await ListBindingCandidatesAsync(input.Token, ct, input.Action == "RegistrationCandidates");
                 return JsonSerializer.Serialize(available, StationWorker.Json);
             }
 
@@ -225,29 +223,6 @@ internal sealed class StationCoordinator
         enrollmentNotice = null;
     }
 
-    // 只预置尚未插入的已登记实例。已经以普通磁盘出现的盘不在这里改驱动，避免插盘后再切换。
-    internal async Task ApplyExportDevicePolicyAsync(CancellationToken ct)
-    {
-        if (!await gate.WaitAsync(0, ct)) return;
-        try
-        {
-            using var response = await api.GetAsync($"{StationPath}/export-devices", ct);
-            if (!response.IsSuccessStatusCode) return;
-            var instances = await response.Content.ReadFromJsonAsync<string[]>(ct);
-            if (instances is null) return;
-            foreach (var instance in instances)
-            {
-                if (!ExportDeviceIdentity.TryParse(instance, out _, out _, out _)) continue;
-                try { await UsbProvisioningClient.StageAsync(instance, ct); }
-                catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or TimeoutException or System.ComponentModel.Win32Exception)
-                {
-                    logger.LogWarning("专用盘预置未完成：{Diagnostic}", FileExport.Diagnostics.DiagnosticLogProvider.DescribeException(error));
-                }
-            }
-        }
-        finally { gate.Release(); }
-    }
-
     internal async Task PollAsync(CancellationToken ct)
     {
         await gate.WaitAsync(ct);
@@ -258,7 +233,8 @@ internal sealed class StationCoordinator
                 await RecoverAsync(ct, allowEject: false);
                 return;
             }
-            var current = await OperatingBindingAsync(MediaState.CheckedOut, ct);
+            await ConfigureArrivalsAsync(ct);
+            var current = await OperatingBindingAsync(MediaState.CheckedOut, ct, connectedOnly: true);
             if (current?.Binding.CheckoutId is not Guid job || current.Binding.State != MediaState.CheckedOut) return;
             var connected = await bridge.ExecuteAsync(new("Observe", job, current.Binding.DeviceInstanceId), ct);
             if (MediaInsertionPolicy.Evaluate(station, current.Binding, connected.Observation)
@@ -598,7 +574,7 @@ internal sealed class StationCoordinator
         }
     }
 
-    private async Task<BindingCandidatesReply> ListBindingCandidatesAsync(string? token, CancellationToken ct)
+    private async Task<BindingCandidatesReply> ListBindingCandidatesAsync(string? token, CancellationToken ct, bool registering)
     {
         if (string.IsNullOrEmpty(token)) return new([], "请重新登录管理员账号。");
         string stage = "查询本机绑定";
@@ -610,6 +586,14 @@ internal sealed class StationCoordinator
             {
                 if (reasons.Count < 12 && !reasons.Contains(reason)) reasons.Add(reason);
             });
+            if (registering)
+            {
+                // 已绑定的旧盘也可补采子实例，不允许通过补采重新绑定或格式化。
+                if (!await CanRegisterAsync(token, ct)) return new([], "请使用管理员账号登记。");
+                var devicesForRegistration = candidates.Select(device => device.NeedsConfiguration ? device :
+                    device with { DiskInstanceId = FileExport.WindowsMedia.UsbProvisioning.HistoricalDisk(device.DeviceInstanceId) }).ToArray();
+                return new(devicesForRegistration, reasons.Count == 0 ? null : string.Join("；", reasons));
+            }
             stage = "查询服务器允许绑定的介质";
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{StationPath}/bindings/available");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -647,23 +631,27 @@ internal sealed class StationCoordinator
         }
     }
 
-    // 管理员正在这台电脑上登记手里的盘时，只配置这一只。其他电脑仍只做插入前预置。
+    private async Task<bool> CanRegisterAsync(string token, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "media-management/devices");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await api.SendAsync(request, ct);
+        return response.IsSuccessStatusCode;
+    }
+
     private async Task<string> ApplyRegisteredDeviceAsync(StationCommand input, CancellationToken ct)
     {
         if (input.DeviceInstanceId is not { Length: > 0 } instance || input.HardwareSerial is not { Length: > 0 } serial)
             return "请选择要配置的专用盘。";
-        using var response = await api.GetAsync($"{StationPath}/export-devices", ct);
-        if (!response.IsSuccessStatusCode) return "无法读取已登记专用盘。";
-        var instances = await response.Content.ReadFromJsonAsync<string[]>(ct) ?? [];
-        if (!instances.Any(item => item.Equals(instance, StringComparison.OrdinalIgnoreCase)))
-            return "这只盘尚未登记，不能配置驱动。";
+        if (string.IsNullOrEmpty(input.Token) || !await CanRegisterAsync(input.Token, ct)) return "请使用管理员账号登记。";
+        await StageDeviceAsync(instance, ct);
         var candidate = bridge.ListEligibleMedia(ct).SingleOrDefault(device =>
             device.DeviceInstanceId.Equals(instance, StringComparison.OrdinalIgnoreCase) &&
             device.HardwareSerial.Equals(serial, StringComparison.OrdinalIgnoreCase));
         if (candidate is null) return "本机未检测到所选设备，请重新插入并检查驱动状态。";
         // 配置流程会预置驱动，并在设备重新枚举后核验私有接口。
         await bridge.ConfigureSelectedMediaAsync(candidate, ct);
-        return "本机驱动已就绪。首次使用请点击“绑定介质”，绑定时会格式化 U 盘。";
+        return "本机驱动已就绪。已有绑定的盘无需重新绑定。";
     }
 
     private async Task<string> CancelPreparationAsync(string? token, CancellationToken ct)
@@ -727,6 +715,7 @@ internal sealed class StationCoordinator
             stage = "配置 WinUSB 驱动及设备权限";
             progress?.Invoke(1, "正在配置 WinUSB 驱动及设备权限");
             logger.LogInformation("介质绑定：{Stage}", stage);
+            await StageDeviceAsync(instance, ct);
             disk = await bridge.ConfigureSelectedMediaAsync(disk, ct);
             stage = "初始化并验证文件系统";
             logger.LogInformation("介质绑定：{Stage}", stage);

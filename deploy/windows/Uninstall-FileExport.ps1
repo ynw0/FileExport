@@ -191,6 +191,32 @@ try {
         Stop-OwnedService $name $servicePaths[$name]
     }
     Write-UninstallStage '正在恢复 USB 设备配置…'
+    # 只撤销本产品写入且仍然匹配的实例。保留其他软件的设备安装限制。
+    $policyKey = 'HKLM:\SOFTWARE\FileExport\DiskPolicy'
+    if ($Edition -ne 'Server' -and (Test-Path -LiteralPath $policyKey)) {
+        $restrictions = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions'
+        $denyList = Join-Path $restrictions 'DenyInstanceIDs'
+        $entries = Join-Path $policyKey 'Entries'
+        if ((Test-Path -LiteralPath $entries) -and (Test-Path -LiteralPath $denyList)) {
+            $ours = Get-Item -LiteralPath $entries
+            $list = Get-Item -LiteralPath $denyList
+            foreach ($name in $ours.GetValueNames()) {
+                if ($name -match '^\d+$' -and $list.GetValue($name) -eq $ours.GetValue($name)) {
+                    Remove-ItemProperty -LiteralPath $denyList -Name $name
+                }
+            }
+        }
+        if ((Test-Path -LiteralPath $restrictions) -and
+            (!(Test-Path -LiteralPath $denyList) -or !(Get-Item -LiteralPath $denyList).ValueCount)) {
+            foreach ($flag in 'DenyInstanceIDs','DenyInstanceIDsRetroactive') {
+                if ((Get-Item -LiteralPath $policyKey).GetValue($flag) -eq 1 -and
+                    (Get-Item -LiteralPath $restrictions).GetValue($flag) -eq 1) {
+                    Remove-ItemProperty -LiteralPath $restrictions -Name $flag
+                }
+            }
+        }
+        Remove-Item -LiteralPath $policyKey -Recurse -Force
+    }
 
     # Find only device instances explicitly configured by FileExport.
     # Older installations can be recognized by our unique interface or exact service SID.

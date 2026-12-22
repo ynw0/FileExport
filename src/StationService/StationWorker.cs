@@ -17,6 +17,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
 {
     internal const string PipeName = "FileExportStation";
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly SemaphoreSlim syncPolicy = new(0, 1);
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         Task.WhenAll(ListenAsync(stoppingToken), ListenAsync(stoppingToken,true), PollAsync(stoppingToken), HeartbeatAsync(stoppingToken), PolicyAsync(stoppingToken), MonitorPhysicalRemovalAsync(stoppingToken));
@@ -41,7 +42,6 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
 
     private async Task PolicyAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
         do
         {
             try
@@ -54,7 +54,8 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
             {
                 logger.LogWarning("专用盘驱动策略未确认：{Diagnostic}", DiagnosticLogProvider.DescribeException(error));
             }
-        } while (await timer.WaitForNextTickAsync(ct));
+            await syncPolicy.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        } while (!ct.IsCancellationRequested);
     }
 
     private async Task ListenAsync(CancellationToken ct,bool cancelOnly=false)
@@ -86,7 +87,7 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                 if (count == 0 || !pipe.IsMessageComplete) continue;
                 var request = JsonSerializer.Deserialize<StationCommand>(bytes.AsSpan(0, count), Json);
                 if (request is null) continue;
-                string operation = request.Action is "Status" or "Binding" or "BindingCandidates" or "Bind" or "Release" or
+                string operation = request.Action is "Status" or "Binding" or "BindingCandidates" or "RegistrationCandidates" or "Bind" or "Release" or
                     "Enroll" or "Export" or "Eject" or "CancelPreparation" or "ApplyRegisteredDevice" or "CancelExport" ? request.Action : "Unknown";
                 var clock = System.Diagnostics.Stopwatch.StartNew();
                 if (operation != "Status") logger.LogInformation("收到输出端命令：{Action}", operation);
@@ -116,7 +117,10 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                         catch (ObjectDisposedException) { connected = false; }
                     };
                 }
-                var message = await station.HandleAsync(request, ct, progress);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                if (operation is "Status" or "Binding" or "Enroll") deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                var message = await station.HandleAsync(request, deadline.Token, progress);
+                if (operation == "Enroll" && message == "ok" && syncPolicy.CurrentCount == 0) syncPolicy.Release();
                 if (operation != "Status") logger.LogInformation("输出端命令处理结束：{Action}，耗时 {Milliseconds} ms", operation, clock.ElapsedMilliseconds);
                 using var replyDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 replyDeadline.CancelAfter(TimeSpan.FromSeconds(5));
@@ -131,7 +135,15 @@ internal sealed class StationWorker(StationCoordinator station, ILogger<StationW
                     {
                         using var replyDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                         replyDeadline.CancelAfter(TimeSpan.FromSeconds(2));
-                        await pipe.WriteAsync(Encoding.UTF8.GetBytes("操作中断，请检查输出机与服务端状态。").AsMemory(), replyDeadline.Token);
+                        var detail = error switch
+                        {
+                            OperationCanceledException => "本机输出服务等待设备或服务器响应超时。",
+                            HttpRequestException { StatusCode: { } code } => $"服务器拒绝请求（HTTP {(int)code}），请核对终端登记状态。",
+                            HttpRequestException => "输出服务无法连接业务服务器，请核对网络和站点证书。",
+                            UsbProvisioningException => error.Message,
+                            _ => "操作中断，请检查输出服务日志。"
+                        };
+                        await pipe.WriteAsync(Encoding.UTF8.GetBytes(detail).AsMemory(), replyDeadline.Token);
                     }
                     catch (IOException) { }
                     catch (OperationCanceledException) { }

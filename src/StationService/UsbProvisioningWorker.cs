@@ -9,7 +9,8 @@ using FileExport.Diagnostics;
 
 namespace FileExport.StationService;
 
-internal sealed record UsbProvisioningRequest(string Action, string DeviceInstanceId, string? Hub = null, uint Port = 0);
+internal sealed record UsbProvisioningRequest(string Action, string DeviceInstanceId, string? Hub = null, uint Port = 0,
+    string? DiskInstanceId = null);
 internal sealed record UsbProvisioningReply(bool Ok, string? Error = null);
 internal sealed class UsbProvisioningException(string message) : IOException(message);
 
@@ -57,7 +58,8 @@ internal sealed class UsbProvisioningWorker(ILogger<UsbProvisioningWorker> logge
                 try
                 {
                     if (request?.Action == "Configure") UsbProvisioning.Configure(request.DeviceInstanceId);
-                    else if (request?.Action == "Stage") UsbProvisioning.StageRegistered(request.DeviceInstanceId);
+                    else if (request?.Action == "AutoConfigure") UsbProvisioning.Configure(request.DeviceInstanceId, automatic: true);
+                    else if (request?.Action == "Stage") UsbProvisioning.StageRegistered(new(request.DeviceInstanceId, request.DiskInstanceId));
                     else if (request?.Action == "Quarantine") UsbProvisioning.Quarantine(request.DeviceInstanceId);
                     else if (request is { Action: "Eject", Hub: { Length: > 0 } hub, Port: > 0 })
                         UsbProvisioning.Eject(request.DeviceInstanceId, hub, request.Port, station);
@@ -84,13 +86,15 @@ internal sealed class UsbProvisioningWorker(ILogger<UsbProvisioningWorker> logge
 internal static class UsbProvisioningClient
 {
     internal static Task ConfigureAsync(string instance, CancellationToken ct) => SendAsync("Configure", instance, ct);
-    internal static Task StageAsync(string instance, CancellationToken ct) => SendAsync("Stage", instance, ct);
+    internal static Task StageAsync(ExportDevicePolicy policy, CancellationToken ct) =>
+        SendAsync("Stage", policy.Instance, ct, disk: policy.DiskInstanceId);
+    internal static Task AutoConfigureAsync(string instance, CancellationToken ct) => SendAsync("AutoConfigure", instance, ct);
     internal static Task QuarantineAsync(string instance, CancellationToken ct) => SendAsync("Quarantine", instance, ct);
 
     internal static Task EjectAsync(string instance, string hub, uint port, CancellationToken ct) =>
         SendAsync("Eject", instance, ct, hub, port);
 
-    private static async Task SendAsync(string action, string instance, CancellationToken ct, string? hub = null, uint port = 0)
+    private static async Task SendAsync(string action, string instance, CancellationToken ct, string? hub = null, uint port = 0, string? disk = null)
     {
         using var pipe = new NamedPipeClientStream(".", UsbProvisioningWorker.PipeName,
             PipeAccessRights.ReadWrite | PipeAccessRights.ReadPermissions | PipeAccessRights.Synchronize,
@@ -100,7 +104,7 @@ internal static class UsbProvisioningClient
         if (owner is not SecurityIdentifier sid || !sid.IsWellKnown(WellKnownSidType.LocalSystemSid))
             throw new IOException("无法验证设备配置服务身份。");
         pipe.ReadMode = PipeTransmissionMode.Message;
-        await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new UsbProvisioningRequest(action, instance, hub, port)), ct);
+        await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new UsbProvisioningRequest(action, instance, hub, port, disk)), ct);
         var buffer = new byte[8192];
         var length = await pipe.ReadAsync(buffer, ct);
         if (length == 0 || !pipe.IsMessageComplete) throw new IOException("设备配置服务未返回完整结果。");

@@ -68,9 +68,14 @@ internal sealed partial class MainWindow
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
-                mediaStage = null;
+                mediaStage = "设备检查失败";
                 bindingLabel.Visibility = Visibility.Collapsed;
-                readiness.Text = "暂时无法确认 U 盘状态，请检查输出服务或刷新。";
+                readiness.Text = error switch
+                {
+                    TimeoutException => "连接本机输出服务超时，请检查 FileExportStation 是否正在运行。",
+                    OperationCanceledException => "本机输出服务未在规定时间内返回设备状态。",
+                    _ => error.Message
+                };
                 ClientDiagnostics.Write("U 盘状态检查失败", error.GetType().Name);
                 if (manual) throw;
             }
@@ -239,7 +244,7 @@ internal sealed partial class MainWindow
         var bindingState = Hint("尚未核实介质状态。");
         var registration = Hint("");
         registration.Visibility = Visibility.Collapsed;
-        var devices = Table(("资产号", "AssetTag"), ("硬件序列号", "HardwareSerial"), ("首次登记时间", "LocalTime"));
+        var devices = Table(("资产号", "AssetTag"), ("硬件序列号", "HardwareSerial"), ("磁盘子实例", "Disk"), ("首次登记时间", "LocalTime"));
         devices.MaxHeight = 200;
         devices.Visibility = Visibility.Collapsed;
         var deviceSummary = Hint("正在读取已登记专用盘…");
@@ -250,7 +255,7 @@ internal sealed partial class MainWindow
                 var rows = await api.GetAsync<RegisteredDevice[]>("media-management/devices");
                 devices.ItemsSource = rows.Select(row => new
                 {
-                    row.AssetTag, row.HardwareSerial, LocalTime = row.RegisteredAt.ToLocalTime()
+                    row.AssetTag, row.HardwareSerial, Disk = row.DiskInstanceId ?? "待补采，请重新登记", LocalTime = row.RegisteredAt.ToLocalTime()
                 }).ToArray();
                 devices.Visibility = rows.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                 deviceSummary.Text = rows.Length == 0 ? "尚未登记专用盘。" : $"已登记 {rows.Length} 只专用盘";
@@ -323,6 +328,7 @@ internal sealed partial class MainWindow
                 {
                     selection.Device.AssetTag,
                     selection.Device.DeviceInstanceId,
+                    selection.Device.DiskInstanceId,
                     selection.Device.HardwareSerial
                 });
                 saved = true;
@@ -476,7 +482,7 @@ internal sealed partial class MainWindow
             var previous = (table.SelectedItem as BindingCandidateRow)?.Device.DeviceInstanceId;
             try
             {
-                var response = await Gateway.StationAsync(new { action = "BindingCandidates", token = api.Token });
+                var response = await Gateway.StationAsync(new { action = registerOnly ? "RegistrationCandidates" : "BindingCandidates", token = api.Token });
                 if (!response.TrimStart().StartsWith('{')) throw new InvalidOperationException(response);
                 var candidates = JsonSerializer.Deserialize<BindingCandidatesReply>(response, Gateway.Json)
                     ?? throw new InvalidOperationException("输出服务未返回 U 盘列表。");
@@ -511,10 +517,15 @@ internal sealed partial class MainWindow
             var format = registerOnly ? defaultFormat : fileSystem.SelectedItem as string;
             if (format is null) return;
             var device = item.Device;
+            if (registerOnly && device.DiskInstanceId is null)
+            {
+                MessageBox.Show(dialog, "未找到唯一磁盘子实例，请在保留该盘原始 USBSTOR 记录的电脑上登记。", "无法登记");
+                return;
+            }
             poll.Stop();
             if (registerOnly)
             {
-                if (MessageBox.Show(dialog, $"登记以下专用盘？\n\n{item.Details}\n\n登记后各办公电脑自动配置驱动，其他 U 盘不受影响。",
+                if (MessageBox.Show(dialog, $"登记以下专用盘？\n\n{item.Details}\n磁盘子实例：{device.DiskInstanceId}\n\n登记将配置设备驱动，请先关闭盘内文件并停止复制。",
                     "确认登记", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) { poll.Start(); return; }
             }
             else if (MessageBox.Show(dialog,

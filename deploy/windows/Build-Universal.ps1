@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Client','Server','All')] [string] $Target = 'Server',
-    [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = '0.2.25',
+    [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = '0.2.26',
     [string] $InnoCompiler,
     [string] $PostgreSqlInstaller,
     [string] $DocumentTools,

@@ -91,7 +91,7 @@ internal sealed class Gateway(Uri address) : IDisposable
         using var document = JsonDocument.Parse(command);
         string action = document.RootElement.GetProperty("action").GetString() ?? "Unknown";
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        using var deadline = action is "Status" or "Binding" or "CancelExport"
+        using var deadline = action is "Status" or "Binding" or "CancelExport" or "Enroll"
             ? new CancellationTokenSource(TimeSpan.FromSeconds(20)) : null;
         CancellationToken ct = deadline?.Token ?? CancellationToken.None;
         using var pipe = new NamedPipeClientStream(".", cancelChannel?"FileExportStationCancel":"FileExportStation",

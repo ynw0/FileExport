@@ -6,7 +6,7 @@ param(
     [string] $PostgreSqlInstaller,
     [ValidateSet("All","Client","Server")] [string] $Target = "All",
     [Parameter(Mandatory)] [string] $OutputDirectory,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.2.25',
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.2.26',
     [ValidatePattern('^[0-9]+\.[0-9]+$')] [string] $PostgresVersion = '17.12'
 )
 $ErrorActionPreference = 'Stop'
@@ -20,7 +20,7 @@ foreach ($entry in @('desktop/DesktopClient.exe','desktop/office.ico','station/S
 }
 $toolsRelease = ''
 if ($Target -ne 'Client') {
-    foreach ($entry in @('server/Server.exe','server/Migrations/008_management.sql','server/Migrations/012_advisory_scan.sql','server/Migrations/013_review_download.sql','server/Migrations/014_review_workflow.sql','server/Migrations/016_restore_review.sql','server/playwright.ps1','server/wwwroot/index.html','server/wwwroot/admin.js',
+    foreach ($entry in @('server/Server.exe','server/Migrations/008_management.sql','server/Migrations/012_advisory_scan.sql','server/Migrations/013_review_download.sql','server/Migrations/014_review_workflow.sql','server/Migrations/016_restore_review.sql','server/Migrations/017_export_disk_instance.sql','server/playwright.ps1','server/wwwroot/index.html','server/wwwroot/admin.js',
         'server/coreclr.dll',
         'server/Tools/LibreOffice/program/soffice.exe','server/Tools/Poppler/Library/bin/pdftoppm.exe',
         'server/Tools/Tesseract/tesseract.exe','server/Tools/Tesseract/tessdata/chi_sim.traineddata',
