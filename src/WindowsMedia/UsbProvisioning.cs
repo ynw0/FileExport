@@ -11,7 +11,7 @@ namespace FileExport.WindowsMedia;
 // 不使用盘符或按 VID/PID 批量安装；只处理有唯一硬件序列号的 USB BOT 设备实例。
 public sealed class UsbConfigurationException(string message, Exception inner) : IOException(message, inner);
 
-public static class UsbProvisioning
+public static partial class UsbProvisioning
 {
     private const uint PresentAllClasses = 6, ClassDriver = 1, InheritClassDrivers = 2;
     private const uint QuietInstall = 0x00800000, SingleInf = 0x00010000, InstallDisabled = 0x00040000;
@@ -101,10 +101,9 @@ public static class UsbProvisioning
     // 旧版登记后 USB 父节点已使用 WinUSB。只接受系统记录中父实例、序列号都吻合的唯一磁盘。
     public static string? HistoricalDisk(string instance)
     {
-        const uint allClasses = 4, stringType = 18;
+        const uint allClasses = 4;
         using var set = SetupDiGetClassDevsW(0, "USBSTOR", 0, allClasses);
         Require(!set.IsInvalid);
-        var parentKey = new PropertyKey { Format = new Guid("4340a6c5-93fa-4706-972c-7b648008a5a7"), Id = 8 };
         var policy = new ExportDevicePolicy(instance, null);
         string? match = null;
         for (uint i = 0; ; i++)
@@ -118,10 +117,7 @@ public static class UsbProvisioning
             var id = new StringBuilder(200);
             if (!SetupDiGetDeviceInstanceIdW(set, ref data, id, (uint)id.Capacity, out _) ||
                 !policy.MatchesDisk(id.ToString())) continue;
-            var bytes = new byte[400];
-            if (!SetupDiGetDevicePropertyW(set, ref data, ref parentKey, out var type, bytes, (uint)bytes.Length, out var size, 0) ||
-                type != stringType || !Encoding.Unicode.GetString(bytes, 0, (int)size).TrimEnd('\0')
-                    .Equals(instance, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!HasUsbParent(set, ref data, instance)) continue;
             if (match is not null) return null;
             match = id.ToString();
         }
@@ -242,10 +238,11 @@ public static class UsbProvisioning
     }
 
     // 设备不在本机时预写该实例的 WinUSB 节点，使用户第一次插入就已经受控。
-    public static void StageRegistered(ExportDevicePolicy policy)
+    public static bool StageRegistered(ExportDevicePolicy policy)
     {
         RequireSystem();
         DiskInstallPolicy.Apply(policy);
+        return RemoveOfflineStorageRecord(policy);
     }
 
     public static bool DeviceIsPresent(string instance) =>

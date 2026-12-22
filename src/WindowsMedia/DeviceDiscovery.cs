@@ -130,7 +130,7 @@ internal static class DeviceDiscovery
         var ancestors = Enumerate(DiskClass, (_, data, _) => UsbAncestorInstance(data.DevInst))
             .Where(ancestor => ancestor is not null).Cast<string>();
         if (ExportDeviceIdentity.TargetExposesOrdinaryDisk(instanceId, ancestors))
-            throw new InvalidOperationException("专用盘仍被 Windows 当作普通磁盘，停止介质操作。");
+            throw new InvalidOperationException("Windows 已挂载普通磁盘。请安全弹出并拔下专用盘，等待自动清理旧设备记录后再插入。");
     }
 
     private static string? UsbAncestorInstance(uint node)

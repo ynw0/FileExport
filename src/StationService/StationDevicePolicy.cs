@@ -21,9 +21,26 @@ internal sealed partial class StationCoordinator
         var policy = (await ReadPoliciesAsync(ct)).SingleOrDefault(p =>
             p.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase))
             ?? throw new IOException("未找到已登记的专用盘。");
-        await UsbProvisioningClient.StageAsync(policy, ct);
-        policies[instance] = policy;
+        await StagePolicyAsync(policy, ct);
         policyErrors.Remove(instance);
+    }
+
+    private async Task StagePolicyAsync(ExportDevicePolicy policy, CancellationToken ct)
+    {
+        // 只有设备服务确认安装限制和旧记录处理均完成后才允许自动配置。
+        policies.Remove(policy.Instance);
+        await UsbProvisioningClient.StageAsync(policy, ct);
+        policies[policy.Instance] = policy;
+        if (!attempted.Contains(policy.Instance)) policyErrors.Remove(policy.Instance);
+    }
+
+    private async Task SyncDeviceAsync(ExportDevicePolicy policy, CancellationToken ct)
+    {
+        try { await StagePolicyAsync(policy, ct); }
+        catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException)
+        {
+            RecordPolicyError(policy.Instance, error);
+        }
     }
 
     internal async Task ApplyExportDevicePolicyAsync(CancellationToken ct)
@@ -40,16 +57,7 @@ internal sealed partial class StationCoordinator
                     policyErrors[policy.Instance] = "缺少磁盘子实例，需管理员补采登记信息。";
                     continue;
                 }
-                try
-                {
-                    await UsbProvisioningClient.StageAsync(policy, ct);
-                    policies[policy.Instance] = policy;
-                    if (!attempted.Contains(policy.Instance)) policyErrors.Remove(policy.Instance);
-                }
-                catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException)
-                {
-                    RecordPolicyError(policy.Instance, error);
-                }
+                await SyncDeviceAsync(policy, ct);
             }
         }
         finally { gate.Release(); }
@@ -57,7 +65,13 @@ internal sealed partial class StationCoordinator
 
     private async Task ConfigureArrivalsAsync(CancellationToken ct)
     {
-        attempted.RemoveWhere(id => !UsbProvisioning.DeviceIsPresent(id));
+        // 插盘期间未能接管的设备在拔出后立即处理，无需等下次定时同步。
+        foreach (var id in attempted.Where(id => !UsbProvisioning.DeviceIsPresent(id)).ToArray())
+        {
+            attempted.Remove(id);
+            if (policyErrors.ContainsKey(id) && policies.TryGetValue(id, out var policy))
+                await SyncDeviceAsync(policy, ct);
+        }
         var pending = policies.Keys.Where(id => !attempted.Contains(id) && UsbProvisioning.DeviceIsPresent(id))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (pending.Count == 0) return;
@@ -108,6 +122,8 @@ internal sealed partial class StationCoordinator
         }
         foreach (var id in registered)
         {
+            if (attempted.Contains(id) && policyErrors.ContainsKey(id))
+                return new("请保持专用盘拔出，等待处理旧设备记录。", Stage: "正在更新策略");
             if (!policies.ContainsKey(id))
                 return new(policyErrors.GetValueOrDefault(id) ?? "正在同步专用盘清单，请暂勿插盘。", Stage: "策略未就绪");
         }

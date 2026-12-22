@@ -59,7 +59,11 @@ internal sealed class UsbProvisioningWorker(ILogger<UsbProvisioningWorker> logge
                 {
                     if (request?.Action == "Configure") UsbProvisioning.Configure(request.DeviceInstanceId);
                     else if (request?.Action == "AutoConfigure") UsbProvisioning.Configure(request.DeviceInstanceId, automatic: true);
-                    else if (request?.Action == "Stage") UsbProvisioning.StageRegistered(new(request.DeviceInstanceId, request.DiskInstanceId));
+                    else if (request?.Action == "Stage")
+                    {
+                        if (UsbProvisioning.StageRegistered(new(request.DeviceInstanceId, request.DiskInstanceId)))
+                            logger.LogInformation("专用盘限制已写入，已清理匹配的离线 USBSTOR 磁盘记录。");
+                    }
                     else if (request?.Action == "Quarantine") UsbProvisioning.Quarantine(request.DeviceInstanceId);
                     else if (request is { Action: "Eject", Hub: { Length: > 0 } hub, Port: > 0 })
                         UsbProvisioning.Eject(request.DeviceInstanceId, hub, request.Port, station);
