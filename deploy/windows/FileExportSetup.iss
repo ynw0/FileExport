@@ -35,6 +35,27 @@ SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
 UninstallLogging=no
+Uninstallable=yes
+CreateUninstallRegKey=yes
+#if Edition == "Client"
+  #define InstallLabel "统一客户端"
+#elif Edition == "Office"
+  #define InstallLabel "办公端"
+#elif Edition == "Output"
+  #define InstallLabel "输出端"
+#elif Edition == "Server"
+  #define InstallLabel "服务端"
+#else
+  #define InstallLabel "单机验收版"
+#endif
+UninstallDisplayName=文件外发管控系统 · {#InstallLabel} (FileExport)
+#if Edition == "Server"
+UninstallDisplayIcon={app}\server\Server.exe
+#elif Edition == "Output"
+UninstallDisplayIcon={app}\desktop\output.ico
+#else
+UninstallDisplayIcon={app}\desktop\DesktopClient.exe
+#endif
 CloseApplications=yes
 CloseApplicationsFilter=DesktopClient.exe
 VersionInfoVersion={#AppVersion}
@@ -127,6 +148,7 @@ Source: "{#Clients}\client.exe"; DestDir: "{code:InstallRoot}\server\Downloads";
 Name: "{group}\服务端管理网页"; Filename: "https://localhost:7443/"; Components: vm
 #endif
 Name: "{group}\诊断日志（管理员）"; Filename: "{commonappdata}\FileExportDiagnostics"
+Name: "{group}\卸载文件外发管控系统 · {#InstallLabel}"; Filename: "{uninstallexe}"; WorkingDir: "{app}"
 #if Edition != "Server"
 Name: "{group}\文件外发管控系统"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Universal"; Components: desktop
 Name: "{commondesktop}\文件外发管控系统"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Universal"; Components: desktop
@@ -287,19 +309,38 @@ begin
     Result := '安装器日志不可用，请保留此对话框的错误详情。';
 end;
 
+const
+  UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1';
+
+procedure LogUninstallEntry;
+var
+  Name, Command: String;
+  Flag: Cardinal;
+begin
+  { 区分卸载文件缺失、系统登记缺失及隐藏标记，沿用 Inno 的同一卸载项。 }
+  if not FileExists(ExpandConstant('{uninstallexe}')) then Log('Uninstaller executable missing.');
+  if RegQueryStringValue(HKLM64, UninstallKey, 'DisplayName', Name) and
+     RegQueryStringValue(HKLM64, UninstallKey, 'UninstallString', Command) then
+    Log('Windows uninstall entry: ' + Name + ' -> ' + Command)
+  else Log('Windows uninstall entry missing or incomplete.');
+  if RegQueryDWordValue(HKLM64, UninstallKey, 'SystemComponent', Flag) and (Flag <> 0) then
+    Log('Windows uninstall entry hidden: SystemComponent.');
+  if RegQueryDWordValue(HKLM64, UninstallKey, 'NoRemove', Flag) and (Flag <> 0) then
+    Log('Windows uninstall disabled: NoRemove.');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  OldPath, Key: String;
+  OldPath: String;
   WasServer, Planned: Boolean;
   Captured: TExecOutput;
   Code, I: Integer;
   Args: String;
 begin
   Result := '';
-  Key := 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1';
-  Upgrading := RegQueryStringValue(HKLM64, Key, 'DisplayVersion', PreviousVersion);
+  Upgrading := RegQueryStringValue(HKLM64, UninstallKey, 'DisplayVersion', PreviousVersion);
   if not Upgrading then Exit;
-  if RegQueryStringValue(HKLM64, Key, 'InstallLocation', OldPath) and (OldPath <> '') and
+  if RegQueryStringValue(HKLM64, UninstallKey, 'InstallLocation', OldPath) and (OldPath <> '') and
      (CompareText(RemoveBackslashUnlessRoot(OldPath), ExpandConstant('{app}')) <> 0) then begin
     Result := '请使用原安装目录升级：' + OldPath;
     Exit;
@@ -338,6 +379,7 @@ var
   Started: Boolean;
 begin
   if CurStep <> ssPostInstall then Exit;
+  LogUninstallEntry;
   if Upgrading then begin
     WizardForm.StatusLabel.Caption := '正在比较版本并更新变化的文件…';
     Args := '-NoProfile -ExecutionPolicy RemoteSigned -File "' +
