@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.2.24"
+  #define AppVersion "0.2.30"
 #endif
 #ifndef Edition
   #define Edition "VM"
