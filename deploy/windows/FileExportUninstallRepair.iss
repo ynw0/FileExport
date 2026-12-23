@@ -57,10 +57,12 @@ begin
   if CurStep <> ssPostInstall then Exit;
   if MsgBox('卸载脚本已更新。现在打开原卸载向导？', mbConfirmation, MB_YESNO) <> IDYES then Exit;
   { 旧卸载器未显示脚本的错误文本，保留本次完整日志。 }
-  LogPath := ExpandConstant('{userappdata}\FileExport-Uninstall.log');
+  LogPath := ExpandConstant('{tmp}\FileExport-Uninstall.log');
   if not Exec(Uninstaller, '/LOG="' + LogPath + '"', ExpandConstant('{tmp}'), SW_SHOWNORMAL,
               ewWaitUntilTerminated, Code) then
     RaiseException('无法启动卸载程序。' + SysErrorMessage(Code));
-  if FileExists(Uninstaller) then
-    MsgBox('若卸载报错，请查看日志：' + LogPath, mbInformation, MB_OK);
+  if Code <> 0 then begin
+    if FileCopy(LogPath, ExpandConstant('{userappdata}\FileExport-Uninstall.log'), False) then
+      MsgBox('若卸载报错，请查看日志：' + ExpandConstant('{userappdata}\FileExport-Uninstall.log'), mbInformation, MB_OK);
+  end;
 end;
