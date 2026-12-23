@@ -87,7 +87,8 @@ internal sealed class ExportVolume
 
     private static DiscFileSystem Open(Stream stream, string format) => format switch
     {
-        "NTFS" => new NtfsFileSystem(stream),
+        // 只读观察、读回校验和普通写入均不隐式回放元数据。
+        "NTFS" => new NtfsFileSystem(stream, NtfsJournalMode.Refuse),
         "exFAT" => new ExFatFileSystem(stream),
         "FAT32" => new FatFileSystem(stream),
         _ => throw new InvalidDataException("不支持的数据区文件系统。")
@@ -98,12 +99,40 @@ internal sealed class ExportVolume
         var layout = InspectLayout();
         using var volume = new VolumeStream(disk, start, length, false, CancellationToken.None);
         using var fs = Open(volume, layout.FileSystem);
-        return !fs.Root.GetFiles().Any() && !fs.Root.GetDirectories().Any();
+        return EmptyRoot(fs);
+    }
+
+    private static bool EmptyRoot(DiscFileSystem fs) =>
+        !fs.Root.GetFiles().Any() && !fs.Root.GetDirectories().Any();
+
+    private void CloseIdleNtfsJournal(CancellationToken ct)
+    {
+        // 只在获批写入、独占已核验分区后处理未关闭的空日志，禁止丢弃未提交的元数据。
+        using var partition = new VolumeStream(disk, start, length, true, ct);
+        var info = NtfsJournal.Analyze(partition);
+        if (info.Status == NtfsJournalStatus.NothingToReplay && info.CanReplayPersistently)
+        {
+            partition.Position = 0;
+            try
+            {
+                NtfsJournal.Replay(partition);
+                partition.Flush();
+            }
+            catch (IOException error)
+            {
+                throw new IOException($"NTFS 日志关闭失败，未写入申请文件。{error.Message}", error);
+            }
+        }
+        else if (info.Status != NtfsJournalStatus.Clean)
+            throw new IOException("NTFS 日志需要人工核对，已停止写入。");
+        using var check = new VolumeStream(disk, start, length, false, ct);
+        using var reopened = new NtfsFileSystem(check, NtfsJournalMode.Refuse);
+        if (reopened.JournalInfo is not { Status: NtfsJournalStatus.Clean } || !EmptyRoot(reopened))
+            throw new IOException("NTFS 日志处理后未能确认专用盘为空且日志已关闭，已停止写入。");
     }
 
     internal MediaWriteResult Write(IReadOnlyList<ApprovedPayload> files, CancellationToken cancellationToken, Action<int,string>? progress = null)
     {
-        if (!IsEmpty()) throw new InvalidDataException("仅可向已清理的数据区写入。");
         var format = InspectLayout().FileSystem;
         // 单次申请最多 20 个文件。批量导出按申请分目录，上限为 20 项申请。
         int maxFiles = files.Any(file => !string.IsNullOrEmpty(file.Folder)) ? 400 : 20;
@@ -113,9 +142,12 @@ internal sealed class ExportVolume
             files.Any(file => !Valid(file) || (format == "FAT32" && file.Length > uint.MaxValue)))
             throw new InvalidDataException("获批清单包含重复或无效的文件。");
 
+        bool closeJournal;
         using (var volume = new VolumeStream(disk, start, length, false, cancellationToken))
         using (var fs = Open(volume, format))
         {
+            if (!EmptyRoot(fs)) throw new InvalidDataException("仅可向已清理的数据区写入。");
+            closeJournal = fs is NtfsFileSystem { JournalInfo.Status: NtfsJournalStatus.NothingToReplay };
             long required = 0;
             foreach (var file in files) required = checked(required + file.Length);
             if (required > fs.AvailableSpace)
@@ -140,13 +172,19 @@ internal sealed class ExportVolume
             try
             {
                 string name = EntryPath(file);
-                using (var volume = new VolumeStream(disk, start, length, true, cancellationToken))
-                using (var fs = Open(volume, format))
                 using (var source = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     if (source.Length != file.Length || Convert.ToHexString(SHA256.HashData(source)) != file.Sha256)
                         throw new IOException("本地暂存文件与获批清单不一致。");
                     source.Position = 0;
+                    if (closeJournal)
+                    {
+                        progress?.Invoke(0, "正在关闭 NTFS 空日志并复核专用盘，请勿拔出");
+                        CloseIdleNtfsJournal(cancellationToken);
+                        closeJournal = false;
+                    }
+                    using var volume = new VolumeStream(disk, start, length, true, cancellationToken);
+                    using var fs = Open(volume, format);
                     if (!string.IsNullOrEmpty(file.Folder) && !fs.DirectoryExists(@"\" + file.Folder)) fs.CreateDirectory(@"\" + file.Folder);
                     using var output = fs.OpenFile(name, FileMode.CreateNew, FileAccess.Write);
                     var buffer = new byte[128 * 1024];
