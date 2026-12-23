@@ -6,7 +6,7 @@ param(
     [string] $PostgreSqlInstaller,
     [ValidateSet("All","Client","Server")] [string] $Target = "All",
     [Parameter(Mandatory)] [string] $OutputDirectory,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.2.29',
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string] $Version = '0.2.30',
     [ValidatePattern('^[0-9]+\.[0-9]+$')] [string] $PostgresVersion = '17.12'
 )
 $ErrorActionPreference = 'Stop'
