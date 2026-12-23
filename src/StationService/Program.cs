@@ -84,6 +84,22 @@ using var handler = ClientSite.Handler(url);
 handler.ClientCertificates.Add(cert);
 using var api = new HttpClient(handler) { BaseAddress = url, Timeout = TimeSpan.FromMinutes(3) };
 
+// 卸载时使用现有站点信任和终端证书，不启动后台任务或访问介质。
+if (args is ["--deactivate"])
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+    try
+    {
+        using var reply = await api.PostAsync($"stations/{station:D}/deactivate", null, timeout.Token);
+        Environment.ExitCode = reply.IsSuccessStatusCode ? 0 : (int)reply.StatusCode;
+    }
+    catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+    {
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+
 string data = configuration["StationData"] ?? "";
 using var media = new MediaBridge(data);
 builder.Services.AddSingleton(services => new StationCoordinator(api, station, media, data,

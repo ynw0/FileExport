@@ -40,6 +40,10 @@ if ($reuse) {
     }
 }
 Set-SetupPhase '配置输出服务目录'
+# 保存本机安装使用过的证书指纹，彻底卸载时不按证书名称批量删除。
+$certKey = 'HKLM:\SOFTWARE\FileExport\StationCertificates'
+if (!(Test-Path -LiteralPath $certKey)) { New-Item -Path $certKey -Force | Out-Null }
+New-ItemProperty -LiteralPath $certKey -Name $cert.Thumbprint -Value $config.StationId -PropertyType String -Force | Out-Null
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 & icacls.exe $root /setowner '*S-1-5-32-544' | Out-Null
 if ($LASTEXITCODE) { throw '无法设置输出服务数据目录所有者。' }

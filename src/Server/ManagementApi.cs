@@ -11,6 +11,7 @@ internal static class ManagementApi
         app.MapGet("/management/setup", SetupStatusAsync);
         app.MapPost("/management/setup", SetupAsync).RequireRateLimiting("credentials");
         app.MapPost("/stations/{id:guid}/heartbeat", StationHeartbeatAsync);
+        app.MapPost("/stations/{id:guid}/deactivate", DeactivateStationAsync);
         // 终端首次登记使用登录会话和本机服务证书，管理操作仍由管理员执行。
         if (app.Configuration.GetValue<bool>("StationEnrollment"))
             RequestApi.UserRoutes(app, "/management/stations").MapPost("/{id:guid}/enroll", EnrollStationAsync);
@@ -128,15 +129,8 @@ internal static class ManagementApi
             WHERE u.id=$1 AND u.enabled AND r.role='Admin' FOR SHARE OF u,r
             """,actor.Id);
         if (await auth.ExecuteScalarAsync(ct) is null) return Results.StatusCode(403);
-        if (!input.Enabled)
-        {
-            await using var busy = connection.Command(tx, """
-                SELECT EXISTS(SELECT 1 FROM media_preparation WHERE station_id=$1 AND state='Pending')
-                    OR EXISTS(SELECT 1 FROM media_binding WHERE station_id=$1 AND released_at IS NULL
-                        AND (state<>'Available' OR checkout_id IS NOT NULL))
-                """,id);
-            if (await busy.ExecuteScalarAsync(ct) is true) return Results.Conflict("该输出机存在未完成的介质配置或交付任务。");
-        }
+        if (!input.Enabled && await StationBusyAsync(connection, tx, id, ct))
+            return Results.Conflict("该输出机存在未完成的介质配置或交付任务。");
         await using var update = connection.Command(tx,"UPDATE station SET enabled=$2 WHERE id=$1",id,input.Enabled);
         await update.ExecuteNonQueryAsync(ct);
         await using var audit = connection.Command(tx,"INSERT INTO management_audit(actor_id,action,detail) VALUES($1,$2,$3)",
@@ -147,6 +141,37 @@ internal static class ManagementApi
     }
 
     private sealed record StationSetting(bool Enabled);
+
+    private static async Task<bool> StationBusyAsync(NpgsqlConnection connection, NpgsqlTransaction tx, Guid id, CancellationToken ct)
+    {
+        await using var busy = connection.Command(tx, """
+            SELECT EXISTS(SELECT 1 FROM media_preparation WHERE station_id=$1 AND state='Pending')
+                OR EXISTS(SELECT 1 FROM media_binding WHERE station_id=$1 AND released_at IS NULL
+                    AND (state<>'Available' OR checkout_id IS NOT NULL))
+                OR EXISTS(SELECT 1 FROM delivery WHERE station_id=$1 AND state IN ('Writing','ReadyToEject'))
+            """, id);
+        return await busy.ExecuteScalarAsync(ct) is true;
+    }
+
+    // 彻底卸载只允许终端凭自己的证书停用自身，保留历史交付及审计关联。
+    private static async Task<IResult> DeactivateStationAsync(Guid id, HttpContext http, NpgsqlDataSource db,
+        ILoggerFactory logs, CancellationToken ct)
+    {
+        var fingerprint = await StationCertificate.GetFingerprintAsync(http, ct);
+        if (fingerprint is null) return Results.StatusCode(403);
+        await using var connection = await db.OpenConnectionAsync(ct);
+        await using var tx = await connection.BeginTransactionAsync(ct);
+        await using var station = connection.Command(tx,
+            "SELECT enabled FROM station WHERE id=$1 AND certificate_sha256=$2 FOR UPDATE", id, fingerprint);
+        if (await station.ExecuteScalarAsync(ct) is not bool enabled) return Results.StatusCode(403);
+        if (!enabled) return Results.NoContent();
+        if (await StationBusyAsync(connection, tx, id, ct)) return Results.Conflict();
+        await using var update = connection.Command(tx, "UPDATE station SET enabled=false WHERE id=$1", id);
+        await update.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
+        logs.CreateLogger("Station").LogInformation("终端彻底卸载，已停用 {StationId}", id);
+        return Results.NoContent();
+    }
 
     private static async Task<IResult> EnrollStationAsync(Guid id, HttpContext http, NpgsqlDataSource db, CancellationToken ct)
     {
