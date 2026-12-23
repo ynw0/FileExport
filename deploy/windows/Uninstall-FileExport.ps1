@@ -82,6 +82,47 @@ function Remove-ProductEntry([IO.FileSystemInfo]$Item) {
         }
     }
 }
+function Remove-FileExportDevice([string]$Id) {
+    $path = "HKLM:\SYSTEM\CurrentControlSet\Enum\$Id"
+    if (!(Test-Path -LiteralPath $path)) { return }
+    Write-UninstallStage "正在注销专用盘设备 $Id…"
+    $output = & $pnp /remove-device $Id
+    $code = $LASTEXITCODE
+    if ($code -eq 3010) { $script:restart = $true }
+    elseif ($code -ne 0 -and (Test-Path -LiteralPath $path)) {
+        throw "设备 $Id 注销失败，PnPUtil 退出码 $code。$($output -join ' ')"
+    }
+}
+
+function Remove-BlockedDiskRecords([string]$PolicyKey,[string]$DenyList) {
+    # 禁装失败的子节点可能归在“其他设备”下，不能按 DiskDrive 类过滤。
+    $entriesPath = Join-Path $PolicyKey 'Entries'
+    $devicesPath = Join-Path $PolicyKey 'Devices'
+    if (!(Test-Path -LiteralPath $entriesPath) -or !(Test-Path -LiteralPath $devicesPath)) { return }
+    $owned = Get-Item -LiteralPath $entriesPath
+    $devices = Get-Item -LiteralPath $devicesPath
+    $targets = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $owned.GetValueNames()) {
+        if ($name -match '^\d+$') { [void]$targets.Add([string]$owned.GetValue($name)) }
+    }
+    # 其他管理工具仍在限制的实例保留原状。
+    if (Test-Path -LiteralPath $DenyList) {
+        $remaining = Get-Item -LiteralPath $DenyList
+        foreach ($name in $remaining.GetValueNames()) { [void]$targets.Remove([string]$remaining.GetValue($name)) }
+    }
+    foreach ($parent in $devices.GetValueNames()) {
+        if ($parent -notmatch '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\([0-9A-Z_-]{1,100})$') { continue }
+        $serial = $Matches[1]
+        $id = [string]$devices.GetValue($parent)
+        if (!$targets.Contains($id) -or $id -notmatch ('^USBSTOR\\DISK&[^\\*?/]+\\' + [regex]::Escape($serial) + '&0$')) { continue }
+        if (!(Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$id")) { continue }
+        $node = Get-PnpDevice -InstanceId $id -ErrorAction Stop
+        if ($node.Present -eq $false -or $node.ConfigManagerErrorCode -eq 28) {
+            Remove-FileExportDevice $id
+        }
+    }
+}
+
 function Assert-OwnedService([string]$Name,[string]$Exe) {
     $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (!$service) { return }
@@ -223,7 +264,9 @@ try {
                 }
             }
         }
-        Remove-Item -LiteralPath $policyKey -Recurse -Force
+        # 撤销限制后再删除安装失败的子设备记录，下一次插入时由 Windows 重新枚举。
+        Write-UninstallStage '正在清理专用盘的旧磁盘设备记录…'
+        Remove-BlockedDiskRecords $policyKey $denyList
     }
 
     # 只核对本产品记录的实例，不遍历 Windows 其他设备的受保护注册表项。
@@ -255,17 +298,9 @@ try {
                 }
             } finally { $key.Dispose() }
         }
-        foreach ($id in $ids) {
-            Write-UninstallStage "正在注销专用盘设备 $id…"
-            $output = & $pnp /remove-device $id
-            $code = $LASTEXITCODE
-            if ($code -eq 3010) { $restart=$true }
-            elseif ($code -ne 0) {
-                $path = "HKLM:\SYSTEM\CurrentControlSet\Enum\$id"
-                if ($code -eq 259 -and !(Test-Path -LiteralPath $path)) { continue }
-                throw "设备 $id 注销失败，PnPUtil 退出码 $code。$($output -join ' ')"
-            }
-        }
+        foreach ($id in $ids) { Remove-FileExportDevice $id }
+        # 子、父节点处理完成后才清理映射，中断重试时仍可定位原设备。
+        if (Test-Path -LiteralPath $policyKey) { Remove-Item -LiteralPath $policyKey -Recurse -Force }
         Write-UninstallStage '正在恢复 USB 存储服务设置…'
         # Restore the saved startup values, not arbitrary defaults. Respect a
         # value already changed away from our disabled setting by another tool.

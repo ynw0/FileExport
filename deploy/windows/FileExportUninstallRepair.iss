@@ -1,6 +1,6 @@
 ﻿[Setup]
 AppName=文件外发管控 · 统一客户端卸载修复
-AppVersion=1.0
+AppVersion=1.1
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -15,7 +15,7 @@ CloseApplications=no
 [Messages]
 ButtonInstall=修复(&I)
 ButtonFinish=完成(&F)
-ReadyLabel1=更新本机统一客户端的卸载脚本。修复后可打开原卸载程序，选择保留数据或彻底删除。
+ReadyLabel1=请先拔下专用 U 盘。将更新本机统一客户端的卸载脚本。修复后可打开原卸载程序，选择保留数据或彻底删除。
 
 [Files]
 Source: "Uninstall-FileExport.ps1"; DestDir: "{code:ToolsPath}"; Flags: ignoreversion
