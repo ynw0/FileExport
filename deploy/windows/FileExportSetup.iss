@@ -34,7 +34,7 @@ Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
-UninstallLogging=no
+UninstallLogging=yes
 Uninstallable=yes
 CreateUninstallRegKey=yes
 #if Edition == "Client"
@@ -463,7 +463,10 @@ begin
     UninstallProgressForm.StatusLabel.Caption := Copy(S, 22, Length(S));
     UninstallProgressForm.Update;
   end;
-  if Error and (UninstallFailure = '') then UninstallFailure := S;
+  { ExecAndLogOutput 将标准输出和错误流合并，Error 只标记捕获失败。 }
+  if Pos('FILEEXPORT_UNINSTALL_FAILED: ', S) = 1 then
+    UninstallFailure := Copy(S, Length('FILEEXPORT_UNINSTALL_FAILED: ') + 1, 800)
+  else if Error and (UninstallFailure = '') then UninstallFailure := S;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
