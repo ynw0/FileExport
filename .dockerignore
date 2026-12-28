@@ -1,0 +1,13 @@
+.git
+.github
+.build
+temp
+tests
+**/bin
+**/obj
+**/.vs
+deploy/windows
+deploy/linux
+deploy/docker/.env
+deploy/docker/certs
+deploy/docker/data

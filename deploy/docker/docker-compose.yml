@@ -1,0 +1,90 @@
+# 一份 Compose 启动 PostgreSQL、API、检测服务三个容器。
+name: fileexport
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      FILEEXPORT_API_PASSWORD: ${FILEEXPORT_API_PASSWORD}
+      FILEEXPORT_SCAN_PASSWORD: ${FILEEXPORT_SCAN_PASSWORD}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init.sh:/docker-entrypoint-initdb.d/10-fileexport.sh:ro
+      - ../../src/Server/Migrations:/migrations:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - fileexport
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "7443:7443"
+    environment:
+      ConnectionStrings__FileExport: Host=postgres;Port=5432;Database=fileexport;Username=fileexport_api;Password=${FILEEXPORT_API_PASSWORD}
+      FileLibrary: /var/lib/file-export/library
+      StationEnrollment: "true"
+      FILEEXPORT_TLS_HOSTS: ${FILEEXPORT_TLS_HOSTS}
+      FILEEXPORT_PFX_PASSWORD: ${FILEEXPORT_PFX_PASSWORD}
+      Kestrel__Endpoints__Https__Url: https://0.0.0.0:7443
+      Kestrel__Endpoints__Https__Certificate__Path: /certs/server.pfx
+      Kestrel__Endpoints__Https__Certificate__Password: ${FILEEXPORT_PFX_PASSWORD}
+    volumes:
+      - library:/var/lib/file-export/library
+      - certs:/certs
+      - ./client:/opt/file-export/client:ro
+    healthcheck:
+      test: ["CMD", "curl", "-kfsS", "https://127.0.0.1:7443/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    networks:
+      - fileexport
+
+  scan:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.scan
+    restart: unless-stopped
+    init: true
+    shm_size: 1gb
+    mem_limit: 4g
+    security_opt:
+      - seccomp:./seccomp-chromium.json
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      ConnectionStrings__FileExport: Host=postgres;Port=5432;Database=fileexport;Username=fileexport_scan;Password=${FILEEXPORT_SCAN_PASSWORD}
+      FileLibrary: /var/lib/file-export/library
+      ScanTools__OfficeConvert: /usr/bin/soffice
+      ScanTools__PdfRaster: /usr/bin/pdftoppm
+      ScanTools__Ocr: /usr/bin/tesseract
+      ScanTools__BrowserPath: /opt/file-export/server/Tools/Browser
+    volumes:
+      - library:/var/lib/file-export/library
+    networks:
+      - fileexport
+
+networks:
+  fileexport:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  library:
+  certs:
