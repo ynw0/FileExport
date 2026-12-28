@@ -5,3 +5,5 @@ obj/
 .build/
 /dist/
 temp/
+deploy/docker/.env
+deploy/docker/certs/
