@@ -195,6 +195,11 @@ if [ -z "$admin_password" ]; then
         admin_password=$typed
     fi
 fi
+# 管理员口令不要求复杂度和最短长度，但不能为空，最多 256 个字符。
+if [ -z "$admin_password" ] || [ "${#admin_password}" -gt 256 ]; then
+    echo "管理员口令不能为空，最多 256 个字符。"
+    exit 1
+fi
 env_set FILEEXPORT_ADMIN_PASSWORD "$admin_password"
 chmod 600 .env
 
