@@ -25,14 +25,16 @@ export FILEEXPORT_VERSION="${FILEEXPORT_VERSION:-0.2.24}"
 chmod +x start.sh postgres/init.sh
 mkdir -p client certs
 
-if [ -f ./fileexport-images.tar ]; then
-    echo "正在导入镜像：docker load -i fileexport-images.tar"
-    docker load -i ./fileexport-images.tar
+if [ ! -f ./fileexport-images.tar ]; then
+    echo "缺少镜像包 fileexport-images.tar"
+    exit 1
 fi
+echo "正在导入镜像：docker load -i fileexport-images.tar"
+docker load -i ./fileexport-images.tar
 
 for image in "postgres:17" "fileexport-api:${FILEEXPORT_VERSION}" "fileexport-scan:${FILEEXPORT_VERSION}"; do
     if ! docker image inspect "$image" >/dev/null 2>&1; then
-        echo "缺少镜像 $image。请先执行 docker load -i fileexport-images.tar"
+        echo "docker load 之后仍缺少镜像 $image"
         exit 1
     fi
 done
