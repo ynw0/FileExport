@@ -1,7 +1,8 @@
 #!/bin/sh
-# 导入离线镜像后，用一份 Compose 启动并完成初始配置。
+# 先导入离线镜像，再按用户指定目录创建数据文件夹，写入挂载与启动参数后启动。
 set -eu
 cd "$(dirname "$0")"
+script_dir=$(pwd)
 
 need_cmd() {
     command -v "$1" >/dev/null 2>&1 || {
@@ -10,21 +11,81 @@ need_cmd() {
     }
 }
 
+# 读取 .env 中的一项配置。
+env_get() {
+    key=$1
+    if [ -f .env ]; then
+        grep "^${key}=" .env | tail -n 1 | cut -d= -f2- || true
+    fi
+}
+
+# 写入或覆盖 .env 中的一项配置。
+env_set() {
+    key=$1
+    value=$2
+    tmp=$(mktemp)
+    if [ -f .env ]; then
+        grep -v "^${key}=" .env > "$tmp" || true
+    fi
+    printf '%s=%s\n' "$key" "$value" >> "$tmp"
+    mv "$tmp" .env
+}
+
+# 交互终端下询问一项配置；非交互时直接使用默认值。
+ask() {
+    prompt=$1
+    default=$2
+    answer=""
+    if [ -t 0 ]; then
+        printf '%s [%s]: ' "$prompt" "$default" >&2
+        read -r answer || true
+    fi
+    if [ -n "$answer" ]; then
+        printf '%s\n' "$answer"
+    else
+        printf '%s\n' "$default"
+    fi
+}
+
+# 把相对路径转成绝对路径，便于 Compose 绑定挂载。
+abs_dir() {
+    path=$1
+    mkdir -p "$path"
+    CDPATH= cd -- "$path" && pwd
+}
+
+usage() {
+    cat <<'EOF'
+用法：
+  ./start.sh
+  ./start.sh /指定/数据目录
+  FILEEXPORT_DATA_DIR=/指定/数据目录 FILEEXPORT_HTTPS_PORT=7443 ./start.sh
+
+启动顺序：docker load 导入镜像 → 创建数据目录 → 写入挂载与启动参数 → Compose 启动。
+EOF
+}
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+esac
+
 need_cmd docker
 need_cmd openssl
 docker compose version >/dev/null
 
 if [ -d ./migrations ] && [ "$(ls -A ./migrations 2>/dev/null)" ]; then
-    FILEEXPORT_MIGRATIONS=./migrations
+    FILEEXPORT_MIGRATIONS=$script_dir/migrations
 else
     FILEEXPORT_MIGRATIONS="$(CDPATH= cd -- ../.. && pwd)/src/Server/Migrations"
 fi
-export FILEEXPORT_MIGRATIONS
-export FILEEXPORT_VERSION="${FILEEXPORT_VERSION:-0.2.24}"
+FILEEXPORT_VERSION="${FILEEXPORT_VERSION:-0.2.24}"
 
 chmod +x start.sh postgres/init.sh
-mkdir -p client certs
 
+# 1. 先导入离线镜像，后续步骤不再拉取或构建。
 if [ ! -f ./fileexport-images.tar ]; then
     echo "缺少镜像包 fileexport-images.tar"
     exit 1
@@ -39,25 +100,111 @@ for image in "postgres:17" "fileexport-api:${FILEEXPORT_VERSION}" "fileexport-sc
     fi
 done
 
-if [ ! -f .env ]; then
-    umask 077
-    hosts=$(hostname)
+# 2. 确定数据目录：命令行 > 环境变量 > 已有 .env > 询问 > 默认 ./data
+data_dir="${1:-}"
+if [ -z "$data_dir" ]; then
+    data_dir="${FILEEXPORT_DATA_DIR:-}"
+fi
+if [ -z "$data_dir" ]; then
+    data_dir=$(env_get FILEEXPORT_DATA_DIR)
+fi
+default_data=$script_dir/data
+if [ -z "$data_dir" ]; then
+    data_dir=$(ask "请输入数据目录" "$default_data")
+fi
+case "$data_dir" in
+    /*) ;;
+    *) data_dir=$script_dir/$data_dir ;;
+esac
+data_dir=$(abs_dir "$data_dir")
+
+# 3. 按数据目录创建挂载用文件夹。
+mkdir -p \
+    "$data_dir/postgres" \
+    "$data_dir/library" \
+    "$data_dir/certs" \
+    "$data_dir/client"
+if [ -f ./client/client.exe ] && [ ! -f "$data_dir/client/client.exe" ]; then
+    cp ./client/client.exe "$data_dir/client/client.exe"
+fi
+echo "数据目录已就绪：$data_dir"
+echo "  数据库：$data_dir/postgres"
+echo "  文件库：$data_dir/library"
+echo "  证书：$data_dir/certs"
+echo "  客户端：$data_dir/client"
+
+# 4. 配置启动参数，并写入 Compose 使用的 .env。
+https_port="${FILEEXPORT_HTTPS_PORT:-}"
+if [ -z "$https_port" ]; then
+    https_port=$(env_get FILEEXPORT_HTTPS_PORT)
+fi
+if [ -z "$https_port" ]; then
+    https_port=$(ask "请输入对外 HTTPS 端口" "7443")
+fi
+case "$https_port" in
+    ''|*[!0-9]*)
+        echo "HTTPS 端口必须是数字：$https_port"
+        exit 1
+        ;;
+esac
+
+tls_hosts="${FILEEXPORT_TLS_HOSTS:-}"
+if [ -z "$tls_hosts" ]; then
+    tls_hosts=$(env_get FILEEXPORT_TLS_HOSTS)
+fi
+if [ -z "$tls_hosts" ]; then
+    tls_hosts=$(hostname)
     for ip in $(hostname -I 2>/dev/null || true); do
-        hosts="$hosts,$ip"
+        tls_hosts="$tls_hosts,$ip"
     done
-    cat > .env <<EOF
-FILEEXPORT_VERSION=$FILEEXPORT_VERSION
-FILEEXPORT_MIGRATIONS=$FILEEXPORT_MIGRATIONS
-POSTGRES_PASSWORD=$(openssl rand -hex 24)
-FILEEXPORT_API_PASSWORD=$(openssl rand -hex 24)
-FILEEXPORT_SCAN_PASSWORD=$(openssl rand -hex 24)
-FILEEXPORT_PFX_PASSWORD=$(openssl rand -hex 24)
-FILEEXPORT_TLS_HOSTS=$hosts
-FILEEXPORT_ADMIN_PASSWORD=$(openssl rand -hex 12)
-EOF
+    tls_hosts=$(ask "请输入证书主机名和 IP，逗号分隔" "$tls_hosts")
 fi
 
-# 已导入镜像后禁止再构建或拉取。
+umask 077
+if [ ! -f .env ]; then
+    : > .env
+fi
+
+env_set FILEEXPORT_VERSION "$FILEEXPORT_VERSION"
+env_set FILEEXPORT_MIGRATIONS "$FILEEXPORT_MIGRATIONS"
+env_set FILEEXPORT_DATA_DIR "$data_dir"
+env_set FILEEXPORT_HTTPS_PORT "$https_port"
+env_set FILEEXPORT_TLS_HOSTS "$tls_hosts"
+
+if [ -z "$(env_get POSTGRES_PASSWORD)" ]; then
+    env_set POSTGRES_PASSWORD "$(openssl rand -hex 24)"
+fi
+if [ -z "$(env_get FILEEXPORT_API_PASSWORD)" ]; then
+    env_set FILEEXPORT_API_PASSWORD "$(openssl rand -hex 24)"
+fi
+if [ -z "$(env_get FILEEXPORT_SCAN_PASSWORD)" ]; then
+    env_set FILEEXPORT_SCAN_PASSWORD "$(openssl rand -hex 24)"
+fi
+if [ -z "$(env_get FILEEXPORT_PFX_PASSWORD)" ]; then
+    env_set FILEEXPORT_PFX_PASSWORD "$(openssl rand -hex 24)"
+fi
+
+admin_password="${FILEEXPORT_ADMIN_PASSWORD:-}"
+if [ -z "$admin_password" ]; then
+    admin_password=$(env_get FILEEXPORT_ADMIN_PASSWORD)
+fi
+if [ -z "$admin_password" ]; then
+    admin_password=$(openssl rand -hex 12)
+    if [ -t 0 ]; then
+        typed=$(ask "请输入管理员 admin 口令，直接回车则使用随机口令" "$admin_password")
+        admin_password=$typed
+    fi
+fi
+env_set FILEEXPORT_ADMIN_PASSWORD "$admin_password"
+chmod 600 .env
+
+echo "启动参数："
+echo "  数据目录：$data_dir"
+echo "  HTTPS 端口：$https_port"
+echo "  证书主机：$tls_hosts"
+echo "  挂载：postgres、library、certs、client"
+
+# 5. 已导入镜像后禁止再构建或拉取。
 docker compose --env-file .env up -d --no-build --pull never
 
 i=0
@@ -72,11 +219,11 @@ until docker compose --env-file .env exec -T api curl -kfsS https://127.0.0.1:74
     sleep 2
 done
 
-admin_password=$(grep '^FILEEXPORT_ADMIN_PASSWORD=' .env | cut -d= -f2-)
+admin_password=$(env_get FILEEXPORT_ADMIN_PASSWORD)
 if ! docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -tAc "SELECT EXISTS(SELECT 1 FROM user_role WHERE role='Admin')" | grep -q t; then
     printf '%s\n' "$admin_password" | docker compose --env-file .env exec -T api /opt/file-export/server/Server provision admin admin
     echo "管理员账号 admin 已创建，口令写在 .env 的 FILEEXPORT_ADMIN_PASSWORD。"
 fi
 
-echo "管理网页：https://$(hostname):7443/"
-echo "也可使用证书中的局域网 IP 访问 7443 端口。"
+echo "管理网页：https://$(hostname):${https_port}/"
+echo "也可使用证书中的局域网 IP 访问 ${https_port} 端口。"
