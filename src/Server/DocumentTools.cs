@@ -51,12 +51,14 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             var embeddedImages = new List<(string Path, string Location)>();
             if (extension is ".html" or ".htm")
             {
+                if (report is not null) await report(18, "正在转换网页");
                 string pdf=Path.Combine(work,"source.pdf");
                 await RenderHtmlAsync(source,pdf,ct);
                 source=pdf;
             }
             else if (IsOffice(extension) || IsLegacyOffice(extension) || IsDrawing(extension))
             {
+                if (report is not null) await report(10, "正在提取文档内容");
                 if (IsOffice(extension)) InspectOffice(source, extension, work, evidence, incomplete, embeddedImages);
                 else
                 {
@@ -68,6 +70,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
                 File.WriteAllText(Path.Combine(profileDirectory, "user", "registrymodifications.xcu"),
                     """<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry"><item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item><item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item></oor:items>""");
                 var profile = new Uri(profileDirectory + Path.DirectorySeparatorChar).AbsoluteUri;
+                if (report is not null) await report(18, "正在转换文档");
                 await RunAsync("OfficeConvert", [
                     "-env:UserInstallation=" + profile, "--headless", "--norestore",
                     "--convert-to", "pdf", "--outdir", work, source
@@ -103,6 +106,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             string[] images;
             if (Path.GetExtension(source) == ".pdf")
             {
+                if (report is not null) await report(30, "正在渲染页面");
                 await RunAsync("PdfRaster", ["-r", "160", "-scale-to", "2600", "-l", (Options.MaxPages+1).ToString(CultureInfo.InvariantCulture), "-png",
                     source, Path.Combine(work, "page")], ct);
                 images = Directory.GetFiles(work, "page-*.png").OrderBy(PageNumber).ToArray();
@@ -162,7 +166,11 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             // 页面与内嵌图片共用并发上限，避免大量 OCR 进程同时启动。
             var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(2, Environment.ProcessorCount), CancellationToken = ct };
             int steps = images.Length + embeddedImages.Count;
-            var pages = new PortionProgress(Math.Max(steps, 1), report);
+            // 前半段按实际完成的处理阶段推进，OCR 区间按页面和内嵌图片分摊。
+            int start = IsImage(extension) ? 15 : 40;
+            if (report is not null) await report(start, $"正在识别文字，共 {steps} 项");
+            var pages = new PortionProgress(steps, report is null ? null :
+                (percent, detail) => report(start + (97 - start) * percent / 100, detail));
             await Parallel.ForEachAsync(Enumerable.Range(0, images.Length), parallel, async (page, _) =>
             {
                 await InspectImage(images[page], $"第 {page + 1} 页 OCR", IsImage(extension), markPage: true);

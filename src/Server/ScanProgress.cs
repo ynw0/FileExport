@@ -23,13 +23,12 @@ internal sealed class LiveProgress(NpgsqlDataSource database, Guid fileId)
     {
         percent = Math.Clamp(percent, 0, 99);
         long now = Environment.TickCount64;
-        if (percent < lastPercent) return;
-        if (percent == lastPercent || (percent - lastPercent < 4 && now - lastWrite < 800)) return;
+        bool Skip() => percent <= lastPercent || (percent < 99 && percent - lastPercent < 4 && now - lastWrite < 800);
+        if (Skip()) return;
         await gate.WaitAsync();
         try
         {
-            if (percent < lastPercent) return;
-            if (percent == lastPercent || (percent - lastPercent < 4 && now - lastWrite < 800)) return;
+            if (Skip()) return;
             string text = detail.Length <= 80 ? detail : detail[..80];
             await using var connection = await database.OpenConnectionAsync(CancellationToken.None);
             await using var command = connection.Command(null, """

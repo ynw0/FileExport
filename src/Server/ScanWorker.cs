@@ -90,11 +90,16 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
                 else
                 {
                     await using var payload = File.OpenRead(original);
+                    await live.Report(2, "正在校验原件");
                     var actual = Convert.ToHexString(await SHA256.HashDataAsync(payload, deadline.Token));
-                    scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, activeTools, deadline.Token, report: live.Report)
+                    await live.Report(6, "正在解析文件内容");
+                    // 预留校验与结果落库阶段，文件事务提交后才显示 100%。
+                    scan = actual == digest ? await ContentInspection.ScanAsync(original, fileName, directory, activeTools, deadline.Token,
+                        report: (percent, detail) => live.Report(6 + percent * 92 / 100, detail))
                         : new("", names, "原件完整性核验失败。");
                 }
                 deadline.Token.ThrowIfCancellationRequested();
+                await live.Report(99, "正在保存检测结果");
                 if (scan.IncompleteReason is null || scan.Pages > 0 || scan.HasArchive || scan.Preview.Length > 0)
                     await File.WriteAllTextAsync(files.Preview(file, key), scan.Preview, deadline.Token);
                 else
