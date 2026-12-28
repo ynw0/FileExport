@@ -127,6 +127,10 @@ mkdir -p \
 if [ -f ./client/client.exe ] && [ ! -f "$data_dir/client/client.exe" ]; then
     cp ./client/client.exe "$data_dir/client/client.exe"
 fi
+if [ ! -f "$data_dir/client/client.exe" ]; then
+    echo "缺少 Windows 客户端安装包：$data_dir/client/client.exe"
+    exit 1
+fi
 echo "数据目录已就绪：$data_dir"
 echo "  数据库：$data_dir/postgres"
 echo "  文件库：$data_dir/library"

@@ -7,3 +7,4 @@ obj/
 temp/
 deploy/docker/.env
 deploy/docker/certs/
+deploy/docker/client/client.exe

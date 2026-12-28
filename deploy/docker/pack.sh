@@ -57,9 +57,11 @@ cp docker-compose.offline.yml "$stage/docker-compose.yml"
 cp start.sh seccomp-chromium.json "$stage/"
 cp postgres/init.sh "$stage/postgres/"
 cp -a "$repo/src/Server/Migrations/." "$stage/migrations/"
-if [ -f client/client.exe ]; then
-    cp client/client.exe "$stage/client/client.exe"
+if [ ! -f client/client.exe ]; then
+    echo "缺少 Windows 客户端安装包 deploy/docker/client/client.exe"
+    exit 1
 fi
+cp client/client.exe "$stage/client/client.exe"
 chmod +x "$stage/start.sh" "$stage/postgres/init.sh"
 
 mkdir -p "$out_dir"

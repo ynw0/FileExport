@@ -28,9 +28,13 @@ if [ ! -f "$certs/server.pfx" ]; then
         -CAcreateserial -days 365 -sha256 -extfile "$certs/server.ext" -out "$certs/server.cer"
     openssl pkcs12 -export -inkey "$certs/server.key" -in "$certs/server.cer" -certfile "$certs/ca.cer" \
         -out "$certs/server.pfx" -passout "pass:${FILEEXPORT_PFX_PASSWORD}"
-    cp "$certs/ca.cer" /opt/file-export/FileExport-Root.cer
-    chown -R fileexport:fileexport "$certs" /opt/file-export/FileExport-Root.cer
+    chown -R fileexport:fileexport "$certs"
     chmod 640 "$certs/server.pfx" "$certs/ca.key" "$certs/server.key"
+fi
+# 每次启动都从证书目录恢复 CA，供客户端下载写入站点配置。
+if [ -f "$certs/ca.cer" ]; then
+    cp "$certs/ca.cer" /opt/file-export/FileExport-Root.cer
+    chown fileexport:fileexport /opt/file-export/FileExport-Root.cer
 fi
 if [ -f /opt/file-export/client/client.exe ]; then
     mkdir -p /opt/file-export/server/Downloads

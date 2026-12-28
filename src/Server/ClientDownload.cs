@@ -22,7 +22,12 @@ internal static class ClientDownload
         }
         var address = new UriBuilder("https", host, http.Connection.LocalPort).Uri;
         var path = Path.Combine(AppContext.BaseDirectory, "Downloads", "client.exe");
-        if (!File.Exists(path)) { response.StatusCode = 404; return; }
+        if (!File.Exists(path))
+        {
+            response.StatusCode = 404;
+            await response.WriteAsync("服务器尚未放置 Windows 客户端安装包。");
+            return;
+        }
         var caPath = Path.Combine(AppContext.BaseDirectory, "..", "FileExport-Root.cer");
         using var ca = X509CertificateLoader.LoadCertificateFromFile(caPath);
         var profile = JsonSerializer.SerializeToUtf8Bytes(new ClientSite(address, Convert.ToBase64String(ca.RawData)));
