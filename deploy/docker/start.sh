@@ -216,6 +216,50 @@ echo "  挂载：postgres、library、certs、client"
 # 5. 已导入镜像后禁止再构建或拉取。
 docker compose --env-file .env up -d --no-build --pull never
 
+# 已有数据库不会再次执行首次初始化，启动时补上尚未登记的迁移。
+apply_migrations() {
+    docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -v ON_ERROR_STOP=1 <<'SQL'
+CREATE TABLE IF NOT EXISTS schema_migration (
+    filename text PRIMARY KEY,
+    applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+SQL
+    recorded=$(docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -tAc "SELECT count(*) FROM schema_migration")
+    if [ "$recorded" = "0" ]; then
+        # 旧库已经执行过当前包之前的迁移，只把尚未落地的新脚本留待执行。
+        has_disk=$(docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -tAc "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='export_device' AND column_name='disk_instance')")
+        for file in $(ls ./migrations/*.sql | sort); do
+            name=$(basename "$file")
+            if [ "$name" = "017_export_disk_instance.sql" ] && [ "$has_disk" != "t" ]; then
+                continue
+            fi
+            docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -v ON_ERROR_STOP=1 \
+                -c "INSERT INTO schema_migration(filename) VALUES ('$name') ON CONFLICT DO NOTHING"
+        done
+    fi
+    for file in $(ls ./migrations/*.sql | sort); do
+        name=$(basename "$file")
+        applied=$(docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -tAc "SELECT EXISTS(SELECT 1 FROM schema_migration WHERE filename='$name')")
+        if [ "$applied" != "t" ]; then
+            echo "正在执行数据库迁移：$name"
+            docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -v ON_ERROR_STOP=1 < "$file"
+            docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -v ON_ERROR_STOP=1 \
+                -c "INSERT INTO schema_migration(filename) VALUES ('$name')"
+        fi
+    done
+}
+i=0
+until docker compose --env-file .env exec -T postgres pg_isready -U postgres >/dev/null 2>&1; do
+    i=$((i + 1))
+    if [ "$i" -ge 60 ]; then
+        echo "数据库未能在预期时间内就绪。"
+        docker compose --env-file .env ps
+        exit 1
+    fi
+    sleep 2
+done
+apply_migrations
+
 i=0
 until docker compose --env-file .env exec -T api curl -kfsS https://127.0.0.1:7443/health/ready >/dev/null 2>&1; do
     i=$((i + 1))

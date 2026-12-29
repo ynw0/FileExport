@@ -6,8 +6,16 @@ CREATE ROLE fileexport_api LOGIN PASSWORD '${FILEEXPORT_API_PASSWORD}';
 CREATE ROLE fileexport_scan LOGIN PASSWORD '${FILEEXPORT_SCAN_PASSWORD}';
 CREATE DATABASE fileexport;
 SQL
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname fileexport <<'SQL'
+CREATE TABLE IF NOT EXISTS schema_migration (
+    filename text PRIMARY KEY,
+    applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+SQL
 for file in $(ls /migrations/*.sql | sort); do
     psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname fileexport -f "$file"
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname fileexport \
+        -c "INSERT INTO schema_migration(filename) VALUES ('$(basename "$file")')"
 done
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname fileexport <<'SQL'
 REVOKE ALL ON DATABASE fileexport FROM PUBLIC;
