@@ -12,11 +12,12 @@ internal static class ManagementApi
         app.MapPost("/management/setup", SetupAsync).RequireRateLimiting("credentials");
         app.MapPost("/stations/{id:guid}/heartbeat", StationHeartbeatAsync);
         app.MapPost("/stations/{id:guid}/deactivate", DeactivateStationAsync);
+        // 终端首次登记使用登录会话和本机服务证书，管理操作仍由管理员执行。
+        if (app.Configuration.GetValue<bool>("StationEnrollment"))
+            RequestApi.UserRoutes(app, "/management/stations").MapPost("/{id:guid}/enroll", EnrollStationAsync);
         var group = RequestApi.UserRoutes(app, "/management");
         group.AddEndpointFilter(async (context, next) =>
             RequestApi.User(context.HttpContext).Has("Admin") ? await next(context) : Results.StatusCode(403));
-        if (app.Configuration.GetValue<bool>("StationEnrollment"))
-            group.MapPost("/stations/{id:guid}/enroll", EnrollStationAsync);
         group.MapGet("/dashboard", DashboardAsync);
         group.MapGet("/settings", SettingsAsync);
         group.MapPut("/settings", SaveSettingsAsync);
