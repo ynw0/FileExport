@@ -7,16 +7,18 @@ namespace FileExport.DesktopClient;
 
 internal static class ClientDialogs
 {
-    // 设置关闭按钮行为和开机自启。
+    // 设置关闭按钮行为和开机自启。窗口高度随内容展开，避免按钮被裁切。
     internal static void ShowSettings(Window owner)
     {
         var preferences = ClientPreferences.Load();
-        var window = Dialog(owner, "设置", 420, 280);
+        var window = Dialog(owner, "设置", 490);
         var exit = new RadioButton { Content = "退出系统", IsChecked = !preferences.CloseToTray, Margin = new Thickness(0, 4, 0, 4) };
         var tray = new RadioButton { Content = "最小化到托盘", IsChecked = preferences.CloseToTray, Margin = new Thickness(0, 4, 0, 4) };
-        var autoStart = new CheckBox { Content = "开机时自动启动客户端", IsChecked = preferences.AutoStart, Margin = new Thickness(0, 12, 0, 8) };
-        var save = new Button { Content = "保存", MinWidth = 88, IsDefault = true, Margin = new Thickness(0, 8, 8, 0) };
-        var cancel = new Button { Content = "取消", MinWidth = 88, IsCancel = true, Margin = new Thickness(0, 8, 0, 0) };
+        var autoStart = new CheckBox { Content = "开机时自动启动客户端", IsChecked = preferences.AutoStart, Margin = new Thickness(0, 8, 0, 8) };
+        var save = ActionButton("保存", primary: true);
+        var cancel = ActionButton("取消", primary: false);
+        cancel.IsCancel = true;
+        save.IsDefault = true;
         save.Click += (_, _) =>
         {
             preferences.CloseToTray = tray.IsChecked == true;
@@ -24,25 +26,25 @@ internal static class ClientDialogs
             preferences.Save();
             window.DialogResult = true;
         };
-        var panel = new StackPanel { Margin = new Thickness(22) };
-        panel.Children.Add(new TextBlock { Text = "点击关闭按钮时", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
-        panel.Children.Add(exit);
-        panel.Children.Add(tray);
-        panel.Children.Add(autoStart);
-        panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { save, cancel } });
-        window.Content = panel;
+        window.Content = Form(
+            Heading("设置", "选择关闭窗口时的行为，以及是否开机自动启动。"),
+            Label("点击关闭按钮时"), exit, tray, autoStart,
+            Row(save, cancel));
         window.ShowDialog();
     }
 
     // 初始密码登录后必须设置新密码，取消则退出本次登录。
     internal static async Task<bool> ChangeInitialPasswordAsync(Window owner, Gateway api, string currentPassword)
     {
-        var window = Dialog(owner, "设置新密码", 420, 320);
-        var next = new PasswordBox { MinHeight = 36, MaxLength = 256, Margin = new Thickness(0, 0, 0, 8) };
-        var confirm = new PasswordBox { MinHeight = 36, MaxLength = 256, Margin = new Thickness(0, 0, 0, 8) };
-        var note = new TextBlock { Foreground = Brushes.Firebrick, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 8) };
-        var save = new Button { Content = "保存新密码", MinWidth = 110, IsDefault = true, Margin = new Thickness(0, 8, 8, 0) };
-        var cancel = new Button { Content = "取消登录", MinWidth = 88, IsCancel = true, Margin = new Thickness(0, 8, 0, 0) };
+        var window = Dialog(owner, "设置新密码", 490);
+        var next = FieldBox();
+        var confirm = FieldBox();
+        var note = Hint("");
+        note.Foreground = Brush("Danger");
+        var save = ActionButton("保存新密码", primary: true);
+        var cancel = ActionButton("取消登录", primary: false);
+        cancel.IsCancel = true;
+        save.IsDefault = true;
         var changed = false;
         save.Click += async (_, _) =>
         {
@@ -69,27 +71,67 @@ internal static class ClientDialogs
                 save.IsEnabled = true;
             }
         };
-        var panel = new StackPanel { Margin = new Thickness(22) };
-        panel.Children.Add(new TextBlock
-        {
-            Text = "当前账号仍在使用初始密码，请设置新密码后继续。",
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
-        });
-        panel.Children.Add(new TextBlock { Text = "新密码", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
-        panel.Children.Add(next);
-        panel.Children.Add(new TextBlock { Text = "确认新密码", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
-        panel.Children.Add(confirm);
-        panel.Children.Add(note);
-        panel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { save, cancel } });
-        window.Content = panel;
+        window.Content = Form(
+            Heading("设置新密码", "当前账号仍在使用初始密码，请设置新密码后继续。"),
+            Label("新密码"), next,
+            Label("确认新密码"), confirm,
+            note, Row(save, cancel));
         window.ShowDialog();
         return changed;
     }
 
-    private static Window Dialog(Window owner, string title, double width, double height) => new()
+    private static Window Dialog(Window owner, string title, double width) => new()
     {
-        Title = title, Owner = owner, Width = width, Height = height, ResizeMode = ResizeMode.NoResize,
-        WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
-        Background = Brushes.White, FontFamily = owner.FontFamily, FontSize = owner.FontSize
+        Title = title, Owner = owner, Width = width, SizeToContent = SizeToContent.Height,
+        ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        ShowInTaskbar = false, FontFamily = owner.FontFamily, FontSize = owner.FontSize,
+        Foreground = Brush("Ink"), Background = Brush("Canvas")
     };
+
+    private static PasswordBox FieldBox() => new()
+    {
+        MinHeight = 44, MaxLength = 256, HorizontalAlignment = HorizontalAlignment.Stretch
+    };
+
+    private static Button ActionButton(string caption, bool primary)
+    {
+        var button = new Button { Content = caption, MinWidth = 108, Margin = new Thickness(0, 8, 8, 0) };
+        if (primary) button.Style = (Style)Application.Current.FindResource("PrimaryButton");
+        return button;
+    }
+
+    private static StackPanel Form(params UIElement[] elements)
+    {
+        var panel = new StackPanel { Margin = new Thickness(22) };
+        foreach (var element in elements) panel.Children.Add(element);
+        return panel;
+    }
+
+    private static StackPanel Heading(string title, string description)
+    {
+        var panel = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+        panel.Children.Add(new TextBlock { Text = title, FontSize = 21, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
+        panel.Children.Add(new TextBlock { Text = description, Foreground = Brush("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) });
+        return panel;
+    }
+
+    private static TextBlock Label(string text) => new()
+    {
+        Text = text, Foreground = Brush("Ink"), FontWeight = FontWeights.SemiBold,
+        Margin = new Thickness(0, 8, 0, 4), TextWrapping = TextWrapping.Wrap
+    };
+
+    private static TextBlock Hint(string text) => new()
+    {
+        Text = text, Foreground = Brush("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0)
+    };
+
+    private static StackPanel Row(params UIElement[] children)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+        foreach (var child in children) panel.Children.Add(child);
+        return panel;
+    }
+
+    private static Brush Brush(string key) => (Brush)Application.Current.FindResource(key);
 }
