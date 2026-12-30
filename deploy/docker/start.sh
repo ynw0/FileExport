@@ -122,7 +122,8 @@ mkdir -p \
     "$data_dir/library" \
     "$data_dir/certs" \
     "$data_dir/client"
-if [ -f ./client/client.exe ] && [ ! -f "$data_dir/client/client.exe" ]; then
+# 升级时用当前安装包里的客户端覆盖数据目录中的旧安装包，网页下载才会拿到新版本。
+if [ -f ./client/client.exe ]; then
     cp ./client/client.exe "$data_dir/client/client.exe"
 fi
 if [ ! -f "$data_dir/client/client.exe" ]; then
@@ -210,8 +211,9 @@ echo "  HTTPS 端口：$https_port"
 echo "  证书主机：$tls_hosts"
 echo "  挂载：postgres、library、certs、client"
 
-# 5. 已导入镜像后禁止再构建或拉取。
+# 5. 已导入镜像后禁止再构建或拉取。客户端文件更新后重启 API，下载目录才会换成新安装包。
 docker compose --env-file .env up -d --no-build --pull never
+docker compose --env-file .env restart api
 
 # 已有数据库不会再次执行首次初始化，启动时补上尚未登记的迁移。
 apply_migrations() {
