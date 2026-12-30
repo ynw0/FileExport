@@ -1,10 +1,13 @@
 #ifndef AppVersion
-  #define AppVersion "0.2.25"
+  #define AppVersion "1.0.0"
 #endif
 #ifndef Edition
   #define Edition "VM"
 #endif
 [Setup]
+#if Edition != "Server"
+ChangesAssociations=yes
+#endif
 AppId={{71803F8E-48B3-48C4-AC3A-4591BD162050}
 #if Edition == "Client"
 AppName=文件外发管控 · 统一客户端
@@ -32,6 +35,27 @@ SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
 UninstallLogging=no
+Uninstallable=yes
+CreateUninstallRegKey=yes
+#if Edition == "Client"
+  #define InstallLabel "统一客户端"
+#elif Edition == "Office"
+  #define InstallLabel "办公端"
+#elif Edition == "Output"
+  #define InstallLabel "输出端"
+#elif Edition == "Server"
+  #define InstallLabel "服务端"
+#else
+  #define InstallLabel "单机验收版"
+#endif
+UninstallDisplayName=文件外发管控系统 · {#InstallLabel} (FileExport)
+#if Edition == "Server"
+UninstallDisplayIcon={app}\server\Server.exe
+#elif Edition == "Output"
+UninstallDisplayIcon={app}\desktop\output.ico
+#else
+UninstallDisplayIcon={app}\desktop\DesktopClient.exe
+#endif
 CloseApplications=yes
 CloseApplicationsFilter=DesktopClient.exe
 VersionInfoVersion={#AppVersion}
@@ -124,12 +148,24 @@ Source: "{#Clients}\client.exe"; DestDir: "{code:InstallRoot}\server\Downloads";
 Name: "{group}\服务端管理网页"; Filename: "https://localhost:7443/"; Components: vm
 #endif
 Name: "{group}\诊断日志（管理员）"; Filename: "{commonappdata}\FileExportDiagnostics"
+Name: "{group}\卸载文件外发管控系统 · {#InstallLabel}"; Filename: "{uninstallexe}"; WorkingDir: "{app}"
 #if Edition != "Server"
 Name: "{group}\文件外发管控系统"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Universal"; Components: desktop
 Name: "{commondesktop}\文件外发管控系统"; Filename: "{app}\desktop\DesktopClient.exe"; Parameters: "{code:ServerAddress}"; IconFilename: "{app}\desktop\office.ico"; AppUserModelID: "FileExport.Universal"; Components: desktop
 #endif
 #if Edition == "VM"
 Name: "{group}\单机验收账号"; Filename: "{commonappdata}\FileExportVM\Accounts.txt"; Components: vm
+#endif
+
+#if Edition != "Server"
+[Registry]
+; 多选文件通过同一个 DropTarget 交给客户端，卸载时删除本程序的菜单和类注册。
+Root: HKLM; Subkey: "Software\Classes\*\shell\FileExport.Request"; ValueType: string; ValueName: ""; ValueData: "申请文件外发"; Flags: uninsdeletekey; Components: desktop
+Root: HKLM; Subkey: "Software\Classes\*\shell\FileExport.Request"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\desktop\office.ico"; Components: desktop
+Root: HKLM; Subkey: "Software\Classes\*\shell\FileExport.Request"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Components: desktop
+Root: HKLM; Subkey: "Software\Classes\*\shell\FileExport.Request\DropTarget"; ValueType: string; ValueName: "CLSID"; ValueData: "{{BCCF50C6-94D0-4C0F-B25F-AD19092616D8}"; Components: desktop
+Root: HKLM; Subkey: "Software\Classes\CLSID\{{BCCF50C6-94D0-4C0F-B25F-AD19092616D8}"; Flags: uninsdeletekey; Components: desktop
+Root: HKLM; Subkey: "Software\Classes\CLSID\{{BCCF50C6-94D0-4C0F-B25F-AD19092616D8}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\desktop\DesktopClient.exe"" ""{code:ServerAddress}"""; Components: desktop
 #endif
 
 [InstallDelete]
@@ -273,19 +309,38 @@ begin
     Result := '安装器日志不可用，请保留此对话框的错误详情。';
 end;
 
+const
+  UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1';
+
+procedure LogUninstallEntry;
+var
+  Name, Command: String;
+  Flag: Cardinal;
+begin
+  { 区分卸载文件缺失、系统登记缺失及隐藏标记，沿用 Inno 的同一卸载项。 }
+  if not FileExists(ExpandConstant('{uninstallexe}')) then Log('Uninstaller executable missing.');
+  if RegQueryStringValue(HKLM64, UninstallKey, 'DisplayName', Name) and
+     RegQueryStringValue(HKLM64, UninstallKey, 'UninstallString', Command) then
+    Log('Windows uninstall entry: ' + Name + ' -> ' + Command)
+  else Log('Windows uninstall entry missing or incomplete.');
+  if RegQueryDWordValue(HKLM64, UninstallKey, 'SystemComponent', Flag) and (Flag <> 0) then
+    Log('Windows uninstall entry hidden: SystemComponent.');
+  if RegQueryDWordValue(HKLM64, UninstallKey, 'NoRemove', Flag) and (Flag <> 0) then
+    Log('Windows uninstall disabled: NoRemove.');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  OldPath, Key: String;
+  OldPath: String;
   WasServer, Planned: Boolean;
   Captured: TExecOutput;
   Code, I: Integer;
   Args: String;
 begin
   Result := '';
-  Key := 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{71803F8E-48B3-48C4-AC3A-4591BD162050}_is1';
-  Upgrading := RegQueryStringValue(HKLM64, Key, 'DisplayVersion', PreviousVersion);
+  Upgrading := RegQueryStringValue(HKLM64, UninstallKey, 'DisplayVersion', PreviousVersion);
   if not Upgrading then Exit;
-  if RegQueryStringValue(HKLM64, Key, 'InstallLocation', OldPath) and (OldPath <> '') and
+  if RegQueryStringValue(HKLM64, UninstallKey, 'InstallLocation', OldPath) and (OldPath <> '') and
      (CompareText(RemoveBackslashUnlessRoot(OldPath), ExpandConstant('{app}')) <> 0) then begin
     Result := '请使用原安装目录升级：' + OldPath;
     Exit;
@@ -324,6 +379,7 @@ var
   Started: Boolean;
 begin
   if CurStep <> ssPostInstall then Exit;
+  LogUninstallEntry;
   if Upgrading then begin
     WizardForm.StatusLabel.Caption := '正在比较版本并更新变化的文件…';
     Args := '-NoProfile -ExecutionPolicy RemoteSigned -File "' +
@@ -399,15 +455,21 @@ end;
 
 var
   UninstallFailure: String;
+  UninstallNotice: String;
 
 procedure UninstallProgress(const S: String; const Error, FirstLine: Boolean);
 begin
   Log(S);
+  if Pos('FILEEXPORT_NOTICE: ', S) = 1 then
+    UninstallNotice := Copy(S, Length('FILEEXPORT_NOTICE: ') + 1, 500);
   if Pos('FILEEXPORT_PROGRESS: ', S) = 1 then begin
     UninstallProgressForm.StatusLabel.Caption := Copy(S, 22, Length(S));
     UninstallProgressForm.Update;
   end;
-  if Error and (UninstallFailure = '') then UninstallFailure := S;
+  { ExecAndLogOutput 将标准输出和错误流合并，Error 只标记捕获失败。 }
+  if Pos('FILEEXPORT_UNINSTALL_FAILED: ', S) = 1 then
+    UninstallFailure := Copy(S, Length('FILEEXPORT_UNINSTALL_FAILED: ') + 1, 800)
+  else if Error and (UninstallFailure = '') then UninstallFailure := S;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -421,9 +483,19 @@ begin
   for Index := 1 to ParamCount do
     if CompareText(ParamStr(Index), '/PURGEDATA') = 0 then KeepData := False;
   if not UninstallSilent then begin
+#if Edition == "Client" || Edition == "Output"
+    Choice := MsgBox('是否保留本机的终端身份和配置？' + #13#10 +
+      '是：保留终端身份，供重新安装使用。' + #13#10 +
+      '否：停用本机终端，删除本地数据、证书和配置。' + #13#10 +
+#elif Edition == "Office"
+    Choice := MsgBox('是否保留本机的办公端用户数据？' + #13#10 +
+      '是：保留本机用户数据。' + #13#10 +
+      '否：删除本机所有用户的办公端数据和日志。' + #13#10 +
+#else
     Choice := MsgBox('是否保留业务数据及配置？' + #13#10 +
       '是：保留数据，供重新安装使用。' + #13#10 +
       '否：彻底删除数据库、业务文件及配置。' + #13#10 +
+#endif
       '取消：退出卸载。', mbConfirmation, MB_YESNOCANCEL);
     if Choice = IDCANCEL then Abort;
     KeepData := Choice = IDYES;
@@ -439,6 +511,9 @@ begin
   Args := '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + Script +
     '" -AppDir "' + ExpandConstant('{app}') + '"';
   if KeepData then Args := Args + ' -KeepData';
+#if Edition == "Client" || Edition == "Output"
+  if not KeepData then Args := Args + ' -DeactivateStation';
+#endif
   Args := Args + ' -Edition {#Edition}';
   UninstallFailure := '';
   UninstallProgressForm.StatusLabel.Caption := '正在准备卸载…';
@@ -462,6 +537,7 @@ begin
     Abort;
   end;
   CleanupNeedsRestart := Code = 3010;
+  if UninstallNotice <> '' then SuppressibleMsgBox(UninstallNotice, mbInformation, MB_OK, IDOK);
 end;
 
 function UninstallNeedRestart: Boolean;

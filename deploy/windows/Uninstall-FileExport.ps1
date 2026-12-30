@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$AppDir,[switch]$KeepData,[ValidateSet("VM","Client","Server")][string]$Edition="VM")
+param([Parameter(Mandatory)][string]$AppDir,[switch]$KeepData,[switch]$DeactivateStation,[ValidateSet("VM","Client","Server")][string]$Edition="VM")
 $ErrorActionPreference = 'Stop'
 # Inno launches Windows PowerShell 5.1. Do not inherit PS7 module directories
 # (for example from an automated installation), which can register incompatible type data.
@@ -11,7 +11,15 @@ $errorWriter.AutoFlush = $true
 $progressWriter = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), $consoleEncoding, 1024, $true)
 $progressWriter.AutoFlush = $true
 function Write-UninstallStage([string]$Text) {
+    $script:stage = $Text
     $progressWriter.WriteLine("FILEEXPORT_PROGRESS: $Text")
+}
+function Remove-FileExportCertificate([Security.Cryptography.X509Certificates.X509Certificate2]$Certificate) {
+    # 显式使用 Cert: 路径，确保从文件系统启动时能绑定证书提供程序的 DeleteKey 参数。
+    $certPath = 'Cert:\LocalMachine\My\' + $Certificate.Thumbprint
+    if ($Certificate.HasPrivateKey) { Remove-Item -LiteralPath $certPath -DeleteKey -Force }
+    else { Remove-Item -LiteralPath $certPath -Force }
+    if (Test-Path -LiteralPath $certPath) { throw "无法清除 FileExport 证书 $($Certificate.Thumbprint)。" }
 }
 $AppDir = [IO.Path]::GetFullPath($AppDir).TrimEnd('\')
 $root = Join-Path $env:ProgramData 'FileExportVM'
@@ -23,6 +31,54 @@ $privateGuid = '{6F4E4C50-1A60-4C67-A5EB-40FE2143CB40}'
 $sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
 $pnp = Join-Path ([Environment]::SystemDirectory) 'pnputil.exe'
 $restart = $false
+
+function Remove-StationCertificates {
+    $owned = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $certKey = 'HKLM:\SOFTWARE\FileExport\StationCertificates'
+    if (Test-Path -LiteralPath $certKey) {
+        foreach ($thumb in (Get-Item -LiteralPath $certKey).GetValueNames()) { [void]$owned.Add($thumb) }
+    }
+    foreach ($settings in @((Join-Path $AppDir 'station\appsettings.json'),(Join-Path $root 'retained-station.json'))) {
+        if (Test-Path -LiteralPath $settings -PathType Leaf) {
+            $thumb = (Get-Content -Raw -LiteralPath $settings -Encoding UTF8 | ConvertFrom-Json).CertificateThumbprint
+            if ($thumb -notmatch '^[0-9A-F]{40}$') { throw '客户端配置中的证书指纹无效。' }
+            [void]$owned.Add($thumb)
+        }
+    }
+    # 早期安装未保存指纹列表。仅认领显式授予本机输出服务访问权限的自签名证书。
+    $sid = $null
+    if (Get-Service -Name FileExportStation -ErrorAction SilentlyContinue) {
+        $sid = [Security.Principal.NTAccount]::new('NT SERVICE\FileExportStation').Translate([Security.Principal.SecurityIdentifier])
+    }
+    foreach ($cert in @(Get-ChildItem Cert:\LocalMachine\My | Where-Object {
+        $_.Subject -like 'CN=FileExport Output *' -and $_.Issuer -eq $_.Subject
+    })) {
+        if (!$owned.Contains($cert.Thumbprint) -and $sid -and $cert.HasPrivateKey) {
+            $rsa = $null
+            try {
+                $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+                if ($rsa -is [Security.Cryptography.RSACng] -and $rsa.Key.IsMachineKey) {
+                    $options = [Enum]::ToObject([Security.Cryptography.CngPropertyOptions],4)
+                    $bytes = $rsa.Key.GetProperty('Security Descr',$options).GetValue()
+                    $acl = [Security.AccessControl.RawSecurityDescriptor]::new($bytes,0)
+                    foreach ($ace in $acl.DiscretionaryAcl) {
+                        if (!$ace.IsInherited -and $ace.AceType -eq 'AccessAllowed' -and $ace.SecurityIdentifier -eq $sid) {
+                            [void]$owned.Add($cert.Thumbprint)
+                        }
+                    }
+                }
+            } catch [Security.Cryptography.CryptographicException] {
+                Write-UninstallStage '无法核实历史证书归属，已保留该证书。'
+            } finally { if ($rsa) { $rsa.Dispose() } }
+        }
+        if ($owned.Contains($cert.Thumbprint)) { Remove-FileExportCertificate $cert }
+    }
+    foreach ($thumb in $owned) {
+        if ($thumb -match '^[0-9A-F]{40}$' -and (Test-Path -LiteralPath ('Cert:\LocalMachine\My\' + $thumb))) {
+            throw "未能清除登记的终端证书 $thumb。"
+        }
+    }
+}
 
 # Never recurse through a junction/symlink, or delete the entire arbitrary
 # installation parent. All callers below name FileExport-owned locations.
@@ -74,6 +130,47 @@ function Remove-ProductEntry([IO.FileSystemInfo]$Item) {
         }
     }
 }
+function Remove-FileExportDevice([string]$Id) {
+    $path = "HKLM:\SYSTEM\CurrentControlSet\Enum\$Id"
+    if (!(Test-Path -LiteralPath $path)) { return }
+    Write-UninstallStage "正在注销专用盘设备 $Id…"
+    $output = & $pnp /remove-device $Id
+    $code = $LASTEXITCODE
+    if ($code -eq 3010) { $script:restart = $true }
+    elseif ($code -ne 0 -and (Test-Path -LiteralPath $path)) {
+        throw "设备 $Id 注销失败，PnPUtil 退出码 $code。$($output -join ' ')"
+    }
+}
+
+function Remove-BlockedDiskRecords([string]$PolicyKey,[string]$DenyList) {
+    # 禁装失败的子节点可能归在“其他设备”下，不能按 DiskDrive 类过滤。
+    $entriesPath = Join-Path $PolicyKey 'Entries'
+    $devicesPath = Join-Path $PolicyKey 'Devices'
+    if (!(Test-Path -LiteralPath $entriesPath) -or !(Test-Path -LiteralPath $devicesPath)) { return }
+    $owned = Get-Item -LiteralPath $entriesPath
+    $devices = Get-Item -LiteralPath $devicesPath
+    $targets = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $owned.GetValueNames()) {
+        if ($name -match '^\d+$') { [void]$targets.Add([string]$owned.GetValue($name)) }
+    }
+    # 其他管理工具仍在限制的实例保留原状。
+    if (Test-Path -LiteralPath $DenyList) {
+        $remaining = Get-Item -LiteralPath $DenyList
+        foreach ($name in $remaining.GetValueNames()) { [void]$targets.Remove([string]$remaining.GetValue($name)) }
+    }
+    foreach ($parent in $devices.GetValueNames()) {
+        if ($parent -notmatch '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\([0-9A-Z_-]{1,100})$') { continue }
+        $serial = $Matches[1]
+        $id = [string]$devices.GetValue($parent)
+        if (!$targets.Contains($id) -or $id -notmatch ('^USBSTOR\\DISK&[^\\*?/]+\\' + [regex]::Escape($serial) + '&0$')) { continue }
+        if (!(Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Enum\$id")) { continue }
+        $node = Get-PnpDevice -InstanceId $id -ErrorAction Stop
+        if ($node.Present -eq $false -or $node.ConfigManagerErrorCode -eq 28) {
+            Remove-FileExportDevice $id
+        }
+    }
+}
+
 function Assert-OwnedService([string]$Name,[string]$Exe) {
     $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (!$service) { return }
@@ -111,6 +208,65 @@ function Delete-OwnedService([string]$Name,[string]$Exe) {
     throw "服务 $Name 尚未注销，请重启 Windows 后再次卸载。"
 }
 
+function Complete-ProductRemoval {
+    Write-UninstallStage '正在清理用户日志和安装记录…'
+    # All user profiles, including users other than the uninstalling administrator.
+    $profiles=@(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | ForEach-Object {
+        $profilePath=(Get-ItemProperty -LiteralPath $_.PSPath).ProfileImagePath
+        if ($profilePath) { [Environment]::ExpandEnvironmentVariables([string]$profilePath) }
+    } | Where-Object {$_})
+    $profiles+=@($env:USERPROFILE)
+    foreach ($profile in $profiles | Sort-Object -Unique) {
+        if (!(Test-Path -LiteralPath $profile -PathType Container)) { continue }
+        foreach ($relative in @('AppData\Local\FileExport','AppData\Roaming\FileExport','AppData\Roaming\FileExport-Uninstall.log')) {
+            Remove-ProductPath (Join-Path $profile $relative)
+        }
+    }
+    # Remove installer-generated temporary logs recorded by Setup; do not
+    # delete unrelated Windows installer logs or arbitrary /LOG destinations.
+    $logKey='HKLM:\SOFTWARE\FileExport\SetupLogs'
+    if (Test-Path -LiteralPath $logKey) {
+        foreach ($log in (Get-Item -LiteralPath $logKey).GetValueNames()) {
+            Assert-NoRedirectedParent $log
+            if ((Split-Path -Leaf $log) -match '^Setup Log \d{4}-\d{2}-\d{2} #\d+\.txt$' -and
+                (Test-Path -LiteralPath $log -PathType Leaf) -and
+                (Select-String -LiteralPath $log -Pattern 'FileExport-(Setup|Office|Output|Server|Client)-x64-|71803F8E-48B3-48C4-AC3A-4591BD162050' -Quiet)) {
+                Remove-ProductPath $log
+            }
+        }
+    }
+    Write-UninstallStage '正在清理应用程序文件…'
+    $components = @('upgrade-history','release.json','部署与设备接入.md')
+    if ($Edition -ne 'Server') { $components += 'desktop' }
+    if ($serverInstall) { $components += 'server','FileExport-Root.cer' }
+    if ($stationInstall) { $components += 'station' }
+    foreach ($relative in $components) {
+        Remove-ProductPath (Join-Path $AppDir $relative)
+    }
+    # 原卸载器负责清理自身和卸载脚本，只补清通过升级写入的产品文件。
+    foreach ($tool in 'Initialize-FileExportDiagnostics.ps1','Install-FileExportVm.ps1','Install-Output.ps1',
+        'Register-FileExportService.ps1','ServiceRegistration.ps1','WindowsServerIdentity.ps1',
+        'Set-FileExportUsbPolicy.ps1','postgresql-installer.exe') {
+        Remove-ProductPath (Join-Path $AppDir "tools\$tool")
+    }
+    # Keep the uninstaller and helper available until Inno finishes its own file removal.
+    $keys = @('HKLM:\SOFTWARE\FileExport','HKLM:\SOFTWARE\WOW6432Node\FileExport','HKLM:\SOFTWARE\FileExportRepair')
+    foreach ($key in $keys) {
+        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
+    }
+    Write-UninstallStage '正在核对目录和服务清理结果…'
+    $paths = @($diagnostics) + $keys
+    foreach ($relative in $components) { $paths += Join-Path $AppDir $relative }
+    if ($serverInstall) { $paths += $root,$pgHome }
+    if ($stationInstall) { $paths += (Join-Path $root 'station'),(Join-Path $root 'retained-station.json') }
+    foreach ($path in $paths) {
+        if (Test-Path -LiteralPath $path) { throw "卸载后仍存在：$path" }
+    }
+    foreach ($name in $servicePaths.Keys) {
+        if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "卸载后仍存在服务：$name" }
+    }
+}
+
 try {
     Write-UninstallStage '正在核对安装目录和服务…'
     # Require the registered installation; do not accept an arbitrary target directory.
@@ -137,8 +293,13 @@ try {
     $serverExe=Join-Path $AppDir 'server\Server.exe'
     $stationExe=Join-Path $AppDir 'station\StationService.exe'
     # 只在本安装包含服务端或输出端时要求整套业务数据。办公端保留配置不依赖本机数据库。
-    $vmInstall = (Test-Path -LiteralPath $serverExe -PathType Leaf) -or (Test-Path -LiteralPath $stationExe -PathType Leaf)
-    if ($KeepData -and $vmInstall -and $Edition -ne "Client") {
+    $serverInstall = $Edition -eq 'Server' -or ($Edition -eq 'VM' -and (Test-Path -LiteralPath $serverExe))
+    $stationInstall = $Edition -eq 'Client' -or ($Edition -eq 'VM' -and (Test-Path -LiteralPath $stationExe))
+    if ($KeepData -and $stationInstall -and !(Test-Path -LiteralPath (Join-Path $AppDir 'station\appsettings.json') -PathType Leaf) -and
+        !(Test-Path -LiteralPath (Join-Path $root 'retained-station.json') -PathType Leaf)) {
+        throw '未找到可保留的终端配置，未开始卸载。'
+    }
+    if ($KeepData -and $serverInstall) {
         foreach ($required in @(
             (Join-Path $root 'api.json'),
             (Join-Path $root 'scan.json'),
@@ -159,12 +320,13 @@ try {
         FileExportApi=$serverExe
         'FileExportVM-PostgreSQL'=(Join-Path $pgHome 'bin\pg_ctl.exe')
     }
-    if ($Edition -eq 'Server') {
+    if (!$stationInstall) {
         $servicePaths.Remove('FileExportStation')
         $servicePaths.Remove('FileExportUsbProvisioner')
-        Get-NetFirewallRule -Name FileExportHttps -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     }
-    if ($Edition -eq 'Client') {
+    if ($serverInstall) {
+        Get-NetFirewallRule -Name FileExportHttps,FileExportHttpsLocal -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    } else {
         $servicePaths.Remove('FileExportApi')
         $servicePaths.Remove('FileExportScan')
         $servicePaths.Remove('FileExportVM-PostgreSQL')
@@ -186,45 +348,82 @@ try {
             }
         } finally { $process.Dispose() }
     }
+    if (!$KeepData -and $DeactivateStation -and $stationInstall -and !$serverInstall -and
+        (Test-Path -LiteralPath $stationExe) -and (Test-Path -LiteralPath (Join-Path $AppDir 'station\appsettings.json'))) {
+        Write-UninstallStage '正在通知服务端停用本机终端…'
+        & $stationExe --deactivate | Out-Null
+        if ($LASTEXITCODE -eq 409) { throw '终端有未完成的介质或交付任务，请先核对或选择保留数据卸载。' }
+        if ($LASTEXITCODE) {
+            $progressWriter.WriteLine("FILEEXPORT_NOTICE: 未能确认服务端停用本机，代码 $LASTEXITCODE。请在服务管理中核对终端状态。")
+        }
+    }
     foreach ($name in $servicePaths.Keys) {
         Write-UninstallStage "正在停止服务 $name…"
         Stop-OwnedService $name $servicePaths[$name]
     }
-    Write-UninstallStage '正在恢复 USB 设备配置…'
-
-    # Find only device instances explicitly configured by FileExport.
-    # Older installations can be recognized by our unique interface or exact service SID.
-    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    if (Test-Path -LiteralPath $deviceKey) {
-        foreach ($id in (Get-Item -LiteralPath $deviceKey).GetValueNames()) {
-            if ($id -match '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}[^\\]*\\[^\\]+$') { [void]$ids.Add($id) }
-        }
-    }
-    if ($Edition -ne 'Server' -and ((Test-Path -LiteralPath $usbKey) -or (Test-Path -LiteralPath $deviceKey) -or
-        (Test-Path -LiteralPath $stationExe))) {
-        $stationSid = $null
-        try { $stationSid=([Security.Principal.NTAccount]::new('NT SERVICE\FileExportStation')).Translate([Security.Principal.SecurityIdentifier]).Value } catch {}
-        $enum='HKLM:\SYSTEM\CurrentControlSet\Enum\USB'
-        foreach ($model in Get-ChildItem -LiteralPath $enum -ErrorAction SilentlyContinue) {
-            foreach ($instance in Get-ChildItem -LiteralPath $model.PSPath) {
-                $properties=Get-ItemProperty -LiteralPath $instance.PSPath
-                $parameters=Get-ItemProperty -LiteralPath (Join-Path $instance.PSPath 'Device Parameters') -ErrorAction SilentlyContinue
-                $owned=@($parameters.DeviceInterfaceGUIDs) -contains $privateGuid
-                if (!$owned -and $stationSid -and $properties.Security -is [byte[]]) {
-                    try {
-                        $descriptor=[Security.AccessControl.RawSecurityDescriptor]::new($properties.Security,0)
-                        $owned=$descriptor.DiscretionaryAcl.Count -eq 1 -and $descriptor.DiscretionaryAcl[0].SecurityIdentifier.Value -eq $stationSid
-                    } catch {}
+    Write-UninstallStage '正在撤销专用盘安装限制…'
+    # 只撤销本产品写入且仍然匹配的实例。保留其他软件的设备安装限制。
+    $policyKey = 'HKLM:\SOFTWARE\FileExport\DiskPolicy'
+    if ($stationInstall -and (Test-Path -LiteralPath $policyKey)) {
+        $restrictions = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions'
+        $denyList = Join-Path $restrictions 'DenyInstanceIDs'
+        $entries = Join-Path $policyKey 'Entries'
+        if ((Test-Path -LiteralPath $entries) -and (Test-Path -LiteralPath $denyList)) {
+            $ours = Get-Item -LiteralPath $entries
+            $list = Get-Item -LiteralPath $denyList
+            foreach ($name in $ours.GetValueNames()) {
+                if ($name -match '^\d+$' -and $list.GetValue($name) -eq $ours.GetValue($name)) {
+                    Remove-ItemProperty -LiteralPath $denyList -Name $name
                 }
-                if ($owned) { [void]$ids.Add(('USB\'+$model.PSChildName+'\'+$instance.PSChildName)) }
             }
         }
-        foreach ($id in $ids) {
-            if (!(Get-PnpDevice -InstanceId $id -ErrorAction SilentlyContinue)) { continue }
-            & $pnp /remove-device $id | Out-Null
-            if ($LASTEXITCODE -eq 3010) { $restart=$true }
-            elseif ($LASTEXITCODE -ne 0) { throw "无法注销 FileExport 配置的 USB 设备 $id，错误码 $LASTEXITCODE。" }
+        if ((Test-Path -LiteralPath $restrictions) -and
+            (!(Test-Path -LiteralPath $denyList) -or !(Get-Item -LiteralPath $denyList).ValueCount)) {
+            foreach ($flag in 'DenyInstanceIDs','DenyInstanceIDsRetroactive') {
+                if ((Get-Item -LiteralPath $policyKey).GetValue($flag) -eq 1 -and
+                    (Get-Item -LiteralPath $restrictions).GetValue($flag) -eq 1) {
+                    Remove-ItemProperty -LiteralPath $restrictions -Name $flag
+                }
+            }
         }
+        # 撤销限制后再删除安装失败的子设备记录，下一次插入时由 Windows 重新枚举。
+        Write-UninstallStage '正在清理专用盘的旧磁盘设备记录…'
+        Remove-BlockedDiskRecords $policyKey $denyList
+    }
+
+    # 只核对本产品记录的实例，不遍历 Windows 其他设备的受保护注册表项。
+    if ($stationInstall) {
+        Write-UninstallStage '正在核对专用盘设备记录…'
+        $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($record in 'ProvisionedDevices','RegisteredDevices') {
+            $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\FileExport\$record")
+            if (!$key) { continue }
+            try {
+                foreach ($id in $key.GetValueNames()) {
+                    if ($id -notmatch '^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}\\[0-9A-Z_-]{1,100}$') { continue }
+                    if ($key.GetValue($id) -ne 1) { continue }
+                    $path = "SYSTEM\CurrentControlSet\Enum\$id"
+                    $device = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path)
+                    if (!$device) { continue }
+                    try {
+                        # 普通 USBSTOR 设备可能仅登记过，不得卸载。
+                        if ($device.GetValue('Service') -ne 'WinUSB') { continue }
+                        if ($record -eq 'RegisteredDevices') {
+                            $params = $device.OpenSubKey('Device Parameters')
+                            if (!$params) { continue }
+                            try {
+                                if (@($params.GetValue('DeviceInterfaceGUIDs')) -notcontains $privateGuid) { continue }
+                            } finally { $params.Dispose() }
+                        }
+                        [void]$ids.Add($id)
+                    } finally { $device.Dispose() }
+                }
+            } finally { $key.Dispose() }
+        }
+        foreach ($id in $ids) { Remove-FileExportDevice $id }
+        # 子、父节点处理完成后才清理映射，中断重试时仍可定位原设备。
+        if (Test-Path -LiteralPath $policyKey) { Remove-Item -LiteralPath $policyKey -Recurse -Force }
+        Write-UninstallStage '正在恢复 USB 存储服务设置…'
         # Restore the saved startup values, not arbitrary defaults. Respect a
         # value already changed away from our disabled setting by another tool.
         if (Test-Path -LiteralPath $usbKey) {
@@ -244,25 +443,32 @@ try {
     }
 
     if ($KeepData) {
-        Write-UninstallStage '正在保留数据库及服务配置…'
+        Write-UninstallStage '正在保留业务数据及配置…'
         # Retain the dedicated database engine and its data together for reinstall.
         $settings=Join-Path $AppDir 'station\appsettings.json'
-        if (Test-Path -LiteralPath $settings -PathType Leaf) {
+        if ($stationInstall -and (Test-Path -LiteralPath $settings -PathType Leaf)) {
             Copy-Item -LiteralPath $settings -Destination (Join-Path $root 'retained-station.json') -Force
         }
         foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
         Write-UninstallStage '正在删除程序文件，保留业务数据…'
-        foreach ($path in @($diagnostics,(Join-Path $AppDir 'desktop'),(Join-Path $AppDir 'server'),(Join-Path $AppDir 'station'),(Join-Path $AppDir 'upgrade-history'))) {
-            Remove-ProductPath $path
-        }
-        foreach ($key in @($deviceKey,$usbKey)) {
-            if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
+        $remove = @($diagnostics,(Join-Path $AppDir 'upgrade-history'))
+        if ($Edition -ne 'Server') { $remove += Join-Path $AppDir 'desktop' }
+        if ($serverInstall) { $remove += (Join-Path $AppDir 'server'),(Join-Path $AppDir 'FileExport-Root.cer') }
+        if ($stationInstall) { $remove += Join-Path $AppDir 'station' }
+        foreach ($path in $remove) { Remove-ProductPath $path }
+        if ($stationInstall) {
+            foreach ($key in @($deviceKey,$usbKey,'HKLM:\SOFTWARE\FileExport\RegisteredDevices')) {
+                if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
+            }
         }
         foreach ($name in $servicePaths.Keys) {
             $left=Get-Service -Name $name -ErrorAction SilentlyContinue
             if ($left) { $left.Dispose(); throw "卸载后仍存在服务：$name" }
         }
-        if ($vmInstall -and $Edition -ne "Client") {
+        if ($stationInstall -and !(Test-Path -LiteralPath (Join-Path $root 'retained-station.json') -PathType Leaf)) {
+            throw '未找到保留的终端配置。'
+        }
+        if ($serverInstall) {
             foreach ($required in @(
                 (Join-Path $root 'api.json'),
                 (Join-Path $root 'scan.json'),
@@ -278,16 +484,23 @@ try {
         exit 0
     }
 
-    if ($Edition -eq 'Client') {
-        foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
-        $settings = Join-Path $AppDir 'station\appsettings.json'
-        if (Test-Path -LiteralPath $settings) {
-            $thumb = (Get-Content -Raw -LiteralPath $settings -Encoding UTF8 | ConvertFrom-Json).CertificateThumbprint
-            Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Thumbprint -eq $thumb -and $_.Subject -like 'CN=FileExport Output *' } |
-                Remove-Item -DeleteKey -Force
+    if (!$serverInstall) {
+        if ($stationInstall) {
+            Write-UninstallStage '正在清理客户端证书及私钥…'
+            Remove-StationCertificates
+            Write-UninstallStage '正在注销客户端服务…'
+            foreach ($name in $servicePaths.Keys) { Delete-OwnedService $name $servicePaths[$name] }
+            Write-UninstallStage '正在清理客户端数据及修复备份…'
+            foreach ($relative in 'station','retained-station.json') { Remove-ProductPath (Join-Path $root $relative) }
+            if (Test-Path -LiteralPath $root) {
+                foreach ($backup in Get-ChildItem -LiteralPath $root -Directory -Force) {
+                    if ($backup.Name -match '^station-backup-\d{8}-\d{6}$') { Remove-ProductPath $backup.FullName }
+                }
+                if (!(Get-ChildItem -LiteralPath $root -Force)) { [IO.Directory]::Delete($root) }
+            }
         }
-        foreach ($path in @((Join-Path $root 'station'),(Join-Path $root 'retained-station.json'),(Join-Path $AppDir 'station'),$diagnostics)) { Remove-ProductPath $path }
-        foreach ($key in @($deviceKey,$usbKey)) { if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force } }
+        Remove-ProductPath $diagnostics
+        Complete-ProductRemoval
         if ($restart) { exit 3010 }
         exit 0
     }
@@ -315,10 +528,7 @@ try {
     foreach ($cert in @(Get-ChildItem Cert:\LocalMachine\My | Where-Object {
         $_.Subject -eq $caName -or ($_.Issuer -eq $caName -and $_.Subject -in @('CN=localhost','CN=FileExport VM Station'))
     })) {
-        $certPath='Cert:\LocalMachine\My\'+$cert.Thumbprint
-        if ($cert.HasPrivateKey) { Remove-Item -LiteralPath $certPath -DeleteKey -Force }
-        else { Remove-Item -LiteralPath $certPath -Force }
-        if (Test-Path -LiteralPath $certPath) { throw "无法清除 FileExport 证书 $($cert.Thumbprint)。" }
+        Remove-FileExportCertificate $cert
     }
     foreach ($cert in @(Get-ChildItem Cert:\LocalMachine\Root | Where-Object {$_.Subject -eq $caName -and $_.Issuer -eq $caName})) {
         $certPath='Cert:\LocalMachine\Root\'+$cert.Thumbprint
@@ -347,31 +557,6 @@ try {
         }
     }
 
-    # All user profiles, including users other than the uninstalling administrator.
-    $profiles=@(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | ForEach-Object {
-        $profilePath=(Get-ItemProperty -LiteralPath $_.PSPath).ProfileImagePath
-        if ($profilePath) { [Environment]::ExpandEnvironmentVariables([string]$profilePath) }
-    } | Where-Object {$_}) 
-    $profiles+=@($env:USERPROFILE)
-    foreach ($profile in $profiles | Sort-Object -Unique) {
-        if (!(Test-Path -LiteralPath $profile -PathType Container)) { continue }
-        foreach ($relative in @('AppData\Local\FileExport','AppData\Roaming\FileExport')) {
-            Remove-ProductPath (Join-Path $profile $relative)
-        }
-    }
-    # Remove installer-generated temporary logs recorded by Setup; do not
-    # delete unrelated Windows installer logs or arbitrary /LOG destinations.
-    $logKey='HKLM:\SOFTWARE\FileExport\SetupLogs'
-    if (Test-Path -LiteralPath $logKey) {
-        foreach ($log in (Get-Item -LiteralPath $logKey).GetValueNames()) {
-            Assert-NoRedirectedParent $log
-            if ((Split-Path -Leaf $log) -match '^Setup Log \d{4}-\d{2}-\d{2} #\d+\.txt$' -and
-                (Test-Path -LiteralPath $log -PathType Leaf) -and
-                (Select-String -LiteralPath $log -Pattern 'FileExport-Setup-x64-|71803F8E-48B3-48C4-AC3A-4591BD162050' -Quiet)) {
-                Remove-ProductPath $log
-            }
-        }
-    }
     Write-UninstallStage '正在清理业务数据与文件库…'
     Remove-ProductPath $root
     Remove-ProductPath $diagnostics
@@ -384,35 +569,11 @@ try {
             Remove-ProductPath $backup.FullName
         }
     }
-    Write-UninstallStage '正在清理应用程序文件…'
-    foreach ($relative in @('desktop','server','station','upgrade-history','release.json','部署与设备接入.md')) {
-        Remove-ProductPath (Join-Path $AppDir $relative)
-    }
-    # Keep the helper for retry; Inno removes it after successful cleanup.
-    $toolsDir = Join-Path $AppDir 'tools'
-    Assert-NoRedirectedParent $toolsDir
-    if (Test-Path -LiteralPath $toolsDir) {
-        $toolsItem = Get-Item -LiteralPath $toolsDir -Force
-        if ($toolsItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '卸载工具目录被重定向。' }
-        foreach ($child in Get-ChildItem -LiteralPath $toolsDir -Force) {
-            if ($child.Name -ine 'Uninstall-FileExport.ps1') { Remove-ProductPath $child.FullName }
-        }
-    }
-    # Keep the uninstaller and helper available until Inno finishes its own file removal.
-    foreach ($key in @($deviceKey,$usbKey,'HKLM:\SOFTWARE\FileExport','HKLM:\SOFTWARE\WOW6432Node\FileExport')) {
-        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
-    }
-    Write-UninstallStage '正在核对目录和服务清理结果…'
-    # Verify the main product-owned locations before reporting success.
-    foreach ($path in @($root,$pgHome,$diagnostics,(Join-Path $AppDir 'desktop'),(Join-Path $AppDir 'server'),(Join-Path $AppDir 'station'))) {
-        if (Test-Path -LiteralPath $path) { throw "卸载后仍存在目录：$path" }
-    }
-    foreach ($name in $servicePaths.Keys) {
-        if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "卸载后仍存在服务：$name" }
-    }
+    Complete-ProductRemoval
     if ($restart) { exit 3010 }
     exit 0
 } catch {
-    [Console]::Error.WriteLine('FILEEXPORT_UNINSTALL_FAILED: '+$_.Exception.GetBaseException().Message)
+    $detail = '{0} 第 {1} 行，{2}：{3}' -f $stage,$_.InvocationInfo.ScriptLineNumber,$_.FullyQualifiedErrorId,$_.Exception.GetBaseException().Message
+    $progressWriter.WriteLine('FILEEXPORT_UNINSTALL_FAILED: '+($detail -replace '[\r\n]+',' '))
     exit 1
 }

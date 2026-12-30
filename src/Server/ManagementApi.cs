@@ -177,7 +177,7 @@ internal static class ManagementApi
     {
         var fingerprint = await StationCertificate.GetFingerprintAsync(http, ct);
         if (id == Guid.Empty || fingerprint is null) return Results.StatusCode(403);
-        var admin = RequestApi.User(http);
+        var actor = RequestApi.User(http);
         await using var create = db.CreateCommand("""
             WITH added AS (
                 INSERT INTO station(id,certificate_sha256,station_number)
@@ -189,8 +189,8 @@ internal static class ManagementApi
             """);
         create.Parameters.AddWithValue(id);
         create.Parameters.AddWithValue(fingerprint);
-        create.Parameters.AddWithValue(admin.Login);
-        create.Parameters.AddWithValue(admin.Id);
+        create.Parameters.AddWithValue(actor.Login);
+        create.Parameters.AddWithValue(actor.Id);
         if (await create.ExecuteNonQueryAsync(ct) == 1) return Results.NoContent();
         return await StationHeartbeatAsync(id, http, db, ct);
     }

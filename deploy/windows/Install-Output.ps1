@@ -17,6 +17,7 @@ if (Test-Path -LiteralPath (Join-Path $AppDir 'client-site.json')) {
 } else {
     Invoke-WebRequest -UseBasicParsing -Uri ([uri]::new($ServerUrl,'health/ready')) -TimeoutSec 15 -MaximumRedirection 0 | Out-Null
 }
+Set-SetupPhase '配置输出服务身份'
 $root = Join-Path $env:ProgramData 'FileExportVM'
 $data = Join-Path $root 'station'
 $folder = Join-Path $AppDir 'station'

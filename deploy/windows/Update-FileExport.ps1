@@ -171,10 +171,6 @@ try {
     # 上次安装可能在服务注册后启动失败。仅更新脚本时也要启动已停止的自动服务。
     $startServices = @()
     if ($restart) {
-        if ($server -and !$output) {
-            . (Join-Path $AppDir 'tools\WindowsServerIdentity.ps1')
-            Update-FileExportHttpsCertificate -Root (Join-Path $env:ProgramData 'FileExportVM')
-        }
         $startServices = $services.Clone()
     } elseif ($output -and !$server) {
         $startServices = @($services | Where-Object {
