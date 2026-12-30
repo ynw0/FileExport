@@ -24,7 +24,7 @@ services:
       - fileexport
 
   api:
-    image: fileexport-api:${FILEEXPORT_VERSION}
+    image: fileexport-api:latest
     pull_policy: never
     build:
       context: ../..
@@ -57,7 +57,7 @@ services:
       - fileexport
 
   scan:
-    image: fileexport-scan:${FILEEXPORT_VERSION}
+    image: fileexport-scan:latest
     pull_policy: never
     build:
       context: ../..

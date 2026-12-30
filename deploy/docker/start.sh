@@ -81,8 +81,6 @@ if [ -d ./migrations ] && [ "$(ls -A ./migrations 2>/dev/null)" ]; then
 else
     FILEEXPORT_MIGRATIONS="$(CDPATH= cd -- ../.. && pwd)/src/Server/Migrations"
 fi
-FILEEXPORT_VERSION="${FILEEXPORT_VERSION:-0.2.25}"
-
 chmod +x start.sh postgres/init.sh
 
 # 1. 先导入离线镜像，后续步骤不再拉取或构建。
@@ -93,7 +91,7 @@ fi
 echo "正在导入镜像：docker load -i fileexport-images.tar"
 docker load -i ./fileexport-images.tar
 
-for image in "postgres:17" "fileexport-api:${FILEEXPORT_VERSION}" "fileexport-scan:${FILEEXPORT_VERSION}"; do
+for image in "postgres:17" "fileexport-api:latest" "fileexport-scan:latest"; do
     if ! docker image inspect "$image" >/dev/null 2>&1; then
         echo "docker load 之后仍缺少镜像 $image"
         exit 1
@@ -169,7 +167,6 @@ if [ ! -f .env ]; then
     : > .env
 fi
 
-env_set FILEEXPORT_VERSION "$FILEEXPORT_VERSION"
 env_set FILEEXPORT_MIGRATIONS "$FILEEXPORT_MIGRATIONS"
 env_set FILEEXPORT_DATA_DIR "$data_dir"
 env_set FILEEXPORT_HTTPS_PORT "$https_port"

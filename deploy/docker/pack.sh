@@ -3,10 +3,9 @@
 set -eu
 cd "$(dirname "$0")"
 repo=$(CDPATH= cd -- ../.. && pwd)
-version="${FILEEXPORT_VERSION:-0.2.25}"
 out_dir="${1:-$repo/temp/dist/docker}"
-stage="$out_dir/FileExport-docker-$version"
-archive="$out_dir/FileExport-docker-$version.tar.gz"
+stage="$out_dir/FileExport-docker"
+archive="$out_dir/FileExport-docker.tar.gz"
 dummy_env=$(mktemp)
 
 need_cmd() {
@@ -24,7 +23,6 @@ cleanup() { rm -f "$dummy_env"; }
 trap cleanup EXIT
 
 cat > "$dummy_env" <<EOF
-FILEEXPORT_VERSION=$version
 FILEEXPORT_MIGRATIONS=$repo/src/Server/Migrations
 POSTGRES_PASSWORD=pack
 FILEEXPORT_API_PASSWORD=pack
@@ -50,8 +48,8 @@ mkdir -p "$stage/postgres" "$stage/migrations" "$stage/client"
 echo "正在导出镜像…"
 docker save -o "$stage/fileexport-images.tar" \
     "postgres:17" \
-    "fileexport-api:${version}" \
-    "fileexport-scan:${version}"
+    "fileexport-api:latest" \
+    "fileexport-scan:latest"
 
 cp docker-compose.offline.yml "$stage/docker-compose.yml"
 cp start.sh seccomp-chromium.json "$stage/"
@@ -66,6 +64,6 @@ chmod +x "$stage/start.sh" "$stage/postgres/init.sh"
 
 mkdir -p "$out_dir"
 rm -f "$archive"
-tar -C "$out_dir" -czf "$archive" "FileExport-docker-$version"
+tar -C "$out_dir" -czf "$archive" "FileExport-docker"
 echo "离线包已生成：$archive"
 ls -lh "$archive" "$stage/fileexport-images.tar"
