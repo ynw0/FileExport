@@ -203,6 +203,10 @@ New-Item -ItemType Junction -Path (Join-Path $testInstall 'desktop\external-link
 New-Item -ItemType Junction -Path (Join-Path $localData 'external-link') -Target $external|Out-Null
 
 # Same service name with a different executable must not be removed or stop cleanup halfway.
+# 办公安装默认不带服务端。先放入服务端程序，卸载才会核对该服务是否属于本目录。
+$server=Join-Path $testInstall 'server\Server.exe'
+New-Item -ItemType Directory -Path (Split-Path -Parent $server) -Force|Out-Null
+if(!(Test-Path -LiteralPath $server)){ Set-Content -LiteralPath $server -Value 'fixture' }
 if(Get-Service -Name FileExportApi -ErrorAction SilentlyContinue){throw 'unexpected existing fixture service'}
 $sc=Join-Path $env:SystemRoot 'System32\sc.exe'
 & $sc create FileExportApi binPath= "$env:SystemRoot\System32\cmd.exe" start= demand
@@ -221,9 +225,6 @@ if(!(Get-Service -Name FileExportApi -ErrorAction SilentlyContinue)){throw 'Fore
 if($LASTEXITCODE -ne 0){throw 'Cannot clean up foreign fixture service'}
 
 # Register an owned stopped service; exercise the actual service deletion path without starting a fake executable.
-$server=Join-Path $testInstall 'server\Server.exe'
-New-Item -ItemType Directory -Path (Split-Path -Parent $server) -Force|Out-Null
-Set-Content -LiteralPath $server -Value 'fixture'
 & $sc create FileExportApi binPath= ('"{0}" --config fixture' -f $server) start= demand
 if($LASTEXITCODE -ne 0){throw 'Cannot register owned fixture service'}
 
