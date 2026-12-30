@@ -9,6 +9,37 @@ internal sealed partial class MainWindow
     private DateTime lastAlert;
     private Action<NotificationRow[]>? updateNotifications;
 
+    // 托盘图标同时用于通知提醒和关闭后继续驻留。
+    private void EnsureTray()
+    {
+        if (tray is not null) return;
+        tray = new System.Windows.Forms.NotifyIcon
+        {
+            Icon = trayIcon ??= new System.Drawing.Icon(TerminalIconPath),
+            Text = "文件外发管控系统", Visible = true
+        };
+        tray.DoubleClick += (_, _) => RestoreFromTray();
+        var menu = new System.Windows.Forms.ContextMenuStrip();
+        menu.Items.Add("打开", null, (_, _) => RestoreFromTray());
+        menu.Items.Add("退出", null, (_, _) => { exitRequested = true; Close(); });
+        tray.ContextMenuStrip = menu;
+    }
+
+    private void HideToTray()
+    {
+        EnsureTray();
+        ShowInTaskbar = false;
+        Hide();
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        ShowInTaskbar = true;
+        WindowState = WindowState.Normal;
+        Activate();
+    }
+
     private (FrameworkElement, Func<Task>) NotificationsScreen(TabItem tab)
     {
         var table = Table(("时间", "LocalTime"), ("结果", "Message"), ("状态", "ReadState"), ("申请编号", "Number"), ("审批意见", "Decision"), ("签名", "Signature"));
@@ -45,11 +76,7 @@ internal sealed partial class MainWindow
         if (fresh.Length > 0 && fresh[0].CreatedAt > lastAlert)
         {
             lastAlert = fresh[0].CreatedAt;
-            tray ??= new System.Windows.Forms.NotifyIcon
-            {
-                Icon = trayIcon ??= new System.Drawing.Icon(TerminalIconPath),
-                Text = "文件外发管控系统", Visible = true
-            };
+            EnsureTray();
             tray.ShowBalloonTip(6000, fresh[0].Message, $"{fresh[0].Number}    共 {fresh.Length} 条未读通知",
                 System.Windows.Forms.ToolTipIcon.Info);
         }

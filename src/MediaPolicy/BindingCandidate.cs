@@ -20,3 +20,5 @@ public sealed record ExportDevicePolicy(string Instance, string? DiskInstanceId)
             parts[2].Equals(serial + "&0", StringComparison.OrdinalIgnoreCase);
     }
 }
+
+public sealed record OutputMediaStatus(string Detail, string? Device = null, string? Stage = null);

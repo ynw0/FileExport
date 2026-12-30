@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 
@@ -23,12 +22,17 @@ internal sealed partial class MainWindow : Window
     private readonly TextBlock status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap };
     private FrameworkElement? page;
     private bool busy;
+    private readonly List<string> pendingExplorerFiles = [];
+    private Action? selectWorkbench;
+    private Func<string[], Task>? editRequest;
     private string TerminalIconPath=>Path.Combine(AppContext.BaseDirectory,"office.ico");
     private System.Drawing.Icon? trayIcon;
     private string signedInLogin = "";
     private readonly System.Windows.Threading.DispatcherTimer alerts = new() { Interval = TimeSpan.FromSeconds(20) };
     private TabItem? notificationTab;
     private bool polling;
+    private bool exitRequested;
+    private ClientPreferences preferences = ClientPreferences.Load();
 
     internal MainWindow(Gateway api)
     {
@@ -97,12 +101,25 @@ internal sealed partial class MainWindow : Window
             catch (TaskCanceledException) { }
             finally { polling = false; }
         };
+        Closing += (_, e) =>
+        {
+            // 按设置决定关闭窗口是退出还是收到托盘。
+            if (!exitRequested && preferences.CloseToTray)
+            {
+                e.Cancel = true;
+                HideToTray();
+            }
+        };
         Closed += (_, _) => { alerts.Stop(); tray?.Dispose(); trayIcon?.Dispose(); };
         ShowLogin();
     }
 
     private void ShowLogin()
     {
+        signedInLogin = "";
+        selectWorkbench = null;
+        editRequest = null;
+        pendingExplorerFiles.Clear();
         alerts.Stop();
         notificationTab = null;
         notificationNavButton = null;
@@ -148,24 +165,35 @@ internal sealed partial class MainWindow : Window
             password.Clear();
             var session = await api.LoginAsync(login.Text.Trim(), credentials);
             api.Token = session.Token;
-            if (session.Roles.Contains("Admin"))
+            if (session.MustChangePassword)
             {
-                var result = await Gateway.StationAsync(new { action = "Enroll", token = session.Token });
-                if (result != "ok")
+                if (!await ClientDialogs.ChangeInitialPasswordAsync(this, api, credentials))
                 {
                     await api.LogoutAsync();
-                    throw new InvalidOperationException(result);
+                    throw new InvalidOperationException("请先设置新密码后再登录。");
                 }
+            }
+            // 终端登记使用当前登录会话，办公功能不依赖本机输出服务。
+            string enrollment;
+            try
+            {
+                enrollment = await Gateway.StationAsync(new { action = "Enroll", token = session.Token });
+            }
+            catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException or OperationCanceledException)
+            {
+                ClientDiagnostics.Write("终端登记未完成", error.GetType().Name);
+                enrollment = "本机输出服务未连接，请检查服务后重新登录。";
             }
             ClientDiagnostics.Write("登录成功");
             await ShowWorkspaceAsync(session);
+            if (enrollment != "ok") status.Text = enrollment;
         });
         submit.IsDefault = true;
         submit.HorizontalAlignment = HorizontalAlignment.Stretch;
         submit.Margin = new Thickness(0, 18, 0, 8);
         submit.MinHeight = 44;
         form.Children.Add(submit);
-        form.Children.Add(Button("打开诊断日志", OpenClientLogs));
+        form.Children.Add(Button("设置", () => { ClientDialogs.ShowSettings(this); preferences = ClientPreferences.Load(); return Task.CompletedTask; }));
         var loginCard = Card(form, new Thickness(30), new Thickness(0));
         loginCard.VerticalAlignment = VerticalAlignment.Center;
         loginCard.MaxWidth=440;
@@ -225,7 +253,7 @@ internal sealed partial class MainWindow : Window
         identity.Children.Add(new TextBlock { Text = session.Login, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), TextTrimming=TextTrimming.CharacterEllipsis, ToolTip=session.Login });
         identity.Children.Add(new TextBlock { Text = string.Join(" / ", session.Roles.Select(RoleName)), FontSize = 11, Foreground = Brush("Muted"), TextTrimming=TextTrimming.CharacterEllipsis, ToolTip=string.Join(" / ", session.Roles.Select(RoleName)) });
         account.Children.Add(identity);
-        account.Children.Add(Button("诊断日志", OpenClientLogs));
+        account.Children.Add(Button("设置", () => { ClientDialogs.ShowSettings(this); preferences = ClientPreferences.Load(); return Task.CompletedTask; }));
         account.Children.Add(Button("退出登录", async () =>
         {
             try { await api.LogoutAsync(); }
@@ -280,12 +308,17 @@ internal sealed partial class MainWindow : Window
             navigationButtons.Add(nav);
             nav.Margin = new Thickness(8,3,8,3);
             sidebar.Children.Add(nav);
-            nav.Click += async (_, _) =>
+            void SelectScreen()
             {
-                if (busy) return;
                 if (notificationTab is not null) notificationTab.IsSelected = item.Key == "notifications";
                 SetNavigationSelection(nav);
                 SetPage(item.Screen.View, item.Label);
+            }
+            if (item.Key == "workbench") selectWorkbench = SelectScreen;
+            nav.Click += async (_, _) =>
+            {
+                if (busy) return;
+                SelectScreen();
                 await RunAsync(item.Screen.Load);
             };
         }
@@ -357,6 +390,31 @@ internal sealed partial class MainWindow : Window
         displayed.SetValue(System.Windows.Documents.TextElement.ForegroundProperty, Brush("Ink"));
     }
 
+    internal void ReceiveExplorerFiles(string[] paths)
+    {
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        pendingExplorerFiles.AddRange(paths);
+        if (signedInLogin.Length == 0)
+            status.Text = $"已选择 {pendingExplorerFiles.Count} 个文件，登录后继续申请。";
+        OpenPendingRequest();
+    }
+
+    private void OpenPendingRequest()
+    {
+        // 登录和其他操作完成后再切换页面，避免打断正在提交的申请。
+        if (busy || signedInLogin.Length == 0 || pendingExplorerFiles.Count == 0) return;
+        var paths = pendingExplorerFiles.ToArray();
+        pendingExplorerFiles.Clear();
+        if (selectWorkbench is null || editRequest is null)
+        {
+            status.Text = "当前账号没有文件外发申请权限。";
+            return;
+        }
+        selectWorkbench();
+        _ = RunAsync(() => editRequest(paths));
+    }
+
     private async Task RunAsync(Func<Task> action)
     {
         if (busy) return;
@@ -383,6 +441,7 @@ internal sealed partial class MainWindow : Window
             header.IsEnabled = true;
             sidebar.IsEnabled = true;
             if (page is not null) page.IsEnabled = true;
+            OpenPendingRequest();
         }
     }
 
@@ -484,12 +543,6 @@ internal sealed partial class MainWindow : Window
     {
         var result = new StackPanel { Margin = new Thickness(0, 0, 14, 4) };
         result.Children.Add(Label(name)); result.Children.Add(input); return result;
-    }
-    private static Task OpenClientLogs()
-    {
-        System.IO.Directory.CreateDirectory(ClientDiagnostics.DirectoryPath);
-        Process.Start(new ProcessStartInfo(ClientDiagnostics.DirectoryPath) { UseShellExecute = true });
-        return Task.CompletedTask;
     }
     private static StackPanel Form(params UIElement[] elements)
     {

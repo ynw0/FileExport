@@ -115,13 +115,22 @@ internal static class DeviceDiscovery
         return ("InitializeWinUsb", BulkDisk.ProbeInterfaceAccess(file));
     }
 
+    // 读取 USB 父节点的真实子实例。被安装策略拦截的子节点可能没有磁盘接口。
+    internal static string? DiskChild(uint usbNode)
+    {
+        if (CM_Get_Child(out var child, usbNode, 0) != 0 ||
+            CM_Get_Sibling(out _, child, 0) != NoSuchDevNode) return null;
+        var id = new StringBuilder(200);
+        return CM_Get_Device_IDW(child, id, (uint)id.Capacity, 0) == 0 ? id.ToString() : null;
+    }
+
     // 只拒绝目标专用盘自己的普通磁盘。其他 USB 磁盘继续由系统存储驱动使用。
     internal static void EnsureExportDeviceIsolated(string instanceId)
     {
         var ancestors = Enumerate(DiskClass, (_, data, _) => UsbAncestorInstance(data.DevInst))
             .Where(ancestor => ancestor is not null).Cast<string>();
         if (ExportDeviceIdentity.TargetExposesOrdinaryDisk(instanceId, ancestors))
-            throw new InvalidOperationException("专用盘仍被 Windows 当作普通磁盘，停止介质操作。");
+            throw new InvalidOperationException("Windows 已挂载普通磁盘。请安全弹出并拔下专用盘，等待自动清理旧设备记录后再插入。");
     }
 
     private static string? UsbAncestorInstance(uint node)
@@ -307,6 +316,8 @@ internal static class DeviceDiscovery
     private static extern uint CM_Get_Parent(out uint parent, uint child, uint flags);
     [DllImport("cfgmgr32.dll", ExactSpelling = true)]
     private static extern uint CM_Get_Child(out uint child, uint parent, uint flags);
+    [DllImport("cfgmgr32.dll", ExactSpelling = true)]
+    private static extern uint CM_Get_Sibling(out uint sibling, uint node, uint flags);
     [DllImport("cfgmgr32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern uint CM_Get_Device_IDW(uint device, StringBuilder instanceId, uint bufferLength, uint flags);
     [DllImport("cfgmgr32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]

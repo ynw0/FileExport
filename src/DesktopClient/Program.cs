@@ -31,6 +31,8 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => ClientDiagnostics.Write("进程异常", e.ExceptionObject.GetType().Name);
         app.Exit += (_, _) => ClientDiagnostics.Write("退出");
         using var gateway = new Gateway(address);
-        app.Run(new MainWindow(gateway));
+        var window = new MainWindow(gateway);
+        using var explorer = new ExplorerRequestTarget(window.ReceiveExplorerFiles);
+        app.Run(window);
     }
 }

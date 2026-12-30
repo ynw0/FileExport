@@ -91,7 +91,7 @@ internal sealed class Gateway(Uri address) : IDisposable
         using var document = JsonDocument.Parse(command);
         string action = document.RootElement.GetProperty("action").GetString() ?? "Unknown";
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        using var deadline = action is "Status" or "Binding" or "CancelExport"
+        using var deadline = action is "Status" or "Binding" or "CancelExport" or "Enroll"
             ? new CancellationTokenSource(TimeSpan.FromSeconds(20)) : null;
         CancellationToken ct = deadline?.Token ?? CancellationToken.None;
         using var pipe = new NamedPipeClientStream(".", cancelChannel?"FileExportStationCancel":"FileExportStation",
@@ -179,7 +179,7 @@ internal sealed class Gateway(Uri address) : IDisposable
                 429 => "操作过于频繁，请稍后再试。",
                 _ => $"服务器返回 HTTP {(int)response.StatusCode}。"
             };
-            if ((int)response.StatusCode == 400)
+            if ((int)response.StatusCode is 400 or 403)
             {
                 try { reason = await response.Content.ReadFromJsonAsync<string>(Json) ?? reason; }
                 catch (JsonException) { }
@@ -192,10 +192,10 @@ internal sealed class Gateway(Uri address) : IDisposable
     public void Dispose() => http.Dispose();
 }
 
-internal sealed record Session(string Token, string Login, string[] Roles);
-internal sealed record Reviewer(Guid Id, string Login, string FullName)
+internal sealed record Session(string Token, string Login, string[] Roles, bool MustChangePassword = false);
+internal sealed record Reviewer(Guid Id, string Login, string FullName, bool Online = false)
 {
-    public string DisplayName => Login == FullName ? Login : $"{FullName}（{Login}）";
+    public string DisplayName => (Login == FullName ? Login : $"{FullName}（{Login}）") + (Online ? "  · 在线" : "  · 离线");
 }
 internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages, bool HasPreview = false, int Progress = 0, string? ProgressDetail = null)
 {

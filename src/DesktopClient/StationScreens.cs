@@ -23,7 +23,8 @@ internal sealed partial class MainWindow
         var transferMessage = Hint("");
         var selectedTask=Hint("请选择一项待输出申请。");
         var lastTaskText=Hint("");
-        var bindingLabel=Hint("尚未读取绑定信息。");
+        var bindingLabel=Hint("");
+        string? mediaStage = null;
         ExportRow? lastTask=null;
         var outputFlow=new ContentControl { Content=FlowStrip(["领取申请","文件写入","完整性校验","安全弹出"],-1,compact:true), HorizontalAlignment=HorizontalAlignment.Left };
         bool automaticCheck = false;
@@ -37,7 +38,7 @@ internal sealed partial class MainWindow
                 1 => $"{chosen[0].Number} · {chosen[0].Recipient} · {chosen[0].Purpose}",
                 _ => $"已选择 {chosen.Length} 项，一次写入后弹出"
             };
-            deviceChip.Text=readiness.Text.StartsWith("归还清理中", StringComparison.Ordinal) ? "清理中" : readiness.Text=="绑定盘已就绪。"?"已就绪":readiness.Text.Contains("等待安全弹出")?"待弹出":readiness.Text.Contains("等待归还")?"待归还":"请查看设备状态";
+            deviceChip.Text=mediaStage ?? (readiness.Text.StartsWith("归还清理中", StringComparison.Ordinal) ? "清理中" : readiness.Text=="绑定盘已就绪。"?"已就绪":readiness.Text.Contains("等待安全弹出")?"待弹出":readiness.Text.Contains("等待归还")?"待归还":"请查看设备状态");
             deviceChip.Foreground=readiness.Text=="绑定盘已就绪。"?Brush("Success"):Brush("Muted");
             lastTaskText.Text=lastTask is null?"本次会话尚未执行输出。":"最近执行："+lastTask.Number;
             if (exportButton is not null) exportButton.IsEnabled = chosen.Length>0 && readiness.Text == "绑定盘已就绪。";
@@ -52,24 +53,29 @@ internal sealed partial class MainWindow
                 UpdateExport();
             }
             try {
-                readiness.Text = await Gateway.StationAsync(new { action = "Status" });
+                // 同一次查询返回设备与状态，自动刷新时同步清除已拔出设备的信息。
+                var response = await Gateway.StationAsync(new { action = "Status", includeMedia = true });
+                if (!response.StartsWith('{')) throw new IOException(response);
+                var media = JsonSerializer.Deserialize<OutputMediaStatus>(response, Gateway.Json)
+                    ?? throw new IOException("输出服务未返回设备状态。");
+                readiness.Text = media.Detail;
+                mediaStage = media.Stage;
+                bindingLabel.Text = media.Device ?? "";
+                bindingLabel.Visibility = media.Device is null ? Visibility.Collapsed : Visibility.Visible;
                 if (readiness.Text.StartsWith("归还清理中", StringComparison.Ordinal)) SetOutputStage(-1);
-                if(manual)
-                {
-                    try
-                    {
-                        var binding=await Gateway.StationAsync(new { action="Binding" });
-                        var parts=binding.Split('|',2);
-                        bindingLabel.Text=binding=="none"?"尚未绑定专用 U 盘。":parts.Length==2&&Guid.TryParse(parts[0],out _)?"绑定介质："+parts[1]:"暂时无法读取介质编号及文件系统。";
-                    }
-                    catch(Exception error) when(error is not OutOfMemoryException){bindingLabel.Text="暂时无法读取绑定信息。";}
-                }
                 if(readiness.Text.Contains("等待安全弹出",StringComparison.Ordinal))SetOutputStage(3);
                 else if(readiness.Text.Contains("等待归还",StringComparison.Ordinal))SetOutputStage(3,true);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
-                readiness.Text = "暂时无法确认 U 盘状态，请检查输出服务或刷新。";
+                mediaStage = "设备检查失败";
+                bindingLabel.Visibility = Visibility.Collapsed;
+                readiness.Text = error switch
+                {
+                    TimeoutException => "连接本机输出服务超时，请检查 FileExportStation 是否正在运行。",
+                    OperationCanceledException => "本机输出服务未在规定时间内返回设备状态。",
+                    _ => error.Message
+                };
                 ClientDiagnostics.Write("U 盘状态检查失败", error.GetType().Name);
                 if (manual) throw;
             }
@@ -236,6 +242,30 @@ internal sealed partial class MainWindow
         Button? bindButton = null;
         Button? releaseButton = null, safeEjectButton = null;
         var bindingState = Hint("尚未核实介质状态。");
+        var registration = Hint("");
+        registration.Visibility = Visibility.Collapsed;
+        var devices = Table(("资产号", "AssetTag"), ("硬件序列号", "HardwareSerial"), ("磁盘子实例", "Disk"), ("首次登记时间", "LocalTime"));
+        devices.MaxHeight = 200;
+        devices.Visibility = Visibility.Collapsed;
+        var deviceSummary = Hint("正在读取已登记专用盘…");
+        async Task LoadRegisteredDevices()
+        {
+            try
+            {
+                var rows = await api.GetAsync<RegisteredDevice[]>("media-management/devices");
+                devices.ItemsSource = rows.Select(row => new
+                {
+                    row.AssetTag, row.HardwareSerial, Disk = row.DiskInstanceId ?? "待补采，请重新登记", LocalTime = row.RegisteredAt.ToLocalTime()
+                }).ToArray();
+                devices.Visibility = rows.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                deviceSummary.Text = rows.Length == 0 ? "尚未登记专用盘。" : $"已登记 {rows.Length} 只专用盘";
+            }
+            catch (Exception error)
+            {
+                devices.Visibility = Visibility.Collapsed;
+                deviceSummary.Text = $"读取登记清单失败：{error.Message}";
+            }
+        }
         async Task Refresh()
         {
             binding = null;
@@ -257,7 +287,7 @@ internal sealed partial class MainWindow
                 binding = null;
                 current.Text = "尚未绑定外发专用 U 盘。";
                 if (bindButton is not null) { bindButton.Content = "绑定介质"; bindButton.IsEnabled = true; }
-                bindingState.Text = "请先绑定外发专用 U 盘。";
+                bindingState.Text = "已登记的专用盘可直接点击“绑定介质”。";
             }
             else
             {
@@ -284,28 +314,40 @@ internal sealed partial class MainWindow
         }
         async Task Register()
         {
-            status.Text = "请选择要登记的专用 U 盘。";
-            var selection = SelectBindingCandidate("NTFS", registerOnly: true);
-            if (selection is null) { status.Text = "已取消登记。"; return; }
+            registration.Visibility = Visibility.Visible;
+            status.Text = registration.Text = "请选择要登记的专用 U 盘。";
+            string serial = "";
+            bool saved = false;
             try
             {
+                var selection = SelectBindingCandidate("NTFS", registerOnly: true);
+                if (selection is null) { status.Text = registration.Text = "已取消登记。"; return; }
+                serial = selection.Device.HardwareSerial;
+                registration.Text = $"正在登记专用盘 {serial}…";
                 await api.PostAsync("media-management/devices", new
                 {
                     selection.Device.AssetTag,
                     selection.Device.DeviceInstanceId,
+                    selection.Device.DiskInstanceId,
                     selection.Device.HardwareSerial
                 });
-                status.Text = await Gateway.StationAsync(new
+                saved = true;
+                registration.Text = $"专用盘 {serial} 已登记，正在配置本机驱动，请勿拔出。";
+                var result = await Gateway.StationAsync(new
                 {
                     action = "ApplyRegisteredDevice", token = api.Token,
                     selection.Device.DeviceInstanceId, selection.Device.HardwareSerial
                 });
+                status.Text = registration.Text = $"专用盘 {serial} 已登记。{result}";
             }
             catch (Exception error)
             {
-                status.Text = error.Message;
-                MessageBox.Show(this, error.Message, "专用盘登记未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+                status.Text = registration.Text = saved
+                    ? $"专用盘 {serial} 已登记，本机驱动配置未完成：{error.Message}"
+                    : $"专用盘 {serial} 登记未确认：{error.Message}";
+                MessageBox.Show(this, registration.Text, "专用盘登记", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+            await LoadRegisteredDevices();
         }
         async Task Bind()
         {
@@ -331,7 +373,8 @@ internal sealed partial class MainWindow
             }
             finally { bindingProgress.Visibility = Visibility.Collapsed; }
             status.Text = result;
-            if (result != "绑定设置已保存。")
+            if (result == "绑定设置已保存。") registration.Visibility = Visibility.Collapsed;
+            else
             {
                 MessageBox.Show(this, result, "介质绑定未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
@@ -359,17 +402,18 @@ internal sealed partial class MainWindow
         var currentGroup = new GroupBox { Header = "当前绑定介质", Foreground = Brush("Ink"), BorderBrush = Brush("Line"),
             Padding = new Thickness(10), Margin = new Thickness(0, 8, 0, 14),
             Content = Form(current, bindingState) };
-        var recoveryGroup = new GroupBox { Header = "维护与诊断", Foreground = Brush("Ink"), BorderBrush = Brush("Line"), Padding = new Thickness(8),
-            Content = Form(Row(Button("取消未完成的介质配置", CancelPreparation), Button("打开客户端日志", OpenClientLogs))) };
+        var recoveryGroup = new GroupBox { Header = "维护", Foreground = Brush("Ink"), BorderBrush = Brush("Line"), Padding = new Thickness(8),
+            Content = Form(Row(Button("取消未完成的介质配置", CancelPreparation))) };
         safeEjectButton=Button("安全弹出 U 盘",async()=>
         {
             status.Text = await EjectWithNoticeAsync();
             await Refresh();
         });
         safeEjectButton.IsEnabled=false;
-        var mediaView = Scroll(Form(PageHeading("介质管理", "管理员登记专用盘后，各办公电脑自动配置驱动。多只专用盘可以在多台电脑上使用，其他 U 盘保持原样。"),
-            Row(registerButton, bindButton, releaseButton, Button("刷新绑定", Refresh),safeEjectButton),
-            currentGroup, recoveryGroup));
+        async Task RefreshPage() => await Task.WhenAll(Refresh(), LoadRegisteredDevices());
+        var mediaView = Scroll(Form(PageHeading("专用 U 盘", "首次使用先登记，再绑定。登记不清除文件，绑定会格式化所选 U 盘。"),
+            Row(registerButton, bindButton, releaseButton, Button("刷新", RefreshPage),safeEjectButton),
+            registration, currentGroup, deviceSummary, devices, recoveryGroup));
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         bool refreshing = false;
         timer.Tick += async (_, _) =>
@@ -382,7 +426,7 @@ internal sealed partial class MainWindow
         };
         mediaView.Loaded += (_, _) => timer.Start();
         mediaView.Unloaded += (_, _) => timer.Stop();
-        return (mediaView, Refresh);
+        return (mediaView, RefreshPage);
     }
 
     private sealed record BindingDefaults(string DefaultFileSystem);
@@ -438,7 +482,7 @@ internal sealed partial class MainWindow
             var previous = (table.SelectedItem as BindingCandidateRow)?.Device.DeviceInstanceId;
             try
             {
-                var response = await Gateway.StationAsync(new { action = "BindingCandidates", token = api.Token });
+                var response = await Gateway.StationAsync(new { action = registerOnly ? "RegistrationCandidates" : "BindingCandidates", token = api.Token });
                 if (!response.TrimStart().StartsWith('{')) throw new InvalidOperationException(response);
                 var candidates = JsonSerializer.Deserialize<BindingCandidatesReply>(response, Gateway.Json)
                     ?? throw new InvalidOperationException("输出服务未返回 U 盘列表。");
@@ -470,12 +514,18 @@ internal sealed partial class MainWindow
         {
             if (closed || table.SelectedItem is not BindingCandidateRow item) return;
             if (!registerOnly && consent.IsChecked != true) return;
-            if (fileSystem.SelectedItem is not string format) return;
+            var format = registerOnly ? defaultFormat : fileSystem.SelectedItem as string;
+            if (format is null) return;
             var device = item.Device;
+            if (registerOnly && device.DiskInstanceId is null)
+            {
+                MessageBox.Show(dialog, "未找到唯一磁盘子实例，请在保留该盘原始 USBSTOR 记录的电脑上登记。", "无法登记");
+                return;
+            }
             poll.Stop();
             if (registerOnly)
             {
-                if (MessageBox.Show(dialog, $"登记以下专用盘？\n\n{item.Details}\n\n登记后各办公电脑自动配置驱动，其他 U 盘不受影响。",
+                if (MessageBox.Show(dialog, $"登记以下专用盘？\n\n{item.Details}\n磁盘子实例：{device.DiskInstanceId}\n\n登记将配置设备驱动，请先关闭盘内文件并停止复制。",
                     "确认登记", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) { poll.Start(); return; }
             }
             else if (MessageBox.Show(dialog,

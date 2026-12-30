@@ -81,7 +81,7 @@ if [ -d ./migrations ] && [ "$(ls -A ./migrations 2>/dev/null)" ]; then
 else
     FILEEXPORT_MIGRATIONS="$(CDPATH= cd -- ../.. && pwd)/src/Server/Migrations"
 fi
-FILEEXPORT_VERSION="${FILEEXPORT_VERSION:-0.2.24}"
+FILEEXPORT_VERSION="${FILEEXPORT_VERSION:-0.2.25}"
 
 chmod +x start.sh postgres/init.sh
 
@@ -228,9 +228,13 @@ SQL
     if [ "$recorded" = "0" ]; then
         # 旧库已经执行过当前包之前的迁移，只把尚未落地的新脚本留待执行。
         has_disk=$(docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -tAc "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='export_device' AND column_name='disk_instance')")
+        has_presence=$(docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -tAc "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='app_user' AND column_name='must_change_password')")
         for file in $(ls ./migrations/*.sql | sort); do
             name=$(basename "$file")
             if [ "$name" = "017_export_disk_instance.sql" ] && [ "$has_disk" != "t" ]; then
+                continue
+            fi
+            if [ "$name" = "018_presence_and_password.sql" ] && [ "$has_presence" != "t" ]; then
                 continue
             fi
             docker compose --env-file .env exec -T postgres psql -U postgres -d fileexport -v ON_ERROR_STOP=1 \

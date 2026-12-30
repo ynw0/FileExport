@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 repo=$(CDPATH= cd -- ../.. && pwd)
-version="${FILEEXPORT_VERSION:-0.2.24}"
+version="${FILEEXPORT_VERSION:-0.2.25}"
 out_dir="${1:-$repo/temp/dist/docker}"
 stage="$out_dir/FileExport-docker-$version"
 archive="$out_dir/FileExport-docker-$version.tar.gz"
