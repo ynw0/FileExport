@@ -316,8 +316,11 @@ if($again.ExitCode -ne 0){throw "Reinstall failed: $($again.ExitCode)"}
 Assert-Exists (Join-Path $testInstall 'desktop\DesktopClient.exe')
 Assert-Exists $uninstallKey
 Assert-Exists (Join-Path $unrelated 'keep.txt')
-$againUninstaller=Get-ChildItem -LiteralPath $testInstall -Filter 'unins*.exe' | Select-Object -First 1
-if(!$againUninstaller){throw 'Missing reinstalled uninstaller'}
+# 以当前 Windows 卸载登记为准，不选择上次卸载留下的旧 exe。
+$registeredCommand=(Get-ItemProperty -LiteralPath $uninstallKey).UninstallString
+if($registeredCommand -notmatch '^"([^"]+\.exe)"(?:\s|$)'){throw "Invalid registered uninstall command: $registeredCommand"}
+$againUninstaller=Get-Item -LiteralPath $Matches[1]
+if($againUninstaller.DirectoryName -ine $testInstall){throw 'Registered uninstaller is outside the test installation'}
 $retainedFixture=Join-Path $env:LOCALAPPDATA 'FileExport\retained.txt'
 New-Item -ItemType Directory -Path (Split-Path -Parent $retainedFixture) -Force | Out-Null
 Set-Content -LiteralPath $retainedFixture -Value 'retained'
