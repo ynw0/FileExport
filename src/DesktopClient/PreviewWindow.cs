@@ -11,12 +11,14 @@ namespace FileExport.DesktopClient;
 internal sealed partial class MainWindow
 {
     private sealed record PreviewMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
-        bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null, Match[]? Comments = null)
+        bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null, Match[]? Comments = null, string? Advisory = null)
     {
         public string Size => IsDirectory ? "目录" : Length < 1024 ? Length.ToString("N0") + " B" :
             Length < 1048576 ? $"{Length / 1024d:N1} KiB" : $"{Length / 1048576d:N1} MiB";
         public string Result => IsDirectory ? "" : (IncompleteReason is null ? "已检测" : "检测不完整") +
-            (FindingCount is > 0 ? $"，发现 {FindingCount} 处关键词" : "");
+            (FindingCount is > 0 ? $"，发现 {FindingCount} 处关键词" : "") +
+            (Advisory is null ? "" : "，有 OCR 质量提示");
+        public string? Message => IncompleteReason is null ? Advisory : Advisory is null ? IncompleteReason : IncompleteReason + "\n" + Advisory;
     }
 
     private sealed record PreviewSheet(string Name,bool Hidden,string[] Columns,string[][] Rows,bool Truncated)
@@ -134,8 +136,8 @@ internal sealed partial class MainWindow
                 {
                     if (i == parts.Length - 1 && !entry.IsDirectory)
                     {
-                        items.Add(new TreeViewItem { Header = PreviewTreeHeader(parts[i], PreviewTypeIcon(entry.Name), entry.Size + "    " + entry.Result, entry.IncompleteReason is not null || entry.FindingCount is > 0),
-                            Tag = entry, ToolTip = entry.Name + "\n" + entry.Result + (entry.IncompleteReason is null ? "" : "\n" + entry.IncompleteReason) });
+                        items.Add(new TreeViewItem { Header = PreviewTreeHeader(parts[i], PreviewTypeIcon(entry.Name), entry.Size + "    " + entry.Result, entry.Message is not null || entry.FindingCount is > 0),
+                            Tag = entry, ToolTip = entry.Name + "\n" + entry.Result + (entry.Message is null ? "" : "\n" + entry.Message) });
                         break;
                     }
                     prefix += "/" + parts[i];
@@ -154,7 +156,7 @@ internal sealed partial class MainWindow
                 if (node.Tag is not PreviewMember row) { node.IsExpanded = !node.IsExpanded; return; }
                 if (!row.HasPreview) { footer.Text = row.IncompleteReason ?? "当前格式无法预览。"; return; }
                 var child = (member is null ? "" : member + ".") + row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.IncompleteReason, child, row.Markers ?? matchedKeywords, row.Comments);
+                await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.Message, child, row.Markers ?? matchedKeywords, row.Comments);
             }
             var open = ActionButton("打开", OpenSelected);
             open.IsEnabled = false;
@@ -164,7 +166,7 @@ internal sealed partial class MainWindow
                 var row = node?.Tag as PreviewMember;
                 open.IsEnabled = node is not null && (row is null || row.HasPreview);
                 footer.Text = row is null ? warning ?? "" : row.Name + "    " + row.Size + "    " + row.Result +
-                    (row.IncompleteReason is null ? "" : "\n" + row.IncompleteReason);
+                    (row.Message is null ? "" : "\n" + row.Message);
             };
             tree.MouseDoubleClick += (_,e) =>
             {
@@ -183,9 +185,12 @@ internal sealed partial class MainWindow
             var markers = matchedKeywords ?? [];
             var original = await api.GetTextAsync(route + query);
             var text = new MarkedText(original, markers);
+            text.SetHighlight(false);
+            var keywordViews = new List<(MarkedText Text, FrameworkElement View)>();
             var content = new Grid();
             panel.Children.Add(content);
             content.Children.Add(text);
+            keywordViews.Add((text, text));
             void Show(FrameworkElement control)
             {
                 foreach (UIElement child in content.Children)
@@ -194,18 +199,19 @@ internal sealed partial class MainWindow
             if (comments is { Length: > 0 })
             {
                 var notes = new StackPanel();
+                var noteView = Scroll(notes);
                 foreach (var group in comments.GroupBy(hit => (hit.Location, hit.Note)))
                 {
                     notes.Children.Add(Label(group.Key.Location));
-                    notes.Children.Add(new MarkedText(group.Key.Note!, group.Select(hit => hit.Marker).Distinct().ToArray())
-                        { MaxHeight = 180 });
+                    var note = new MarkedText(group.Key.Note ?? "", group.Select(hit => hit.Marker).Distinct().ToArray())
+                        { MaxHeight = 180 };
+                    notes.Children.Add(note);
+                    keywordViews.Add((note, noteView));
                 }
-                var noteView = Scroll(notes);
                 noteView.Visibility = Visibility.Collapsed;
                 content.Children.Add(noteView);
                 var showNotes = ActionButton($"批注命中（{comments.Length}）", () => { Show(noteView); return Task.CompletedTask; });
                 showNotes.Style = (Style)FindResource("PrimaryButton");
-                dialog.Loaded += (_, _) => Show(noteView);
             }
             if(Path.GetExtension(name).ToLowerInvariant() is ".xlsx" or ".xls" or ".et" or ".ods" or ".csv" or ".tsv")
             {
@@ -260,33 +266,39 @@ internal sealed partial class MainWindow
             }
             ActionButton("查找下一个", Find);
             find.KeyDown += (_,e)=>{if(e.Key==System.Windows.Input.Key.Enter){_ = Find();e.Handled=true;}};
-            var highlight = new RichTextBox { IsReadOnly = true, IsDocumentEnabled = false,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brushes.White, Visibility = Visibility.Collapsed };
-            content.Children.Add(highlight);
-            Task Highlight(IEnumerable<string> words)
+            ActionButton("高亮检测关键词", () =>
             {
-                var (count,spans) = FindPreviewMatches(text.Text, words);
-                if (count == 0) { footer.Text = "未找到可高亮的文字。"; return Task.CompletedTask; }
-                var paragraph = new Paragraph { Margin = new Thickness(0) };
-                int offset = 0;
-                foreach (var span in spans)
-                {
-                    if (span.Start > offset) paragraph.Inlines.Add(new Run(text.Text[offset..span.Start]));
-                    paragraph.Inlines.Add(new Run(text.Text.Substring(span.Start,span.Length)) { Background = Brushes.Gold, Foreground = Brushes.Black });
-                    offset = span.Start + span.Length;
-                }
-                if (offset < text.Text.Length) paragraph.Inlines.Add(new Run(text.Text[offset..]));
-                highlight.Document = new FlowDocument(paragraph) { PagePadding = new Thickness(12) };
-                Show(highlight); highlight.ScrollToHome();
-                footer.Text = $"预览文字中共找到 {count} 处。" +
-                    (count > spans.Length ? $"为保持界面响应，仅高亮前 {spans.Length} 处。" : "已高亮全部匹配项。") +
-                    (warning is null ? "" : "\n" + warning);
+                foreach (var entry in keywordViews) entry.Text.SetHighlight(true);
+                Show(text);
+                var count = FindPreviewMatches(text.Text, markers).Count;
+                footer.Text = count == 0 ? "正文预览中未找到检测关键词，可查看批注命中。" :
+                    $"正文预览中共找到 {count} 处检测关键词。" +
+                    (count > text.HitCount ? $"仅显示前 {text.HitCount} 处。" : "");
+                if (warning is not null) footer.Text += "\n" + warning;
                 return Task.CompletedTask;
-            }
-            ActionButton("高亮全部", () => Highlight([find.Text]));
-            if (matchedKeywords is { Length: > 0 })
-                ActionButton("高亮检测关键词", () => Highlight(matchedKeywords));
-            ActionButton("原始文字", () => { Show(text); footer.Text = warning ?? ""; return Task.CompletedTask; });
+            }).IsEnabled = markers.Length > 0 || comments is { Length: > 0 };
+            int hitView = 0, hitIndex = 0;
+            ActionButton("跳转至关键词", () =>
+            {
+                for (int i = 0; i <= keywordViews.Count; i++)
+                {
+                    var entry = keywordViews[hitView];
+                    if (hitIndex < entry.Text.HitCount)
+                    {
+                        Show(entry.View);
+                        entry.Text.SetHighlight(true);
+                        entry.Text.BringIntoView();
+                        entry.Text.SelectHit(hitIndex++);
+                        footer.Text = $"当前{(ReferenceEquals(entry.Text, text) ? "正文" : "批注")}关键词 {hitIndex} / {entry.Text.HitCount}。";
+                        return Task.CompletedTask;
+                    }
+                    hitView = (hitView + 1) % keywordViews.Count;
+                    hitIndex = 0;
+                }
+                footer.Text = "当前文字预览中未找到可定位的检测关键词。";
+                return Task.CompletedTask;
+            }).IsEnabled = keywordViews.Any(entry => entry.Text.HitCount > 0);
+            ActionButton("原始文字", () => { text.SetHighlight(false); Show(text); footer.Text = warning ?? ""; return Task.CompletedTask; });
             if (pages > 0)
             {
                 int page = 1;
@@ -305,6 +317,21 @@ internal sealed partial class MainWindow
                 Button? previous = null, next = null;
                 ComboBox? pageSelect = null;
                 bool updatingPage = false;
+                ListBox? continuous = null;
+                bool continuousMode = false;
+                bool InContinuous() => continuous?.Visibility == Visibility.Visible;
+                int VisiblePage()
+                {
+                    if (!InContinuous()) return page;
+                    for (int i = 0; i < pages; i++)
+                    {
+                        if (continuous!.ItemContainerGenerator.ContainerFromIndex(i) is not ListBoxItem item ||
+                            !item.IsVisible || item.ActualHeight <= 0) continue;
+                        double top = item.TranslatePoint(new Point(0, 0), continuous).Y;
+                        if (top + item.ActualHeight > 0 && top < continuous.ActualHeight) return i + 1;
+                    }
+                    return page;
+                }
                 async Task<BitmapSource> ReadPage(int number,int width=0)
                 {
                     var bytes = await api.GetImageAsync(route + "/" + number + query);
@@ -315,38 +342,71 @@ internal sealed partial class MainWindow
                     bitmap.StreamSource = buffer; bitmap.EndInit(); bitmap.Freeze();
                     return bitmap;
                 }
-                async Task LoadPage(int number)
+                void UpdatePage(int number)
                 {
-                    var bitmap = await ReadPage(number);
-                    image.Source = bitmap; page = number;
+                    page = number;
                     indicator.Text = $"{page} / {pages} 页";
                     if (previous is not null) previous.IsEnabled = page > 1;
                     if (next is not null) next.IsEnabled = page < pages;
                     updatingPage=true;
                     try { if (pageSelect is not null) pageSelect.SelectedItem=page; }
                     finally { updatingPage=false; }
+                }
+                async Task LoadPage(int number, bool singlePage = false)
+                {
+                    if (continuousMode && !singlePage && continuous is not null)
+                    {
+                        Show(continuous);
+                        continuous.ScrollIntoView(number);
+                        UpdatePage(number);
+                        return;
+                    }
+                    image.Source = await ReadPage(number);
+                    continuousMode = false;
+                    UpdatePage(number);
                     Show(layout);
                     scroll.ScrollToTop();
                 }
                 previous = ActionButton("上一页", () => page > 1 ? LoadPage(page - 1) : Task.CompletedTask);
                 next = ActionButton("下一页", () => page < pages ? LoadPage(page + 1) : Task.CompletedTask);
                 tools.Children.Add(indicator);
-                ActionButton("查看页面", () => { Show(layout); return Task.CompletedTask; });
-                ActionButton("文字与批注", () => { Show(text); return Task.CompletedTask; });
-                void Zoom(double scale) { Show(layout); image.Width = Math.Clamp((double.IsNaN(image.Width) ? Math.Max(100,image.ActualWidth) : image.Width)*scale,100,12000); }
+                ActionButton("查看页面", () => LoadPage(VisiblePage(), singlePage: true));
+                double FitWidth() => Math.Max(100, (InContinuous() ? continuous!.ActualWidth :
+                    scroll.ViewportWidth > 0 ? scroll.ViewportWidth : dialog.ActualWidth - 48) - 30);
+                void AdjustView(Action change)
+                {
+                    int anchor = VisiblePage();
+                    if (continuousMode && continuous is not null) Show(continuous);
+                    else Show(layout);
+                    change();
+                    if (InContinuous())
+                    {
+                        continuous!.UpdateLayout();
+                        continuous.ScrollIntoView(anchor);
+                        UpdatePage(anchor);
+                    }
+                }
+                void Zoom(double scale) => AdjustView(() =>
+                    image.Width = Math.Clamp((double.IsNaN(image.Width) ? FitWidth() : image.Width) * scale, 100, 12000));
                 ActionButton("放大", () => { Zoom(1.25); return Task.CompletedTask; });
                 ActionButton("缩小", () => { Zoom(0.8); return Task.CompletedTask; });
                 var rotation = new RotateTransform(0);
                 image.LayoutTransform = rotation;
-                ActionButton("旋转", () => { Show(layout); rotation.Angle = (rotation.Angle+90)%360; return Task.CompletedTask; });
-                scroll.PreviewMouseWheel += (_,e) =>
+                ActionButton("旋转", () => { AdjustView(() => rotation.Angle = (rotation.Angle+90)%360); return Task.CompletedTask; });
+                void ZoomWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
                 {
                     if ((System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == 0) return;
                     Zoom(e.Delta>0?1.15:1/1.15); e.Handled = true;
-                };
-                ActionButton("原始大小", () => { Show(layout); if (image.Source is BitmapSource bitmap) image.Width = bitmap.PixelWidth; return Task.CompletedTask; });
-                ActionButton("适合窗口", () => { Show(layout); image.Width = Math.Max(100, scroll.ViewportWidth - 30); return Task.CompletedTask; });
-                dialog.Loaded += (_,_) => image.Width = Math.Max(100, scroll.ViewportWidth - 24);
+                }
+                scroll.PreviewMouseWheel += ZoomWheel;
+                ActionButton("原始大小", async () =>
+                {
+                    var bitmap = await ReadPage(VisiblePage());
+                    AdjustView(() => image.Width = bitmap.PixelWidth);
+                });
+                ActionButton("适合窗口", () => { AdjustView(() => image.Width = FitWidth()); return Task.CompletedTask; });
+                image.Width = Math.Max(100, dialog.Width - 80);
+                dialog.Loaded += (_,_) => image.Width = FitWidth();
                 if (pages > 1)
                 {
                     pageSelect = new ComboBox { Width = 72, ItemsSource = Enumerable.Range(1,pages), SelectedIndex = 0,
@@ -361,7 +421,8 @@ internal sealed partial class MainWindow
                     };
                     ActionButton("页面缩略图", async () =>
                     {
-                        Show(layout);
+                        if (InContinuous()) await LoadPage(VisiblePage(), singlePage: true);
+                        else Show(layout);
                         thumbnails.Visibility = thumbnails.Visibility == Visibility.Visible
                             ? Visibility.Collapsed : Visibility.Visible;
                         if (thumbnails.Visibility != Visibility.Visible) return;
@@ -379,7 +440,7 @@ internal sealed partial class MainWindow
                         busy=true;try{await LoadPage(number);}catch(Exception error){footer.Text=error.Message;}finally{busy=false;}
                     };
                     // Virtualized continuous view loads only realized pages.
-                    var continuous=new ListBox { ItemsSource=Enumerable.Range(1,pages), Background=new SolidColorBrush(Color.FromRgb(229, 234, 239)),
+                    continuous=new ListBox { ItemsSource=Enumerable.Range(1,pages), Background=new SolidColorBrush(Color.FromRgb(229, 234, 239)),
                         HorizontalContentAlignment=HorizontalAlignment.Center, SelectionMode=SelectionMode.Single };
                     ScrollViewer.SetCanContentScroll(continuous,true);
                     VirtualizingPanel.SetIsVirtualizing(continuous,true);
@@ -388,7 +449,8 @@ internal sealed partial class MainWindow
                     var imageFactory=new FrameworkElementFactory(typeof(Image));
                     imageFactory.SetValue(Image.StretchProperty,Stretch.Uniform);
                     imageFactory.SetValue(RenderOptions.BitmapScalingModeProperty, BitmapScalingMode.HighQuality);
-                    imageFactory.SetValue(FrameworkElement.WidthProperty,Math.Max(300,dialog.Width-100));
+                    imageFactory.SetBinding(FrameworkElement.WidthProperty, new System.Windows.Data.Binding(nameof(FrameworkElement.Width)) { Source = image });
+                    imageFactory.SetBinding(FrameworkElement.LayoutTransformProperty, new System.Windows.Data.Binding(nameof(FrameworkElement.LayoutTransform)) { Source = image });
                     imageFactory.SetValue(FrameworkElement.MinHeightProperty,100d);
                     imageFactory.SetValue(FrameworkElement.MarginProperty,new Thickness(0,10,0,10));
                     imageFactory.AddHandler(FrameworkElement.LoadedEvent,new RoutedEventHandler(async (sender,_) =>
@@ -400,9 +462,17 @@ internal sealed partial class MainWindow
                     }));
                     continuous.ItemTemplate=new DataTemplate {VisualTree=imageFactory};
                     content.Children.Add(continuous);
-                    ActionButton("连续滚动", () => { Show(continuous);continuous.ScrollIntoView(page);return Task.CompletedTask; });
+                    continuous.PreviewMouseWheel += ZoomWheel;
+                    continuous.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) =>
+                    {
+                        if (InContinuous()) UpdatePage(VisiblePage());
+                    }));
+                    ActionButton("连续滚动", () => { int anchor = page; continuousMode = true; Show(continuous); continuous.ScrollIntoView(anchor); UpdatePage(anchor); return Task.CompletedTask; });
+                    await LoadPage(1, singlePage: true);
+                    continuousMode = true;
+                    Show(continuous);
                 }
-                await LoadPage(1);
+                else await LoadPage(1);
             }
 
         }

@@ -32,8 +32,15 @@ authSubmit("setupForm",async()=>{const password=$("setupPassword").value,confirm
  if(password!==confirmPassword)throw Error("两次输入的密码不一致。");await api("/management/setup","POST",{password,confirmPassword});
  $("setupPassword").value="";$("setupConfirm").value="";await checkSetup();$("loginDescription").textContent="管理员已创建，请使用刚设置的密码登录。";$("loginPassword").focus()
 });
-authSubmit("loginForm",async()=>{const s=await api("/session","POST",{login:$("loginName").value.trim(),password:$("loginPassword").value});$("loginPassword").value="";
+authSubmit("loginForm",async()=>{const currentPassword=$("loginPassword").value;const s=await api("/session","POST",{login:$("loginName").value.trim(),password:currentPassword});$("loginPassword").value="";
  if(!s.roles.includes("Admin")){token=s.token;await api("/session","DELETE");token=null;throw Error("该账号没有系统管理权限。")}
+ if(s.mustChangePassword){
+  token=s.token;
+  const next=prompt("当前密码为初始密码，请设置新密码。");
+  const again=next===null?null:prompt("请再次输入新密码。");
+  if(!next||next!==again){await api("/session","DELETE");token=null;throw Error("请先设置新密码后再登录。")}
+  await api("/session/password","PUT",{currentPassword,newPassword:next});
+ }
  sessionStorage.setItem("fileexport.session",JSON.stringify(s));
  await openWorkspace(s,"dashboard");
 });

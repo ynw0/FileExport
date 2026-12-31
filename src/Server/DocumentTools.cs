@@ -40,7 +40,7 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
     };
 
     internal async Task<int> RenderAsync(string original, string extension, string previewDirectory,
-        Action<string,string> evidence, Action<string> incomplete, CancellationToken ct, ScanReport? report = null)
+        Action<string,string> evidence, Action<string> incomplete, CancellationToken ct, ScanReport? report = null, Action<string>? advisory = null)
     {
         string work = Path.Combine(previewDirectory, "work");
         Directory.CreateDirectory(work);
@@ -140,22 +140,73 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
             }
             int sequence = 0;
             var sync = new object();
-            async Task InspectImage(string path, string location, bool requireText, bool markPage = false)
+            int minimum = Options.OcrMinConfidence;
+            async Task<OcrReading> Recognize(string path, bool retry)
             {
                 var output = Path.Combine(work, $"ocr-{Interlocked.Increment(ref sequence)}");
+                await OcrSlots.WaitAsync(ct);
                 try
                 {
-                    await OcrSlots.WaitAsync(ct);
-                    try { await RunAsync("Ocr", [path, output, "-l", "chi_sim+eng", "tsv"], ct); }
-                    finally { OcrSlots.Release(); }
-                    string recognized = ReadOcr(output + ".tsv", Options.OcrMinConfidence, out bool uncertain, out var words);
-                    if (uncertain) lock (sync) incomplete($"{location}：部分文字识别置信度不足。");
-                    if (requireText && string.IsNullOrWhiteSpace(recognized))
-                        lock (sync) incomplete($"{location}：未取得可供核验的 OCR 文本。");
-                    if (!string.IsNullOrWhiteSpace(recognized))
+                    // 仅对质量明显不足或没有文字的图片复识一次，改用稀疏文字模式。
+                    await RunAsync("Ocr", retry
+                        ? [path, output, "-l", "chi_sim+eng", "--psm", "11", "tsv"]
+                        : [path, output, "-l", "chi_sim+eng", "tsv"], ct);
+                    return ReadOcr(output + ".tsv", minimum);
+                }
+                finally { OcrSlots.Release(); }
+            }
+            async Task InspectImage(string path, string location, bool markPage = false)
+            {
+                try
+                {
+                    var first = await Recognize(path, false);
+                    var best = first;
+                    OcrReading? other = null;
+                    bool retryFailed = false;
+                    if (first.Quality.NeedsRetry(minimum))
                     {
-                        lock (sync) evidence(recognized, location);
-                        if (markPage) MarkPage(path, recognized, words);
+                        try
+                        {
+                            var second = await Recognize(path, true);
+                            other = second;
+                            // 避免稀疏模式只识别出少量高置信度文字便掩盖原有质量问题。
+                            if (!second.Quality.Empty && (first.Quality.Empty ||
+                                (second.Text.Length * 2L >= first.Text.Length &&
+                                 second.Quality.LowRatio < first.Quality.LowRatio &&
+                                 second.Quality.Mean >= first.Quality.Mean)))
+                            { best = second; other = first; }
+                        }
+                        catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
+                        { retryFailed = true; }
+                    }
+                    if (best.Quality.Empty)
+                    {
+                        // OCR 成功退出但无文字，不等同于识别过程失败；不能断言图片确实没有文字。
+                        lock (sync) advisory?.Invoke($"{location}：未识别到文字，可能为无文字图片或空白页，请核对原页面。" +
+                            (retryFailed ? "补充识别未完成。" : ""));
+                        return;
+                    }
+                    if (best.Quality.Severe(minimum))
+                        lock (sync) incomplete($"{location}：OCR 识别质量明显不足（{best.Quality.LowTokens}/{best.Quality.Tokens} 个词低于阈值），请核对原页面。");
+                    else if (best.Quality.LowTokens > 0 || first.Quality.NeedsRetry(minimum))
+                        lock (sync) advisory?.Invoke($"{location}：OCR 识别质量提示，请人工核对原页面。" +
+                            (retryFailed ? "补充识别未完成。" : ""));
+
+                    lock (sync) evidence(best.Text, location);
+                    if (markPage) MarkPage(path, best.Text, best.Words);
+                    if (other is not null && other.Text != best.Text)
+                    {
+                        // 两次结果中识别出的关键词都应保留；只补充主结果中没有的关键词，
+                        // 避免把同一文字在两次识别中的命中简单累加。
+                        var mainHits = new FindingCollector(Options.Keywords);
+                        var extraHits = new FindingCollector(Options.Keywords);
+                        ContentInspection.AddMatches(best.Text, location, mainHits);
+                        ContentInspection.AddMatches(other.Text, location, extraHits);
+                        var known = mainHits.Select(hit => hit.Marker).ToHashSet(StringComparer.Ordinal);
+                        var extra = extraHits.Where(hit => !known.Contains(hit.Marker)).Select(hit => hit.Marker).Distinct().ToArray();
+                        foreach (var marker in extra)
+                            lock (sync) evidence(marker, location + "（补充识别）");
+                        if (markPage && extra.Length > 0) MarkPage(path, other.Text, other.Words);
                     }
                 }
                 catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
@@ -173,13 +224,13 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
                 (percent, detail) => report(start + (97 - start) * percent / 100, detail));
             await Parallel.ForEachAsync(Enumerable.Range(0, images.Length), parallel, async (page, _) =>
             {
-                await InspectImage(images[page], $"第 {page + 1} 页 OCR", IsImage(extension), markPage: true);
+                await InspectImage(images[page], $"第 {page + 1} 页 OCR", markPage: true);
                 await pages.For(page, $"第 {page + 1}/{images.Length} 页")(100, "");
             });
             await Parallel.ForEachAsync(Enumerable.Range(0, embeddedImages.Count), parallel, async (index, _) =>
             {
                 var item = embeddedImages[index];
-                await InspectImage(item.Path, $"Office 内嵌图片：{item.Location}", false);
+                await InspectImage(item.Path, $"Office 内嵌图片：{item.Location}");
                 await pages.For(images.Length + index, $"内嵌图片 {index + 1}/{embeddedImages.Count}")(100, "");
             });
             return images.Length;
@@ -383,27 +434,37 @@ internal sealed class DocumentTools(IConfiguration configuration, ScanOptions? o
         finally { File.Delete(marked); }
     }
 
-    private static string ReadOcr(string path, int minimumConfidence, out bool uncertain, out List<WordBox> words)
+    private sealed record OcrReading(string Text, List<WordBox> Words, OcrQuality Quality);
+
+    private static OcrReading ReadOcr(string path, int minimumConfidence)
     {
-        uncertain = false;
-        words = [];
+        var words = new List<WordBox>();
+        var scores = new List<double>();
         if (new FileInfo(path).Length > 4 * 1024 * 1024) throw new InvalidDataException("OCR 结果超限。");
         var text = new StringBuilder();
-        foreach (var line in File.ReadLines(path, Encoding.UTF8).Skip(1))
+        using var lines = File.ReadLines(path, Encoding.UTF8).GetEnumerator();
+        if (!lines.MoveNext() || !lines.Current.StartsWith("level\t", StringComparison.Ordinal))
+            throw new InvalidDataException("OCR 结果格式无效。");
+        while (lines.MoveNext())
         {
-            var fields = line.Split('\t', 12);
-            if (fields.Length != 12 || fields[11].Length == 0) continue;
-            if (!double.TryParse(fields[10], NumberStyles.Float, CultureInfo.InvariantCulture, out var confidence) ||
-                confidence < minimumConfidence)
-                uncertain = true;
-            // OCR 会将相邻中文拆分成多个词，连续拼接以覆盖跨词的密级标记。
+            var fields = lines.Current.Split('\t', 12);
+            if (fields.Length != 12)
+            {
+                if (string.IsNullOrWhiteSpace(lines.Current)) continue;
+                throw new InvalidDataException("OCR 结果格式无效。");
+            }
+            if (fields[0] != "5" || string.IsNullOrWhiteSpace(fields[11])) continue;
+            if (!double.TryParse(fields[10], NumberStyles.Float, CultureInfo.InvariantCulture, out var confidence))
+                throw new InvalidDataException("OCR 置信度格式无效。");
+            scores.Add(confidence);
+            // 低置信度文字仍参与关键词检测。
             var token = fields[11].Normalize(NormalizationForm.FormKC);
             if (int.TryParse(fields[6], out int x) && int.TryParse(fields[7], out int y) &&
                 int.TryParse(fields[8], out int width) && int.TryParse(fields[9], out int height))
                 words.Add(new(text.Length, text.Length + token.Length, x, y, width, height));
             text.Append(token);
         }
-        return text.ToString();
+        return new(text.ToString(), words, OcrQuality.Assess(scores, minimumConfidence));
     }
 
     private void InspectOffice(string source, string extension, string work, Action<string,string> evidence,

@@ -1,0 +1,29 @@
+# 检测容器：安装 LibreOffice、Poppler、Tesseract、中文字体和 Chromium。
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+COPY src/MediaPolicy/MediaPolicy.csproj src/MediaPolicy/
+COPY src/Server/Server.csproj src/Server/
+COPY src/Diagnostics/ src/Diagnostics/
+RUN dotnet restore src/Server/Server.csproj -r linux-x64
+COPY src/MediaPolicy/ src/MediaPolicy/
+COPY src/Server/ src/Server/
+RUN dotnet publish src/Server/Server.csproj -c Release -r linux-x64 --self-contained true -o /out
+
+FROM ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates curl openssl libicu74 libssl3t64 libatomic1 tzdata \
+        libreoffice-writer libreoffice-calc libreoffice-impress \
+        poppler-utils tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \
+        fonts-noto-cjk fonts-wqy-microhei fontconfig \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home /opt/file-export --shell /usr/sbin/nologin --no-log-init fileexport
+COPY --from=build /out /opt/file-export/server
+COPY deploy/docker/scan/entrypoint.sh /entrypoint.sh
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/file-export/server/Tools/Browser
+RUN chmod +x /entrypoint.sh /opt/file-export/server/Server /opt/file-export/server/.playwright/node/linux-x64/node \
+    && mkdir -p /opt/file-export/server/Tools/Browser /var/lib/file-export/library \
+    && /opt/file-export/server/.playwright/node/linux-x64/node /opt/file-export/server/.playwright/package/cli.js install --with-deps chromium --only-shell \
+    && chown -R fileexport:fileexport /opt/file-export /var/lib/file-export
+WORKDIR /opt/file-export/server
+USER fileexport
+ENTRYPOINT ["/entrypoint.sh"]

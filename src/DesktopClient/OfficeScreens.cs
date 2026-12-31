@@ -179,6 +179,21 @@ internal sealed partial class MainWindow
             var reviewers = await api.GetAsync<Reviewer[]>("requests/reviewers");
             var reviewer = new ComboBox { ItemsSource = reviewers, DisplayMemberPath = "DisplayName", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
                 SelectedItem = reviewers.FirstOrDefault(r => r.Login == original?.Reviewer) ?? (reviewers.Length == 1 ? reviewers[0] : null) };
+            // 打开申请页期间刷新审批人在线状态。
+            var reviewerClock = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            reviewerClock.Tick += async (_, _) =>
+            {
+                try
+                {
+                    var latest = await api.GetAsync<Reviewer[]>("requests/reviewers");
+                    var selectedId = (reviewer.SelectedItem as Reviewer)?.Id;
+                    reviewer.ItemsSource = latest;
+                    reviewer.SelectedItem = latest.FirstOrDefault(item => item.Id == selectedId) ?? reviewer.SelectedItem;
+                }
+                catch (Exception error) when (error is IOException or System.Net.Http.HttpRequestException or TaskCanceledException)
+                { ClientDiagnostics.Write("审批人状态刷新失败", error.GetType().Name); }
+            };
+            reviewerClock.Start();
             var recipient = new TextBox { Text = original?.Recipient ?? "", MaxLength = 256 };
             var purpose = new TextBox { Text = original?.Purpose ?? "", MaxLength = 2000, MinHeight = 96, AcceptsReturn = true,
                 VerticalContentAlignment = VerticalAlignment.Top, VerticalAlignment = VerticalAlignment.Stretch,
@@ -248,6 +263,7 @@ internal sealed partial class MainWindow
             host.Children.Add(editorCard);
             void CloseEditor()
             {
+                reviewerClock.Stop();
                 addToEditor = null;
                 host.Children.Remove(editorCard);
                 dashboard.Visibility = Visibility.Visible;

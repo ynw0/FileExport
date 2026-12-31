@@ -19,12 +19,15 @@ internal sealed class RequestStore(NpgsqlDataSource database, RequestFiles files
         if (!actor.Has("Applicant")) return Results.StatusCode(403);
         await using var connection = await database.OpenConnectionAsync(ct);
         await using var command = connection.Command(null, """
-            SELECT u.id,u.login,COALESCE(u.full_name,u.login) FROM app_user u JOIN user_role r ON r.user_id=u.id
+            SELECT u.id,u.login,COALESCE(u.full_name,u.login),
+                u.last_seen_at IS NOT NULL AND u.last_seen_at > clock_timestamp()-interval '60 seconds'
+            FROM app_user u JOIN user_role r ON r.user_id=u.id
             WHERE u.enabled AND r.role='Approver' ORDER BY u.login
             """);
         var result = new List<Reviewer>();
         await using var reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct)) result.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2)));
+        while (await reader.ReadAsync(ct))
+            result.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), reader.GetBoolean(3)));
         return Results.Ok(result);
     }
 

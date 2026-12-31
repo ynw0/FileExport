@@ -15,6 +15,7 @@ internal sealed class Gateway(Uri address) : IDisposable
     private readonly HttpClient http = new(ClientSite.Handler(address))
         { BaseAddress = address, Timeout = Timeout.InfiniteTimeSpan };
 
+    internal Uri ServerAddress => http.BaseAddress!;
     internal string? Token { get; set; }
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly SemaphoreSlim StationGate = new(1, 1);
@@ -179,7 +180,7 @@ internal sealed class Gateway(Uri address) : IDisposable
                 429 => "操作过于频繁，请稍后再试。",
                 _ => $"服务器返回 HTTP {(int)response.StatusCode}。"
             };
-            if ((int)response.StatusCode == 400)
+            if ((int)response.StatusCode is 400 or 403)
             {
                 try { reason = await response.Content.ReadFromJsonAsync<string>(Json) ?? reason; }
                 catch (JsonException) { }
@@ -192,10 +193,10 @@ internal sealed class Gateway(Uri address) : IDisposable
     public void Dispose() => http.Dispose();
 }
 
-internal sealed record Session(string Token, string Login, string[] Roles);
-internal sealed record Reviewer(Guid Id, string Login, string FullName)
+internal sealed record Session(string Token, string Login, string[] Roles, bool MustChangePassword = false);
+internal sealed record Reviewer(Guid Id, string Login, string FullName, bool Online = false)
 {
-    public string DisplayName => Login == FullName ? Login : $"{FullName}（{Login}）";
+    public string DisplayName => (Login == FullName ? Login : $"{FullName}（{Login}）") + (Online ? "  · 在线" : "  · 离线");
 }
 internal sealed record FileRow(Guid Id, string Name, long Length, string ScanStatus, string? ScanMessage, string? Findings, int PreviewPages, bool HasPreview = false, int Progress = 0, string? ProgressDetail = null)
 {
@@ -214,7 +215,7 @@ internal sealed record FileRow(Guid Id, string Name, long Length, string ScanSta
             if (Matches.Any(m => m.Note is not null || m.Location.Contains("批注"))) summary = "批注命中 · " + summary;
             if (Matches.Any(m => m.Location == "文件名")) summary = "文件名命中 · " + summary;
             if (ScanStatus == "Incomplete") return Matches.Length == 0 ? "检测不完整" : summary + " · 检测不完整";
-            return summary;
+            return string.IsNullOrWhiteSpace(ScanMessage) ? summary : summary + " · OCR 质量提示";
         }
     }
 }
@@ -225,7 +226,7 @@ internal sealed record RequestRow(Guid Id, string Requester, string Reviewer, st
     public string FileCount => $"{Files.Length} 个";
     public string TotalSize { get { long size=Files.Sum(file=>file.Length); return size<1024?$"{size} B":size<1048576?$"{size/1024d:0.##} KiB":$"{size/1048576d:0.##} MiB"; } }
     public string DisplayState => Status=="Approved"?"审批通过":State;
-    public string ScanSummary => Files.Length==0?"未添加文件":Files.Any(file=>file.ScanStatus=="Pending")?(Status=="Scanning"?"检测中":"待检测"):Files.Any(file=>file.ScanStatus=="Incomplete")?"检测不完整":"检测完成";
+    public string ScanSummary => Files.Length==0?"未添加文件":Files.Any(file=>file.ScanStatus=="Pending")?(Status=="Scanning"?"检测中":"待检测"):Files.Any(file=>file.ScanStatus=="Incomplete")?"检测不完整":Files.Any(file=>!string.IsNullOrWhiteSpace(file.ScanMessage))?"检测完成 · 有质量提示":"检测完成";
     public string State => Status switch
     {
         "Draft" => "草稿", "Scanning" => "检测中", "Review" => "待审批",

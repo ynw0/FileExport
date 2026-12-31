@@ -49,8 +49,9 @@ internal static class Provisioning
             }
             Console.WriteLine();
         }
-        if (secret.Length is < 12 or > 256)
-            throw new ArgumentException("口令长度须为 12 至 256 个字符。");
+        // 与 PasswordPolicy 一致：不要求复杂度和最短长度，但不能为空，最多 256 个字符。
+        if (!PasswordPolicy.IsValid(secret.ToString()))
+            throw new ArgumentException("密码不能为空，最多 256 个字符。");
 
         // 账号与角色在同一条语句中建立，已有账号不能被隐式覆盖或提权。
         await using var create = database.CreateCommand("""

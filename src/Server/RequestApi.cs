@@ -24,6 +24,8 @@ internal static class RequestApi
     {
         app.MapPost("/session", (LoginRequest input, Sessions sessions, CancellationToken ct) => sessions.LoginAsync(input, ct))
             .RequireRateLimiting("credentials");
+        app.MapPut("/session/password", (HttpContext http, PasswordChange input, Sessions sessions, CancellationToken ct) =>
+            sessions.ChangePasswordAsync(http, input, ct));
         app.MapDelete("/session", (HttpContext http, Sessions sessions) => sessions.RevokeAsync(http));
         var requests = UserRoutes(app, "/requests");
         requests.MapGet("/scan-health", (HttpContext http, RequestStore store, CancellationToken ct) =>
@@ -70,7 +72,7 @@ internal static class RequestApi
 
 internal sealed record NewRequest(Guid Id, Guid ReviewerId, string Recipient, string Purpose, Guid? SupersedesId);
 internal sealed record ReviewDecision(bool Approve, string Message);
-internal sealed record Reviewer(Guid Id, string Login, string FullName);
+internal sealed record Reviewer(Guid Id, string Login, string FullName, bool Online);
 internal sealed record RequestView(Guid Id, string Requester, string Reviewer, string Recipient, string Purpose,
     string Status, string? Decision, DateTime CreatedAt, IReadOnlyList<RequestFileView> Files,
     Guid? SupersedesId, DateTime? CancelRequestedAt, string Number, string? Signer, DateTime? DecidedAt);

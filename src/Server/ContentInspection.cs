@@ -9,7 +9,7 @@ using UglyToad.PdfPig.Tokens;
 namespace FileExport.Server;
 
 internal sealed record Finding(string Marker, string Location, int Offset, string? Note = null);
-internal sealed record Inspection(string Preview, IReadOnlyList<Finding> Findings, string? IncompleteReason, int Pages = 0, bool HasArchive = false);
+internal sealed record Inspection(string Preview, IReadOnlyList<Finding> Findings, string? IncompleteReason, int Pages = 0, bool HasArchive = false, string? Advisory = null);
 
 internal static class ContentInspection
 {
@@ -41,6 +41,8 @@ internal static class ContentInspection
             int pages = 0;
             string? incomplete = null;
             void MarkIncomplete(string reason) => incomplete ??= reason;
+            var advisories = new List<string>();
+            void AddAdvisory(string reason) => advisories.Add(reason);
             switch (extension)
             {
                 case ".html":
@@ -49,7 +51,7 @@ internal static class ContentInspection
                     if (tools.CanRender(extension))
                     {
                         try { pages=await tools.RenderAsync(source,extension,previewDirectory,
-                            (content,location)=>Append(content,location,preview,evidence),MarkIncomplete,ct,report); }
+                            (content,location)=>Append(content,location,preview,evidence),MarkIncomplete,ct,report,AddAdvisory); }
                         catch(Exception error) when(error is not OutOfMemoryException && !ct.IsCancellationRequested)
                         { MarkIncomplete("网页排版渲染未完成，仍可查看提取的文字。"); }
                     }
@@ -133,11 +135,11 @@ internal static class ContentInspection
                     if (!tools.CanRender(extension))
                         return new(preview.ToString(), evidence, "当前部署缺少该格式的完整扫描和预览能力。");
                     pages = await tools.RenderAsync(source, extension, previewDirectory,
-                        (content, location) => Append(content, location, preview, evidence), MarkIncomplete, ct, report);
+                        (content, location) => Append(content, location, preview, evidence), MarkIncomplete, ct, report, AddAdvisory);
                     break;
             }
 
-            return new(preview.ToString(), evidence, incomplete, pages);
+            return new(preview.ToString(), evidence, incomplete, pages, Advisory: SummarizeAdvisories(advisories));
         }
         catch (InvalidDataException error) { return new(preview.ToString(), evidence, error.Message); }
         catch (Exception error) when (error is not OutOfMemoryException && !ct.IsCancellationRequested)
@@ -148,6 +150,14 @@ internal static class ContentInspection
         {
             if (report is not null) await report(100, "");
         }
+    }
+
+    internal static string? SummarizeAdvisories(IReadOnlyList<string> messages)
+    {
+        if (messages.Count == 0) return null;
+        const int limit = 12;
+        return string.Join("\n", messages.OrderBy(message => message, StringComparer.Ordinal).Take(limit)) +
+            (messages.Count > limit ? $"\n另有 {messages.Count - limit} 项 OCR 质量提示，请核对原文件。" : "");
     }
 
     private static void InspectPdfForm(PdfDocument document, Action<string,string> evidence)

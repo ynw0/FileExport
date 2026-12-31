@@ -63,13 +63,15 @@ internal static class AccountApi
         }
         // A blank password sets the initial default only when inserting a new account.
         // For an existing account the stored password hash is left unchanged.
+        var initialPassword = PasswordPolicy.ForNewAccount(input.Password) == PasswordPolicy.DefaultUserPassword;
         await using var save = connection.Command(tx, """
-            INSERT INTO app_user(id,login,password_hash,enabled,full_name) VALUES ($1,$2,$3,$4,NULLIF($5,''))
+            INSERT INTO app_user(id,login,password_hash,enabled,full_name,must_change_password) VALUES ($1,$2,$3,$4,NULLIF($5,''),$7)
             ON CONFLICT(login) DO UPDATE SET
                 full_name=excluded.full_name,password_hash=CASE WHEN $6 THEN excluded.password_hash ELSE app_user.password_hash END,
-                enabled=excluded.enabled
+                enabled=excluded.enabled,
+                must_change_password=CASE WHEN $6 THEN excluded.must_change_password ELSE app_user.must_change_password END
             RETURNING id
-            """, Guid.NewGuid(), input.Login, hash, input.Enabled, input.FullName?.Trim() ?? "", input.Password.Length > 0);
+            """, Guid.NewGuid(), input.Login, hash, input.Enabled, input.FullName?.Trim() ?? "", input.Password.Length > 0, initialPassword);
         var target = (Guid)(await save.ExecuteScalarAsync(ct))!;
         await AssignRolesAsync(connection, tx, target, input.Roles, admin.Id, input.Enabled, ct);
         await tx.CommitAsync(ct);
@@ -116,11 +118,12 @@ internal static class AccountApi
                 results.Add(new(row.Row, row.Login, "Skipped", "账号已存在或为系统管理员，未修改。"));
                 continue;
             }
-            var hash = passwords.HashPassword(row.Login, PasswordPolicy.ForNewAccount(row.Password));
+            var assigned = PasswordPolicy.ForNewAccount(row.Password);
+            var hash = passwords.HashPassword(row.Login, assigned);
             await using var insert = connection.Command(tx, """
-                INSERT INTO app_user(id,login,password_hash,enabled,full_name) VALUES ($1,$2,$3,$4,NULLIF($5,''))
+                INSERT INTO app_user(id,login,password_hash,enabled,full_name,must_change_password) VALUES ($1,$2,$3,$4,NULLIF($5,''),$6)
                 ON CONFLICT(login) DO NOTHING RETURNING id
-                """, Guid.NewGuid(), row.Login, hash, row.Enabled, row.FullName);
+                """, Guid.NewGuid(), row.Login, hash, row.Enabled, row.FullName, assigned == PasswordPolicy.DefaultUserPassword);
             if (await insert.ExecuteScalarAsync(ct) is not Guid target)
             {
                 results.Add(new(row.Row, row.Login, "Skipped", "账号已存在，未修改。"));

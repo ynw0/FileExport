@@ -189,6 +189,21 @@ internal static class DeviceDiscovery
         };
     }
 
+    // Read the USB parent node's persisted arrival/removal timestamps, not disk child or
+    // application interface notifications. Missing properties never imply a return.
+    internal static DateTime? ConnectionDate(uint devNode, uint property)
+    {
+        var key = new DevicePropertyKey { Format = new Guid("83da6326-97a6-4088-9453-a1923f573b29"), Id = property };
+        var bytes = new byte[8];
+        uint size = (uint)bytes.Length;
+        if (CM_Get_DevNode_PropertyW(devNode, ref key, out var type, bytes, ref size, 0) != 0 ||
+            type != 0x10 || size != bytes.Length) return null; // DEVPROP_TYPE_FILETIME
+        long value = System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(bytes);
+        if (value <= 0) return null;
+        try { return DateTime.FromFileTimeUtc(value); }
+        catch (ArgumentOutOfRangeException) { return null; }
+    }
+
     internal static bool TryEject(uint devNode, bool retryBusy)
     {
         // 用系统安全弹出接口，拒绝或占用时保留原任务并等待重试。
@@ -281,6 +296,13 @@ internal static class DeviceDiscovery
             throw new IOException("无法读取专用设备的二进制安全描述符。");
         return new RawSecurityDescriptor(bytes[..(int)size], 0);
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DevicePropertyKey { public Guid Format; public uint Id; }
+
+    [DllImport("cfgmgr32.dll", ExactSpelling = true)]
+    private static extern uint CM_Get_DevNode_PropertyW(uint node, ref DevicePropertyKey property,
+        out uint type, [Out] byte[] buffer, ref uint size, uint flags);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct InterfaceData { public int Size; public Guid InterfaceClassGuid; public uint Flags; public nint Reserved; }

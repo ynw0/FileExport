@@ -259,7 +259,7 @@ internal sealed class BindingStore(NpgsqlDataSource database)
             "SELECT device_instance,disk_instance FROM export_device WHERE enabled ORDER BY registered_at");
         var items = new List<ExportDevicePolicy>();
         await using var reader = await devices.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct)) items.Add(new(reader.GetString(0),reader.IsDBNull(1) ? null : reader.GetString(1)));
+        while (await reader.ReadAsync(ct)) items.Add(new(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
         return http.Request.Query["includeDisks"] == "true" ? Results.Ok(items) : Results.Ok(items.Select(item => item.Instance));
     }
 

@@ -86,7 +86,7 @@ internal sealed partial class StationCoordinator
                 var current = await OperatingBindingAsync(null, ct);
                 if (current is null) return "输出机未绑定专用 U 盘。";
                 if (current.Binding.State == MediaState.CheckedOut && current.Binding.CheckoutId is Guid job &&
-                    bridge.PendingEject(job) is string attachment)
+                    bridge.PendingEject(job, current.Binding.DeviceInstanceId) is string attachment)
                 {
                     var retry = new Journal(job, current, attachment, "EjectPending");
                     Save(retry);
@@ -123,7 +123,7 @@ internal sealed partial class StationCoordinator
                     if (current.Binding.State == MediaState.Cleaning) return Status("归还清理中，正在确认清理结果。", current);
                     if (current.Binding.State == MediaState.NeedsReview) return Status("介质待核对，请联系管理员。", current);
                     if (current.Binding.State == MediaState.CheckedOut && current.Binding.CheckoutId is Guid job &&
-                        bridge.PendingEject(job) is not null)
+                        bridge.PendingEject(job, current.Binding.DeviceInstanceId) is not null)
                         return Status("文件已导出，等待安全弹出。可重试弹出或使用 Windows 安全删除硬件。", current);
                     var detected = await bridge.ExecuteAsync(new("Observe", current.Binding.CheckoutId,
                         current.Binding.DeviceInstanceId), ct);
@@ -131,12 +131,15 @@ internal sealed partial class StationCoordinator
                     if (decision == InsertionDecision.AwaitApprovedClaim)
                         return Status(detected.InitializedEmpty && detected.FileSystem == current.FileSystem
                             ? "绑定盘已就绪。" : "绑定盘已插入，当前不能领取文件，可以安全弹出。", current);
-                    return Status(current.Binding.State==MediaState.CheckedOut ? "U 盘已借出，等待归还清理。" :
-                        "请插入已绑定的可用 U 盘。", current);
+                    if (decision == InsertionDecision.RequestReturnCleaning)
+                        return Status("已识别归还的 U 盘，正在等待后台清理，请勿拔出。", current, "准备清理");
+                    if (current.Binding.State == MediaState.CheckedOut)
+                        return Status("U 盘已借出，尚未确认本次归还，请稍候或查看输出服务日志。", current, "等待归还确认");
+                    return Status("请插入已绑定的可用 U 盘。", current);
                 }
                 finally
                 {
-                    if (current.Binding.State == MediaState.Available) bridge.ReleaseIdleHandle();
+                    bridge.ReleaseIdleHandle();
                 }
             }
 
@@ -234,28 +237,53 @@ internal sealed partial class StationCoordinator
                 return;
             }
             await ConfigureArrivalsAsync(ct);
-            var current = await OperatingBindingAsync(MediaState.CheckedOut, ct, connectedOnly: true);
-            if (current?.Binding.CheckoutId is not Guid job || current.Binding.State != MediaState.CheckedOut) return;
-            var connected = await bridge.ExecuteAsync(new("Observe", job, current.Binding.DeviceInstanceId), ct);
-            if (MediaInsertionPolicy.Evaluate(station, current.Binding, connected.Observation)
-                != InsertionDecision.RequestReturnCleaning || string.IsNullOrWhiteSpace(connected.Attachment)) return;
-
-            var pending = new Journal(job, current, connected.Attachment, "StartingReturn");
-            cleaning = new(current, "归还清理中，正在确认归还记录。");
-            Save(pending);
-            var input = ReturnData(pending, "Begin");
-            using var begin = await api.PostAsJsonAsync($"{StationPath}/returns/{job:D}", input, ct);
-            if (!begin.IsSuccessStatusCode)
+            foreach (var disk in bridge.ConnectedExportDisks())
             {
-                if ((int)begin.StatusCode < 500) Finish(pending);
-                begin.EnsureSuccessStatusCode();
+                var current = await CurrentForDeviceAsync(disk.InstanceId, disk.Serial, ct);
+                if (current?.Binding.CheckoutId is not Guid job || current.Binding.State != MediaState.CheckedOut) continue;
+                BridgeReply connected;
+                try { connected = await bridge.ExecuteAsync(new("Observe", job, current.Binding.DeviceInstanceId), ct); }
+                catch (Exception error) when (!ct.IsCancellationRequested && error is
+                    (IOException or InvalidDataException or InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException))
+                {
+                    logger.LogWarning("专用盘归还核验未完成：{Reason}", error.Message);
+                    bridge.ReleaseIdleHandle();
+                    continue;
+                }
+                if (MediaInsertionPolicy.Evaluate(station, current.Binding, connected.Observation)
+                    != InsertionDecision.RequestReturnCleaning || string.IsNullOrWhiteSpace(connected.Attachment))
+                {
+                    bridge.ReleaseIdleHandle();
+                    continue;
+                }
+
+                var pending = new Journal(job, current, connected.Attachment, "StartingReturn");
+                logger.LogInformation("已核验归还专用盘身份及借出周期 {Job}，正在请求清理授权。", job);
+                cleaning = new(current, "归还清理中，正在确认归还记录。");
+                Save(pending);
+                var input = ReturnData(pending, "Begin");
+                using var begin = await api.PostAsJsonAsync($"{StationPath}/returns/{job:D}", input, ct);
+                if (begin.StatusCode == HttpStatusCode.Conflict || begin.StatusCode == HttpStatusCode.NotFound)
+                {
+                    Finish(pending);
+                    cleaning = null;
+                    bridge.ReleaseIdleHandle();
+                    continue;
+                }
+                if (!begin.IsSuccessStatusCode)
+                {
+                    if ((int)begin.StatusCode < 500) Finish(pending);
+                    begin.EnsureSuccessStatusCode();
+                }
+                Save(pending with { Phase = "Cleaning" });
+                await bridge.ExecuteAsync(Operation(pending, "Clean"), ct,
+                    (_, detail) => cleaning = new(current, $"归还清理中，{detail}。请勿拔出 U 盘。"));
+                cleaning = new(current, "归还清理中，正在提交清理结果。");
+                Save(pending with { Phase = "Cleaned" });
+                await RecoverAsync(ct);
+                cleaning = null;
+                bridge.ReleaseIdleHandle();
             }
-            Save(pending with { Phase = "Cleaning" });
-            await bridge.ExecuteAsync(Operation(pending, "Clean"), ct,
-                (_, detail) => cleaning = new(current, $"归还清理中，{detail}。请勿拔出 U 盘。"));
-            cleaning = new(current, "归还清理中，正在提交清理结果。");
-            Save(pending with { Phase = "Cleaned" });
-            await RecoverAsync(ct);
         }
         finally
         {

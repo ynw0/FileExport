@@ -7,7 +7,7 @@ using SharpCompress.Archives.Tar;
 namespace FileExport.Server;
 
 internal sealed record ArchiveMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
-    bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null, Finding[]? Comments = null);
+    bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null, Finding[]? Comments = null, string? Advisory = null);
 
 internal sealed class ArchiveBudget(ScanOptions options)
 {
@@ -32,6 +32,7 @@ internal static class ArchivePreview
         Directory.CreateDirectory(directory);
         var members = new List<ArchiveMember>();
         string? incomplete = null;
+        var advisories = new List<string>();
         var pending = new List<Task<(int Id, Inspection Result)>>();
         async Task FinishBatch()
         {
@@ -48,13 +49,15 @@ internal static class ArchivePreview
                     evidence.Add(finding with { Location = member.Name + " / " + finding.Location });
                 }
                 if (result.IncompleteReason is not null) incomplete ??= $"{member.Name}：{result.IncompleteReason}";
+                if (result.Advisory is not null) advisories.Add($"{member.Name}：{result.Advisory}");
                 members[id] = member with
                 {
                     HasPreview = result.IncompleteReason is null || result.Pages > 0 || result.HasArchive || result.Preview.Length > 0,
                     IsArchive = result.HasArchive, Pages = result.Pages, IncompleteReason = result.IncompleteReason,
                     FindingCount = result.Findings.Count,
                     Markers = result.Findings.Where(f => f.Location != "文件名" && f.Note is null).Select(f => f.Marker).Distinct().ToArray(),
-                    Comments = result.Findings.Where(f => f.Note is not null).ToArray()
+                    Comments = result.Findings.Where(f => f.Note is not null).ToArray(),
+                    Advisory = result.Advisory
                 };
             }
         }
@@ -130,10 +133,11 @@ internal static class ArchivePreview
                     }
                     members.Add(new(0, entryName, length, false, hasPreview, result.HasArchive, result.Pages, result.IncompleteReason, result.Findings.Count,
                         result.Findings.Where(f => f.Location != "文件名" && f.Note is null).Select(f => f.Marker).Distinct().ToArray(),
-                        result.Findings.Where(f => f.Note is not null).ToArray()));
+                        result.Findings.Where(f => f.Note is not null).ToArray(), result.Advisory));
                     if (result.IncompleteReason is not null) incomplete = $"{entryName}：{result.IncompleteReason}";
                     await File.WriteAllTextAsync(CatalogPath(directory), JsonSerializer.Serialize(members), ct);
-                    return new(entryName, evidence, incomplete, 0, true);
+                    return new(entryName, evidence, incomplete, 0, true,
+                        result.Advisory is null ? null : $"{entryName}：{result.Advisory}");
                 }
             }
             int archiveFiles;
@@ -216,7 +220,7 @@ internal static class ArchivePreview
         await File.WriteAllTextAsync(CatalogPath(directory), JsonSerializer.Serialize(members), ct);
         string summary = string.Join("\n", members.Select(m => m.Name + (m.IsDirectory ? "（目录）" : $"（{m.Length:N0} 字节）") +
             (m.IncompleteReason is null ? "" : "：" + m.IncompleteReason)));
-        return new(summary, evidence, incomplete, 0, true);
+        return new(summary, evidence, incomplete, 0, true, ContentInspection.SummarizeAdvisories(advisories));
     }
 
     // Read the optional RFC 1952 original filename, not a filesystem path.

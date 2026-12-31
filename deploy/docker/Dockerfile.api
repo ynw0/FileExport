@@ -1,0 +1,24 @@
+# API 容器：Ubuntu 24.04 上运行自包含服务端。
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+COPY src/MediaPolicy/MediaPolicy.csproj src/MediaPolicy/
+COPY src/Server/Server.csproj src/Server/
+COPY src/Diagnostics/ src/Diagnostics/
+RUN dotnet restore src/Server/Server.csproj -r linux-x64
+COPY src/MediaPolicy/ src/MediaPolicy/
+COPY src/Server/ src/Server/
+RUN dotnet publish src/Server/Server.csproj -c Release -r linux-x64 --self-contained true -o /out
+
+FROM ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates curl openssl libicu74 libssl3t64 tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --home /opt/file-export --shell /usr/sbin/nologin --no-log-init fileexport
+COPY --from=build /out /opt/file-export/server
+COPY deploy/docker/api/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh /opt/file-export/server/Server \
+    && mkdir -p /opt/file-export/server/Downloads /var/lib/file-export/library /certs \
+    && chown -R fileexport:fileexport /opt/file-export /var/lib/file-export
+WORKDIR /opt/file-export/server
+EXPOSE 7443
+ENTRYPOINT ["/entrypoint.sh"]

@@ -56,8 +56,7 @@ if (args.FirstOrDefault() == "scan")
     return;
 }
 
-using var httpsCertificate = builder.Configuration["WindowsHttpsCertificateThumbprint"] is { Length: > 0 } thumbprint
-    ? LoadMachineCertificate(thumbprint) : null;
+using var httpsCertificate = LoadHttpsCertificate(builder.Configuration);
 builder.WebHost.ConfigureKestrel(options =>
 {
     options.Limits.MaxRequestBodySize = 50L * 1024 * 1024;
@@ -127,6 +126,19 @@ NotificationApi.Map(app);
 MediaAdministration.Map(app);
 app.Lifetime.ApplicationStarted.Register(() => app.Logger.LogInformation("FileExport API started."));
 await app.RunAsync();
+
+// Windows 从本机证书库按指纹加载；Linux 与容器使用 Kestrel 配置的证书文件。
+static X509Certificate2? LoadHttpsCertificate(IConfiguration configuration)
+{
+    if (configuration["WindowsHttpsCertificateThumbprint"] is { Length: > 0 } thumbprint)
+        return LoadMachineCertificate(thumbprint);
+    var path = configuration["Kestrel:Endpoints:Https:Certificate:Path"];
+    if (string.IsNullOrWhiteSpace(path)) return null;
+    var password = configuration["Kestrel:Endpoints:Https:Certificate:Password"];
+    return string.IsNullOrEmpty(password)
+        ? X509CertificateLoader.LoadPkcs12FromFile(path, null)
+        : X509CertificateLoader.LoadPkcs12FromFile(path, password);
+}
 
 static X509Certificate2 LoadMachineCertificate(string thumbprint)
 {

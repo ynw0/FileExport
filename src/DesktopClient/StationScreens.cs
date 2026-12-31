@@ -402,8 +402,8 @@ internal sealed partial class MainWindow
         var currentGroup = new GroupBox { Header = "当前绑定介质", Foreground = Brush("Ink"), BorderBrush = Brush("Line"),
             Padding = new Thickness(10), Margin = new Thickness(0, 8, 0, 14),
             Content = Form(current, bindingState) };
-        var recoveryGroup = new GroupBox { Header = "维护与诊断", Foreground = Brush("Ink"), BorderBrush = Brush("Line"), Padding = new Thickness(8),
-            Content = Form(Row(Button("取消未完成的介质配置", CancelPreparation), Button("打开客户端日志", OpenClientLogs))) };
+        var recoveryGroup = new GroupBox { Header = "维护", Foreground = Brush("Ink"), BorderBrush = Brush("Line"), Padding = new Thickness(8),
+            Content = Form(Row(Button("取消未完成的介质配置", CancelPreparation))) };
         safeEjectButton=Button("安全弹出 U 盘",async()=>
         {
             status.Text = await EjectWithNoticeAsync();

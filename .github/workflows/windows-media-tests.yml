@@ -1,7 +1,7 @@
 name: Windows build, media tests and test installer
 on:
   push:
-    branches: [main, universal-usb, winusb-multifs]
+    branches: [main, universal-usb, winusb-multifs, cursor/cloud-agent-1798446134284-0d27a]
   pull_request:
     branches: [main]
   workflow_dispatch:

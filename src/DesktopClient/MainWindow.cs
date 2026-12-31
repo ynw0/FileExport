@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 
@@ -32,6 +31,8 @@ internal sealed partial class MainWindow : Window
     private readonly System.Windows.Threading.DispatcherTimer alerts = new() { Interval = TimeSpan.FromSeconds(20) };
     private TabItem? notificationTab;
     private bool polling;
+    private bool exitRequested;
+    private ClientPreferences preferences = ClientPreferences.Load();
 
     internal MainWindow(Gateway api)
     {
@@ -100,6 +101,15 @@ internal sealed partial class MainWindow : Window
             catch (TaskCanceledException) { }
             finally { polling = false; }
         };
+        Closing += (_, e) =>
+        {
+            // 按设置决定关闭窗口是退出还是收到托盘。
+            if (!exitRequested && preferences.CloseToTray)
+            {
+                e.Cancel = true;
+                HideToTray();
+            }
+        };
         Closed += (_, _) => { alerts.Stop(); tray?.Dispose(); trayIcon?.Dispose(); };
         ShowLogin();
     }
@@ -136,8 +146,16 @@ internal sealed partial class MainWindow : Window
         DockPanel.SetDock(context, Dock.Right);
         header.Children.Add(context);
 
-        var login = new TextBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 120 };
-        var password = new PasswordBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 256 };
+        var savedLogin = RememberedLogin.Load(api.ServerAddress);
+        var login = new TextBox { Text = savedLogin?.Login ?? "", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 120 };
+        var password = new PasswordBox { Password = savedLogin?.Password ?? "", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 256 };
+        var remember = new CheckBox { Content = "记住账号和密码", IsChecked = savedLogin is not null, Margin = new Thickness(0, 10, 0, 0) };
+        remember.Unchecked += (_, _) =>
+        {
+            try { RememberedLogin.Save(api.ServerAddress, null); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            { status.Text = "清除保存的登录信息失败：" + error.Message; }
+        };
         var form = new StackPanel { Margin = new Thickness(0) };
         form.Children.Add(new TextBlock { Text = "用户登录", FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
         form.Children.Add(new TextBlock
@@ -149,12 +167,23 @@ internal sealed partial class MainWindow : Window
         form.Children.Add(login);
         form.Children.Add(Label("密码"));
         form.Children.Add(password);
+        form.Children.Add(remember);
         var submit = Button("登录", async () =>
         {
             var credentials = password.Password;
             password.Clear();
             var session = await api.LoginAsync(login.Text.Trim(), credentials);
             api.Token = session.Token;
+            if (session.MustChangePassword)
+            {
+                var changedPassword = await ClientDialogs.ChangeInitialPasswordAsync(this, api, credentials);
+                if (changedPassword is null)
+                {
+                    await api.LogoutAsync();
+                    throw new InvalidOperationException("请先设置新密码后再登录。");
+                }
+                credentials = changedPassword;
+            }
             // 终端登记使用当前登录会话，办公功能不依赖本机输出服务。
             string enrollment;
             try
@@ -166,16 +195,27 @@ internal sealed partial class MainWindow : Window
                 ClientDiagnostics.Write("终端登记未完成", error.GetType().Name);
                 enrollment = "本机输出服务未连接，请检查服务后重新登录。";
             }
+            string? rememberError = null;
+            try
+            {
+                RememberedLogin.Save(api.ServerAddress, remember.IsChecked == true ? new RememberedLogin(login.Text.Trim(), credentials) : null);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            {
+                ClientDiagnostics.Write("保存登录信息失败", error.GetType().Name);
+                rememberError = "登录成功，但未能保存登录信息。";
+            }
             ClientDiagnostics.Write("登录成功");
             await ShowWorkspaceAsync(session);
             if (enrollment != "ok") status.Text = enrollment;
+            if (rememberError is not null) status.Text = (status.Text + " " + rememberError).Trim();
         });
         submit.IsDefault = true;
         submit.HorizontalAlignment = HorizontalAlignment.Stretch;
         submit.Margin = new Thickness(0, 18, 0, 8);
         submit.MinHeight = 44;
         form.Children.Add(submit);
-        form.Children.Add(Button("打开诊断日志", OpenClientLogs));
+        form.Children.Add(Button("设置", () => { ClientDialogs.ShowSettings(this); preferences = ClientPreferences.Load(); return Task.CompletedTask; }));
         var loginCard = Card(form, new Thickness(30), new Thickness(0));
         loginCard.VerticalAlignment = VerticalAlignment.Center;
         loginCard.MaxWidth=440;
@@ -235,7 +275,7 @@ internal sealed partial class MainWindow : Window
         identity.Children.Add(new TextBlock { Text = session.Login, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink"), TextTrimming=TextTrimming.CharacterEllipsis, ToolTip=session.Login });
         identity.Children.Add(new TextBlock { Text = string.Join(" / ", session.Roles.Select(RoleName)), FontSize = 11, Foreground = Brush("Muted"), TextTrimming=TextTrimming.CharacterEllipsis, ToolTip=string.Join(" / ", session.Roles.Select(RoleName)) });
         account.Children.Add(identity);
-        account.Children.Add(Button("诊断日志", OpenClientLogs));
+        account.Children.Add(Button("设置", () => { ClientDialogs.ShowSettings(this); preferences = ClientPreferences.Load(); return Task.CompletedTask; }));
         account.Children.Add(Button("退出登录", async () =>
         {
             try { await api.LogoutAsync(); }
@@ -525,12 +565,6 @@ internal sealed partial class MainWindow : Window
     {
         var result = new StackPanel { Margin = new Thickness(0, 0, 14, 4) };
         result.Children.Add(Label(name)); result.Children.Add(input); return result;
-    }
-    private static Task OpenClientLogs()
-    {
-        System.IO.Directory.CreateDirectory(ClientDiagnostics.DirectoryPath);
-        Process.Start(new ProcessStartInfo(ClientDiagnostics.DirectoryPath) { UseShellExecute = true });
-        return Task.CompletedTask;
     }
     private static StackPanel Form(params UIElement[] elements)
     {

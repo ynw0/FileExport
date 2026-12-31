@@ -203,6 +203,10 @@ New-Item -ItemType Junction -Path (Join-Path $testInstall 'desktop\external-link
 New-Item -ItemType Junction -Path (Join-Path $localData 'external-link') -Target $external|Out-Null
 
 # Same service name with a different executable must not be removed or stop cleanup halfway.
+# 办公安装默认不带服务端。先放入服务端程序，卸载才会核对该服务是否属于本目录。
+$server=Join-Path $testInstall 'server\Server.exe'
+New-Item -ItemType Directory -Path (Split-Path -Parent $server) -Force|Out-Null
+if(!(Test-Path -LiteralPath $server)){ Set-Content -LiteralPath $server -Value 'fixture' }
 if(Get-Service -Name FileExportApi -ErrorAction SilentlyContinue){throw 'unexpected existing fixture service'}
 $sc=Join-Path $env:SystemRoot 'System32\sc.exe'
 & $sc create FileExportApi binPath= "$env:SystemRoot\System32\cmd.exe" start= demand
@@ -221,9 +225,6 @@ if(!(Get-Service -Name FileExportApi -ErrorAction SilentlyContinue)){throw 'Fore
 if($LASTEXITCODE -ne 0){throw 'Cannot clean up foreign fixture service'}
 
 # Register an owned stopped service; exercise the actual service deletion path without starting a fake executable.
-$server=Join-Path $testInstall 'server\Server.exe'
-New-Item -ItemType Directory -Path (Split-Path -Parent $server) -Force|Out-Null
-Set-Content -LiteralPath $server -Value 'fixture'
 & $sc create FileExportApi binPath= ('"{0}" --config fixture' -f $server) start= demand
 if($LASTEXITCODE -ne 0){throw 'Cannot register owned fixture service'}
 
@@ -240,6 +241,10 @@ $ownPath='Cert:\LocalMachine\My\'+$ownCert.Thumbprint
 $foreignPath='Cert:\LocalMachine\My\'+$foreignCert.Thumbprint
 
 # Exercise the saved USB driver policy restoration and retry after a failed cleanup.
+# 办公安装默认不带输出服务。先放入输出服务程序，卸载才会恢复本产品改过的 USB 驱动设置。
+$station=Join-Path $testInstall 'station\StationService.exe'
+New-Item -ItemType Directory -Path (Split-Path -Parent $station) -Force|Out-Null
+if(!(Test-Path -LiteralPath $station)){ Set-Content -LiteralPath $station -Value 'fixture' }
 $usbKey='HKLM:\SOFTWARE\FileExport\UsbPolicy'
 $originalStarts=@{}
 foreach($driver in @('USBSTOR','UASPStor')){
@@ -289,7 +294,7 @@ if (!$retry) { throw 'No lock retry reported through the Inno progress callback'
 $remove.WaitForExit()
 Wait-UninstallIdle
 if($remove.ExitCode -notin @(0,3010)){Get-Content -LiteralPath $log | Write-Host; throw "Office uninstall failed: $($remove.ExitCode)"}
-foreach($path in $dirs+@($diagnostics,$runtime,$server,$helper,(Join-Path $testInstall 'tools'),$uninstallKey,$caMy,$caRoot,$ownPath)){
+foreach($path in $dirs+@($diagnostics,$runtime,$server,$station,$helper,(Join-Path $testInstall 'tools'),$uninstallKey,$caMy,$caRoot,$ownPath)){
     Assert-Removed $path
 }
 if(Get-Service -Name FileExportApi -ErrorAction SilentlyContinue){throw 'Owned service was not removed'}
@@ -320,7 +325,9 @@ $againLog=Join-Path $stageRoot 'uninstall-again.log'
 $againRemove=Start-Process -FilePath $againUninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$againLog+'"')) -Wait -PassThru
 Wait-UninstallIdle
 if($againRemove.ExitCode -notin @(0,3010)){
-    if(Test-Path -LiteralPath $againLog){ Get-Content -LiteralPath $againLog | Select-Object -Last 40 | Write-Host }
+    Write-Host "Second uninstall exit: $($againRemove.ExitCode); log exists: $(Test-Path -LiteralPath $againLog)"
+    if(Test-Path -LiteralPath $againLog){ Get-Content -LiteralPath $againLog -Encoding Unicode | Select-Object -Last 60 | Write-Host }
+    Get-ChildItem -LiteralPath $testInstall -Force -Recurse | ForEach-Object { Write-Host $_.FullName }
     throw "Second uninstall failed: $($againRemove.ExitCode)"
 }
 Assert-Removed $uninstallKey
