@@ -219,11 +219,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
           }
           & ./deploy/windows/New-WindowsInstaller.ps1 -InnoCompiler $compiler -PublishedPayload ./payload -Target Client -OutputDirectory ./dist -Version $env:RELEASE_VERSION
-          Copy-Item -LiteralPath ./dist/Downloads/client.exe -Destination "./dist/FileExport-Client-x64-$env:RELEASE_VERSION.exe"
+          Copy-Item -LiteralPath ./dist/Downloads/client.exe -Destination ./dist/FileExport-Client-x64.exe
       - uses: actions/upload-artifact@v4
         with:
           name: docker-windows-client
-          path: dist/FileExport-Client-x64-${{ env.RELEASE_VERSION }}.exe
+          path: dist/FileExport-Client-x64.exe
           if-no-files-found: error
 
   docker-release:
@@ -244,21 +244,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp "dist/FileExport-Client-x64-${RELEASE_VERSION}.exe" deploy/docker/client/client.exe
+          cp dist/FileExport-Client-x64.exe deploy/docker/client/client.exe
           sh deploy/docker/pack.sh "$PWD/dist/docker"
-          mv dist/docker/FileExport-docker.tar.gz "dist/FileExport-docker-${RELEASE_VERSION}.tar.gz"
-          tar -xOf "dist/FileExport-docker-${RELEASE_VERSION}.tar.gz" FileExport-docker/client/client.exe | cmp - "dist/FileExport-Client-x64-${RELEASE_VERSION}.exe"
+          mv dist/docker/FileExport-docker.tar.gz dist/FileExport-docker.tar.gz
+          tar -xOf dist/FileExport-docker.tar.gz FileExport-docker/client/client.exe | cmp - dist/FileExport-Client-x64.exe
           cd dist
-          sha256sum "FileExport-docker-${RELEASE_VERSION}.tar.gz" "FileExport-Client-x64-${RELEASE_VERSION}.exe" > "FileExport-${RELEASE_VERSION}.SHA256SUMS"
+          sha256sum FileExport-docker.tar.gz FileExport-Client-x64.exe > FileExport.SHA256SUMS
       - name: Publish Docker server and matching client together
         shell: bash
         run: |
           set -euo pipefail
           tag="v${RELEASE_VERSION}-docker"
-          gh release create "$tag" --draft --target "$GITHUB_SHA" \
-            --title "FileExport ${RELEASE_VERSION} Docker 通用 U 盘版" \
-            --notes "Docker 离线服务端（包含同版本 Windows 客户端），另附独立客户端安装包及 SHA256 校验文件。更新时解压新离线包并执行 start.sh，使用原业务数据目录。真实 U 盘跨电脑归还仍需现场验证。" \
-            "dist/FileExport-docker-${RELEASE_VERSION}.tar.gz" \
-            "dist/FileExport-Client-x64-${RELEASE_VERSION}.exe" \
-            "dist/FileExport-${RELEASE_VERSION}.SHA256SUMS"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --draft --target "$GITHUB_SHA" \
+              --title "FileExport ${RELEASE_VERSION} Docker 通用 U 盘版" \
+              --notes "Docker 离线服务端（内置同版本 Windows 客户端），另附独立客户端及 SHA256 校验文件。更新时解压 FileExport-docker.tar.gz 并执行 start.sh，使用原业务数据目录。真实 U 盘跨电脑归还仍需现场验证。"
+          fi
+          gh release upload "$tag" --clobber \
+            dist/FileExport-docker.tar.gz \
+            dist/FileExport-Client-x64.exe \
+            dist/FileExport.SHA256SUMS
+          # 同一版本此前的发布任务可能已上传带版本号的附件，只保留固定名称。
+          assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          for asset in "FileExport-docker-${RELEASE_VERSION}.tar.gz" "FileExport-Client-x64-${RELEASE_VERSION}.exe" "FileExport-${RELEASE_VERSION}.SHA256SUMS"; do
+            if grep -Fxq "$asset" <<< "$assets"; then
+              gh release delete-asset "$tag" "$asset" --yes
+            fi
+          done
           gh release edit "$tag" --draft=false --latest
