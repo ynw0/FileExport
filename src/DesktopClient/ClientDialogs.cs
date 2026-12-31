@@ -15,6 +15,8 @@ internal static class ClientDialogs
         var exit = new RadioButton { Content = "退出系统", IsChecked = !preferences.CloseToTray, Margin = new Thickness(0, 4, 0, 4) };
         var tray = new RadioButton { Content = "最小化到托盘", IsChecked = preferences.CloseToTray, Margin = new Thickness(0, 4, 0, 4) };
         var autoStart = new CheckBox { Content = "开机时自动启动客户端", IsChecked = preferences.AutoStart, Margin = new Thickness(0, 8, 0, 8) };
+        var note = Hint("");
+        note.Foreground = Brush("Danger");
         var save = ActionButton("保存", primary: true);
         var cancel = ActionButton("取消", primary: false);
         cancel.IsCancel = true;
@@ -23,18 +25,25 @@ internal static class ClientDialogs
         {
             preferences.CloseToTray = tray.IsChecked == true;
             preferences.AutoStart = autoStart.IsChecked == true;
-            preferences.Save();
-            window.DialogResult = true;
+            try
+            {
+                preferences.Save();
+                window.DialogResult = true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                note.Text = "保存设置失败：" + error.Message;
+            }
         };
         window.Content = Form(
             Heading("设置", "选择关闭窗口时的行为，以及是否开机自动启动。"),
-            Label("点击关闭按钮时"), exit, tray, autoStart,
+            Label("点击关闭按钮时"), exit, tray, autoStart, note,
             Row(save, cancel));
         window.ShowDialog();
     }
 
     // 初始密码登录后必须设置新密码，取消则退出本次登录。
-    internal static async Task<bool> ChangeInitialPasswordAsync(Window owner, Gateway api, string currentPassword)
+    internal static Task<string?> ChangeInitialPasswordAsync(Window owner, Gateway api, string currentPassword)
     {
         var window = Dialog(owner, "设置新密码", 490);
         var next = FieldBox();
@@ -45,7 +54,7 @@ internal static class ClientDialogs
         var cancel = ActionButton("取消登录", primary: false);
         cancel.IsCancel = true;
         save.IsDefault = true;
-        var changed = false;
+        string? changed = null;
         save.Click += async (_, _) =>
         {
             if (next.Password.Length == 0 || next.Password != confirm.Password)
@@ -62,7 +71,7 @@ internal static class ClientDialogs
             try
             {
                 await api.PutAsync("session/password", new { currentPassword, newPassword = next.Password });
-                changed = true;
+                changed = next.Password;
                 window.DialogResult = true;
             }
             catch (Exception error) when (error is IOException or System.Net.Http.HttpRequestException or TaskCanceledException)
@@ -77,7 +86,7 @@ internal static class ClientDialogs
             Label("确认新密码"), confirm,
             note, Row(save, cancel));
         window.ShowDialog();
-        return changed;
+        return Task.FromResult(changed);
     }
 
     private static Window Dialog(Window owner, string title, double width) => new()

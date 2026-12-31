@@ -159,6 +159,17 @@ internal static class Program
             screen.Item1.SetValue(System.Windows.Documents.TextElement.FontWeightProperty, FontWeights.Normal);
             SaveImage(host, "desktop-"+name);
         }
+        var preferences = new ClientPreferences { CloseToTray = true, AutoStart = true };
+        var restored = System.Text.Json.JsonSerializer.Deserialize<ClientPreferences>(
+            System.Text.Json.JsonSerializer.Serialize(preferences));
+        Assert(restored is { CloseToTray: true, AutoStart: true }, "Client settings survive JSON round trip");
+        var loginFixture = new RememberedLogin("reviewer", "fixture-only-password");
+        var encryptedLogin = RememberedLogin.Protect(loginFixture);
+        Assert(RememberedLogin.Unprotect(encryptedLogin) == loginFixture, "Current-user encrypted login round trip");
+        Assert(!System.Text.Encoding.UTF8.GetString(encryptedLogin).Contains(loginFixture.Password), "Password is not stored as plaintext");
+        var marked = new MarkedText("abc ABC abc", ["abc"]);
+        Assert(marked.HitCount == 3 && marked.SelectHit(0) && marked.Selection.Text == "abc" &&
+            marked.SelectHit(1) && marked.Selection.Text == "ABC", "Jump to detected keyword selects exact occurrence");
         var (count,spans) = MainWindow.FindPreviewMatches("机密 和 机密★ ABC abc", ["机密","机密★","abc"]);
         Assert(count==4 && spans[1].Length==3 && spans[3].Length==3,"Keyword highlight, longest literal and case-insensitive search");
         var limited = MainWindow.FindPreviewMatches("AAA",["a"],2);

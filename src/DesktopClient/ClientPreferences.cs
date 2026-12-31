@@ -7,8 +7,8 @@ namespace FileExport.DesktopClient;
 // 客户端本机设置：关闭行为和开机自启。
 internal sealed class ClientPreferences
 {
-    internal bool CloseToTray { get; set; }
-    internal bool AutoStart { get; set; }
+    public bool CloseToTray { get; set; }
+    public bool AutoStart { get; set; }
 
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FileExport", "client-settings.json");
@@ -30,8 +30,8 @@ internal sealed class ClientPreferences
     internal void Save()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        File.WriteAllText(FilePath, JsonSerializer.Serialize(this));
         ApplyAutoStart();
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(this));
     }
 
     // 开机自启写入当前用户启动项，指向已安装的客户端程序。

@@ -15,6 +15,7 @@ internal sealed class Gateway(Uri address) : IDisposable
     private readonly HttpClient http = new(ClientSite.Handler(address))
         { BaseAddress = address, Timeout = Timeout.InfiniteTimeSpan };
 
+    internal Uri ServerAddress => http.BaseAddress!;
     internal string? Token { get; set; }
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly SemaphoreSlim StationGate = new(1, 1);

@@ -146,8 +146,16 @@ internal sealed partial class MainWindow : Window
         DockPanel.SetDock(context, Dock.Right);
         header.Children.Add(context);
 
-        var login = new TextBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 120 };
-        var password = new PasswordBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 256 };
+        var savedLogin = RememberedLogin.Load(api.ServerAddress);
+        var login = new TextBox { Text = savedLogin?.Login ?? "", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 120 };
+        var password = new PasswordBox { Password = savedLogin?.Password ?? "", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, MaxLength = 256 };
+        var remember = new CheckBox { Content = "记住账号和密码", IsChecked = savedLogin is not null, Margin = new Thickness(0, 10, 0, 0) };
+        remember.Unchecked += (_, _) =>
+        {
+            try { RememberedLogin.Save(api.ServerAddress, null); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            { status.Text = "清除保存的登录信息失败：" + error.Message; }
+        };
         var form = new StackPanel { Margin = new Thickness(0) };
         form.Children.Add(new TextBlock { Text = "用户登录", FontSize = 25, FontWeight = FontWeights.SemiBold, Foreground = Brush("Ink") });
         form.Children.Add(new TextBlock
@@ -159,6 +167,7 @@ internal sealed partial class MainWindow : Window
         form.Children.Add(login);
         form.Children.Add(Label("密码"));
         form.Children.Add(password);
+        form.Children.Add(remember);
         var submit = Button("登录", async () =>
         {
             var credentials = password.Password;
@@ -167,11 +176,13 @@ internal sealed partial class MainWindow : Window
             api.Token = session.Token;
             if (session.MustChangePassword)
             {
-                if (!await ClientDialogs.ChangeInitialPasswordAsync(this, api, credentials))
+                var changedPassword = await ClientDialogs.ChangeInitialPasswordAsync(this, api, credentials);
+                if (changedPassword is null)
                 {
                     await api.LogoutAsync();
                     throw new InvalidOperationException("请先设置新密码后再登录。");
                 }
+                credentials = changedPassword;
             }
             // 终端登记使用当前登录会话，办公功能不依赖本机输出服务。
             string enrollment;
@@ -184,9 +195,20 @@ internal sealed partial class MainWindow : Window
                 ClientDiagnostics.Write("终端登记未完成", error.GetType().Name);
                 enrollment = "本机输出服务未连接，请检查服务后重新登录。";
             }
+            string? rememberError = null;
+            try
+            {
+                RememberedLogin.Save(api.ServerAddress, remember.IsChecked == true ? new RememberedLogin(login.Text.Trim(), credentials) : null);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            {
+                ClientDiagnostics.Write("保存登录信息失败", error.GetType().Name);
+                rememberError = "登录成功，但未能保存登录信息。";
+            }
             ClientDiagnostics.Write("登录成功");
             await ShowWorkspaceAsync(session);
             if (enrollment != "ok") status.Text = enrollment;
+            if (rememberError is not null) status.Text = (status.Text + " " + rememberError).Trim();
         });
         submit.IsDefault = true;
         submit.HorizontalAlignment = HorizontalAlignment.Stretch;

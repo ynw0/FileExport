@@ -183,9 +183,12 @@ internal sealed partial class MainWindow
             var markers = matchedKeywords ?? [];
             var original = await api.GetTextAsync(route + query);
             var text = new MarkedText(original, markers);
+            text.SetHighlight(false);
+            var keywordViews = new List<(MarkedText Text, FrameworkElement View)>();
             var content = new Grid();
             panel.Children.Add(content);
             content.Children.Add(text);
+            keywordViews.Add((text, text));
             void Show(FrameworkElement control)
             {
                 foreach (UIElement child in content.Children)
@@ -194,18 +197,19 @@ internal sealed partial class MainWindow
             if (comments is { Length: > 0 })
             {
                 var notes = new StackPanel();
+                var noteView = Scroll(notes);
                 foreach (var group in comments.GroupBy(hit => (hit.Location, hit.Note)))
                 {
                     notes.Children.Add(Label(group.Key.Location));
-                    notes.Children.Add(new MarkedText(group.Key.Note!, group.Select(hit => hit.Marker).Distinct().ToArray())
-                        { MaxHeight = 180 });
+                    var note = new MarkedText(group.Key.Note ?? "", group.Select(hit => hit.Marker).Distinct().ToArray())
+                        { MaxHeight = 180 };
+                    notes.Children.Add(note);
+                    keywordViews.Add((note, noteView));
                 }
-                var noteView = Scroll(notes);
                 noteView.Visibility = Visibility.Collapsed;
                 content.Children.Add(noteView);
                 var showNotes = ActionButton($"批注命中（{comments.Length}）", () => { Show(noteView); return Task.CompletedTask; });
                 showNotes.Style = (Style)FindResource("PrimaryButton");
-                dialog.Loaded += (_, _) => Show(noteView);
             }
             if(Path.GetExtension(name).ToLowerInvariant() is ".xlsx" or ".xls" or ".et" or ".ods" or ".csv" or ".tsv")
             {
@@ -260,33 +264,39 @@ internal sealed partial class MainWindow
             }
             ActionButton("查找下一个", Find);
             find.KeyDown += (_,e)=>{if(e.Key==System.Windows.Input.Key.Enter){_ = Find();e.Handled=true;}};
-            var highlight = new RichTextBox { IsReadOnly = true, IsDocumentEnabled = false,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brushes.White, Visibility = Visibility.Collapsed };
-            content.Children.Add(highlight);
-            Task Highlight(IEnumerable<string> words)
+            ActionButton("高亮检测关键词", () =>
             {
-                var (count,spans) = FindPreviewMatches(text.Text, words);
-                if (count == 0) { footer.Text = "未找到可高亮的文字。"; return Task.CompletedTask; }
-                var paragraph = new Paragraph { Margin = new Thickness(0) };
-                int offset = 0;
-                foreach (var span in spans)
-                {
-                    if (span.Start > offset) paragraph.Inlines.Add(new Run(text.Text[offset..span.Start]));
-                    paragraph.Inlines.Add(new Run(text.Text.Substring(span.Start,span.Length)) { Background = Brushes.Gold, Foreground = Brushes.Black });
-                    offset = span.Start + span.Length;
-                }
-                if (offset < text.Text.Length) paragraph.Inlines.Add(new Run(text.Text[offset..]));
-                highlight.Document = new FlowDocument(paragraph) { PagePadding = new Thickness(12) };
-                Show(highlight); highlight.ScrollToHome();
-                footer.Text = $"预览文字中共找到 {count} 处。" +
-                    (count > spans.Length ? $"为保持界面响应，仅高亮前 {spans.Length} 处。" : "已高亮全部匹配项。") +
-                    (warning is null ? "" : "\n" + warning);
+                foreach (var entry in keywordViews) entry.Text.SetHighlight(true);
+                Show(text);
+                var count = FindPreviewMatches(text.Text, markers).Count;
+                footer.Text = count == 0 ? "正文预览中未找到检测关键词，可查看批注命中。" :
+                    $"正文预览中共找到 {count} 处检测关键词。" +
+                    (count > text.HitCount ? $"仅显示前 {text.HitCount} 处。" : "");
+                if (warning is not null) footer.Text += "\n" + warning;
                 return Task.CompletedTask;
-            }
-            ActionButton("高亮全部", () => Highlight([find.Text]));
-            if (matchedKeywords is { Length: > 0 })
-                ActionButton("高亮检测关键词", () => Highlight(matchedKeywords));
-            ActionButton("原始文字", () => { Show(text); footer.Text = warning ?? ""; return Task.CompletedTask; });
+            }).IsEnabled = markers.Length > 0 || comments is { Length: > 0 };
+            int hitView = 0, hitIndex = 0;
+            ActionButton("跳转至关键词", () =>
+            {
+                for (int i = 0; i <= keywordViews.Count; i++)
+                {
+                    var entry = keywordViews[hitView];
+                    if (hitIndex < entry.Text.HitCount)
+                    {
+                        Show(entry.View);
+                        entry.Text.SetHighlight(true);
+                        entry.Text.BringIntoView();
+                        entry.Text.SelectHit(hitIndex++);
+                        footer.Text = $"当前{(ReferenceEquals(entry.Text, text) ? "正文" : "批注")}关键词 {hitIndex} / {entry.Text.HitCount}。";
+                        return Task.CompletedTask;
+                    }
+                    hitView = (hitView + 1) % keywordViews.Count;
+                    hitIndex = 0;
+                }
+                footer.Text = "当前文字预览中未找到可定位的检测关键词。";
+                return Task.CompletedTask;
+            }).IsEnabled = keywordViews.Any(entry => entry.Text.HitCount > 0);
+            ActionButton("原始文字", () => { text.SetHighlight(false); Show(text); footer.Text = warning ?? ""; return Task.CompletedTask; });
             if (pages > 0)
             {
                 int page = 1;
@@ -332,7 +342,6 @@ internal sealed partial class MainWindow
                 next = ActionButton("下一页", () => page < pages ? LoadPage(page + 1) : Task.CompletedTask);
                 tools.Children.Add(indicator);
                 ActionButton("查看页面", () => { Show(layout); return Task.CompletedTask; });
-                ActionButton("文字与批注", () => { Show(text); return Task.CompletedTask; });
                 void Zoom(double scale) { Show(layout); image.Width = Math.Clamp((double.IsNaN(image.Width) ? Math.Max(100,image.ActualWidth) : image.Width)*scale,100,12000); }
                 ActionButton("放大", () => { Zoom(1.25); return Task.CompletedTask; });
                 ActionButton("缩小", () => { Zoom(0.8); return Task.CompletedTask; });
@@ -401,8 +410,10 @@ internal sealed partial class MainWindow
                     continuous.ItemTemplate=new DataTemplate {VisualTree=imageFactory};
                     content.Children.Add(continuous);
                     ActionButton("连续滚动", () => { Show(continuous);continuous.ScrollIntoView(page);return Task.CompletedTask; });
+                    await LoadPage(1);
+                    Show(continuous);
                 }
-                await LoadPage(1);
+                else await LoadPage(1);
             }
 
         }
