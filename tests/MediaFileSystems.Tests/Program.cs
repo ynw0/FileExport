@@ -25,6 +25,10 @@ Assert(MediaInsertionPolicy.Evaluate(returnStation, binding, observed with { Rei
 Assert(MediaInsertionPolicy.Evaluate(returnStation, binding, observed with { HardwareSerial = "OTHER" }) == InsertionDecision.Isolate, "拒绝其他设备");
 Assert(MediaInsertionPolicy.Evaluate(returnStation, binding, observed with { VerifiedExportDisk = false }) == InsertionDecision.Isolate, "拒绝未核验专用接口");
 
+Assert(PrivateUsbMedia.LedgerFileName(binding.DeviceInstanceId) ==
+    PrivateUsbMedia.LedgerFileName(binding.DeviceInstanceId.ToLowerInvariant()), "同一设备实例大小写共用借出记录");
+Assert(PrivateUsbMedia.LedgerFileName(binding.DeviceInstanceId) !=
+    PrivateUsbMedia.LedgerFileName(binding.DeviceInstanceId + "-OTHER"), "不同专用盘独立保存借出记录");
 UsbProvisioning.VerifyInboxDriverSelection();
 Console.WriteLine("WinUSB inbox driver selection: PASS (read-only native Windows enumeration)");
 

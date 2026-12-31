@@ -9,7 +9,7 @@ public sealed record PrivateObservation(string? Attachment, MediaObservation? Me
 
 public sealed class PrivateUsbMedia : IDisposable
 {
-    private readonly string ledgerPath;
+    private readonly string ledgerDirectory;
     private readonly SecurityIdentifier serviceSid;
     private Attachment? attached;
     private readonly object ledgerGate = new();
@@ -19,12 +19,13 @@ public sealed class PrivateUsbMedia : IDisposable
         if (!Path.IsPathFullyQualified(stationDirectory) ||
             new DriveInfo(Path.GetPathRoot(stationDirectory)!).DriveType != DriveType.Fixed)
             throw new ArgumentException("输出服务数据目录必须为本机固定存储的绝对路径。");
-        ledgerPath = Path.Combine(stationDirectory, "physical-media.json");
+        ledgerDirectory = stationDirectory;
         serviceSid = (SecurityIdentifier)new NTAccount(StationSecurity.AccountName).Translate(typeof(SecurityIdentifier));
         using var identity = WindowsIdentity.GetCurrent();
         if (!serviceSid.Equals(identity.User))
             throw new UnauthorizedAccessException("只能由 FileExportStation 的专用服务账户访问设备。");
         EnsurePrivateDirectory(stationDirectory);
+        MigrateLegacyLedger();
     }
 
     public IReadOnlyList<(string InstanceId, string Serial)> ConnectedExportDisks()
@@ -108,30 +109,45 @@ public sealed class PrivateUsbMedia : IDisposable
     {
         lock (ledgerGate)
         {
-            var ledger = ReadLedger();
-            if (ledger is not { Removed: false, Cleaned: false } || (!ledger.Ejected && ledger.ReadyFiles is not { Length: > 0 })) return false;
-            var presence = DeviceDiscovery.PortStatus(ledger.Hub, ledger.Port);
-            if (presence == PortPresence.Connected && !ledger.ConnectedAfterEject)
-                SaveLedger(ledger with { ConnectedAfterEject = true });
-            else if (presence == PortPresence.Empty && ledger.ConnectedAfterEject)
+            bool removed = false;
+            Exception? failure = null;
+            foreach (string path in Directory.EnumerateFiles(ledgerDirectory, "physical-media-*.json"))
             {
-                SaveLedger(ledger with { Removed = true });
-                return true;
+                try { removed |= SampleLedger(ReadLedgerFile(path)); }
+                catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or
+                    UnauthorizedAccessException or JsonException or InvalidDataException)
+                { failure ??= error; }
             }
-            return false;
+            // 一个端口查询失败不阻止其他盘的物理拔出记录。
+            if (failure is not null) throw new IOException("部分专用盘的端口状态未能确认。", failure);
+            return removed;
         }
     }
 
-    public string? PendingEject(Guid job)
+    private bool SampleLedger(PhysicalLedger? ledger)
     {
-        var ledger = ReadLedger();
+        if (ledger is not { Removed: false, Cleaned: false } || (!ledger.Ejected && ledger.ReadyFiles is not { Length: > 0 })) return false;
+        var presence = DeviceDiscovery.PortStatus(ledger.Hub, ledger.Port);
+        if (presence == PortPresence.Connected && !ledger.ConnectedAfterEject)
+            SaveLedger(ledger with { ConnectedAfterEject = true });
+        else if (presence == PortPresence.Empty && ledger.ConnectedAfterEject)
+        {
+            SaveLedger(ledger with { Removed = true });
+            return true;
+        }
+        return false;
+    }
+
+    public string? PendingEject(Guid job, string instance)
+    {
+        var ledger = ReadLedger(instance);
         return ledger is { Ejected: false, Removed: false, Cleaned: false, ReadyFiles.Length: > 0 } && ledger.Job == job
             ? ledger.EjectAttachment : null;
     }
 
     public bool EjectWasConfirmed(Guid job, string instance, string serial, string attachment)
     {
-        var ledger = ReadLedger();
+        var ledger = ReadLedger(instance);
         return ledger is { Ejected: true } && ledger.Job == job &&
             ledger.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) && ledger.Serial == serial &&
             ledger.EjectAttachment == attachment;
@@ -139,7 +155,7 @@ public sealed class PrivateUsbMedia : IDisposable
 
     public bool EjectDevicePresent(Guid job, string instance, string serial, string attachment)
     {
-        var ledger = ReadLedger();
+        var ledger = ReadLedger(instance);
         if (ledger is not { Ejected: false, Removed: false, Layout: not null, ReadyFiles: { Length: > 0 } } ||
             ledger.Job != job || ledger.EjectAttachment != attachment ||
             !ledger.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) || ledger.Serial != serial)
@@ -151,14 +167,17 @@ public sealed class PrivateUsbMedia : IDisposable
 
     public PrivateObservation Observe(string instanceId, Guid? checkout,CancellationToken ct=default)
     {
-        var ledger = ReadLedger();
+        var ledger = ReadLedger(instanceId);
         bool loanOnThisPc = ledger is { Cleaned: false } && checkout == ledger.Job;
         if (loanOnThisPc && ledger is { Removed: false })
         {
-            try { _ = SamplePhysicalRemoval(); }
-            catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
-            { /* 端口查询失败不应阻止其他独立的归还证据。后台监测器仍记录该异常。 */ }
-            ledger = ReadLedger();
+            lock (ledgerGate)
+            {
+                try { _ = SampleLedger(ReadLedger(instanceId)); }
+                catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+                { /* 后台监测器记录端口查询异常。 */ }
+                ledger = ReadLedger(instanceId);
+            }
         }
         var current = DeviceDiscovery.FindPrivate(instanceId, serviceSid);
         if (current is null)
@@ -174,7 +193,7 @@ public sealed class PrivateUsbMedia : IDisposable
             DateTime now = DateTime.UtcNow;
             DateTime boot = now - TimeSpan.FromMilliseconds(Environment.TickCount64);
             // 兼容升级前的借出记录：仅使用成功弹出后持久化的文件时间作为参考。
-            DateTime reference = pending.EjectionReferenceUtc ?? File.GetLastWriteTimeUtc(ledgerPath);
+            DateTime reference = pending.EjectionReferenceUtc ?? File.GetLastWriteTimeUtc(LedgerPath(instanceId));
             bool canConfirm = ReturnConnectionEvidence.CanConfirm(false, changedPort, pending.Ejected,
                 reference, pending.Ejected && !changedPort ? DeviceDiscovery.ConnectionDate(current.DevNode, 102) : null,
                 pending.Ejected && !changedPort ? DeviceDiscovery.ConnectionDate(current.DevNode, 103) : null,
@@ -198,7 +217,7 @@ public sealed class PrivateUsbMedia : IDisposable
             lock (ledgerGate)
             {
                 // 已独占打开当前受控接口并核验硬件序列号后，才持久化补充的归还证据。
-                var latest = ReadLedger();
+                var latest = ReadLedger(instanceId);
                 if (latest is { Cleaned: false } && latest.Job == original.Job && MatchesIdentity(value, latest))
                 {
                     ledger = latest with { Removed = true };
@@ -306,7 +325,7 @@ public sealed class PrivateUsbMedia : IDisposable
     public async Task EjectAsync(Guid job, string instance, string serial, string attachment,
         Func<string, string, uint, CancellationToken, Task> eject, CancellationToken ct)
     {
-        var existing = ReadLedger();
+        var existing = ReadLedger(instance);
         if (existing is { Ejected: true } && existing.Job == job &&
             existing.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) && existing.Serial == serial &&
             existing.EjectAttachment == attachment) return;
@@ -347,7 +366,7 @@ public sealed class PrivateUsbMedia : IDisposable
             }
             lock (ledgerGate)
             {
-                if (ReadLedger() is { Removed: true } removed && removed.Job == job)
+                if (ReadLedger(instance) is { Removed: true } removed && removed.Job == job)
                     throw new IOException("已检测到专用盘拔出。");
                 SaveLedger(pending with { ConnectedAfterEject = true, EjectionReferenceUtc = DateTime.UtcNow });
             }
@@ -359,12 +378,12 @@ public sealed class PrivateUsbMedia : IDisposable
         await eject(instance, pending.Hub, pending.Port, ct);
         lock (ledgerGate)
         {
-            var latest = ReadLedger() ?? throw new IOException("找不到本次写盘记录。");
+            var latest = ReadLedger(instance) ?? throw new IOException("找不到本次写盘记录。");
             SaveLedger(latest with { Ejected = true });
         }
         // The independent monitor may also sample this ledger. Never overwrite
         // its removal evidence with a stale snapshot.
-        try { _ = SamplePhysicalRemoval(); }
+        try { lock (ledgerGate) _ = SampleLedger(ReadLedger(instance)); }
         catch (IOException) { }
     }
 
@@ -372,7 +391,7 @@ public sealed class PrivateUsbMedia : IDisposable
         Action<int, string>? progress = null)
     {
         var current = RequireAttachment(instance, serial, attachment);
-        var previous = ReadLedger();
+        var previous = ReadLedger(instance);
         if (previous is { Cleaned: true, Job: var done } && done == job &&
             previous.Instance.Equals(instance, StringComparison.OrdinalIgnoreCase) && previous.Serial == serial)
             return;
@@ -410,19 +429,40 @@ public sealed class PrivateUsbMedia : IDisposable
         current.Interface.InstanceId.Equals(recorded.Instance, StringComparison.OrdinalIgnoreCase) &&
         current.Disk.Serial == recorded.Serial;
 
-    private PhysicalLedger? ReadLedger()
+    internal static string LedgerFileName(string instance) =>
+        "physical-media-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(instance.ToUpperInvariant()))) + ".json";
+
+    private string LedgerPath(string instance) => Path.Combine(ledgerDirectory, LedgerFileName(instance));
+
+    private static PhysicalLedger? ReadLedgerFile(string path) => File.Exists(path)
+        ? JsonSerializer.Deserialize<PhysicalLedger>(File.ReadAllText(path))
+            ?? throw new InvalidDataException("本地介质记录无效。")
+        : null;
+
+    private PhysicalLedger? ReadLedger(string instance)
+    {
+        lock (ledgerGate) return ReadLedgerFile(LedgerPath(instance));
+    }
+
+    private void MigrateLegacyLedger()
     {
         lock (ledgerGate)
-            return File.Exists(ledgerPath)
-                ? JsonSerializer.Deserialize<PhysicalLedger>(File.ReadAllText(ledgerPath))
-                    ?? throw new InvalidDataException("本地介质记录无效。")
-                : null;
+        {
+            string legacy = Path.Combine(ledgerDirectory, "physical-media.json");
+            if (ReadLedgerFile(legacy) is not { } old) return;
+            if (!File.Exists(LedgerPath(old.Instance)))
+                SaveLedger(old with { EjectionReferenceUtc = old.EjectionReferenceUtc ??
+                    (old.Ejected ? File.GetLastWriteTimeUtc(legacy) : null) });
+            File.Delete(legacy);
+        }
     }
 
     private void SaveLedger(PhysicalLedger value)
     {
         lock (ledgerGate)
         {
+            string ledgerPath = LedgerPath(value.Instance);
             var temporary = ledgerPath + ".new";
             using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
             {

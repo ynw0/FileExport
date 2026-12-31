@@ -317,6 +317,21 @@ internal sealed partial class MainWindow
                 Button? previous = null, next = null;
                 ComboBox? pageSelect = null;
                 bool updatingPage = false;
+                ListBox? continuous = null;
+                bool continuousMode = false;
+                bool InContinuous() => continuous?.Visibility == Visibility.Visible;
+                int VisiblePage()
+                {
+                    if (!InContinuous()) return page;
+                    for (int i = 0; i < pages; i++)
+                    {
+                        if (continuous!.ItemContainerGenerator.ContainerFromIndex(i) is not ListBoxItem item ||
+                            !item.IsVisible || item.ActualHeight <= 0) continue;
+                        double top = item.TranslatePoint(new Point(0, 0), continuous).Y;
+                        if (top + item.ActualHeight > 0 && top < continuous.ActualHeight) return i + 1;
+                    }
+                    return page;
+                }
                 async Task<BitmapSource> ReadPage(int number,int width=0)
                 {
                     var bytes = await api.GetImageAsync(route + "/" + number + query);
@@ -327,37 +342,71 @@ internal sealed partial class MainWindow
                     bitmap.StreamSource = buffer; bitmap.EndInit(); bitmap.Freeze();
                     return bitmap;
                 }
-                async Task LoadPage(int number)
+                void UpdatePage(int number)
                 {
-                    var bitmap = await ReadPage(number);
-                    image.Source = bitmap; page = number;
+                    page = number;
                     indicator.Text = $"{page} / {pages} 页";
                     if (previous is not null) previous.IsEnabled = page > 1;
                     if (next is not null) next.IsEnabled = page < pages;
                     updatingPage=true;
                     try { if (pageSelect is not null) pageSelect.SelectedItem=page; }
                     finally { updatingPage=false; }
+                }
+                async Task LoadPage(int number, bool singlePage = false)
+                {
+                    if (continuousMode && !singlePage && continuous is not null)
+                    {
+                        Show(continuous);
+                        continuous.ScrollIntoView(number);
+                        UpdatePage(number);
+                        return;
+                    }
+                    image.Source = await ReadPage(number);
+                    continuousMode = false;
+                    UpdatePage(number);
                     Show(layout);
                     scroll.ScrollToTop();
                 }
                 previous = ActionButton("上一页", () => page > 1 ? LoadPage(page - 1) : Task.CompletedTask);
                 next = ActionButton("下一页", () => page < pages ? LoadPage(page + 1) : Task.CompletedTask);
                 tools.Children.Add(indicator);
-                ActionButton("查看页面", () => { Show(layout); return Task.CompletedTask; });
-                void Zoom(double scale) { Show(layout); image.Width = Math.Clamp((double.IsNaN(image.Width) ? Math.Max(100,image.ActualWidth) : image.Width)*scale,100,12000); }
+                ActionButton("查看页面", () => LoadPage(VisiblePage(), singlePage: true));
+                double FitWidth() => Math.Max(100, (InContinuous() ? continuous!.ActualWidth :
+                    scroll.ViewportWidth > 0 ? scroll.ViewportWidth : dialog.ActualWidth - 48) - 30);
+                void AdjustView(Action change)
+                {
+                    int anchor = VisiblePage();
+                    if (continuousMode && continuous is not null) Show(continuous);
+                    else Show(layout);
+                    change();
+                    if (InContinuous())
+                    {
+                        continuous!.UpdateLayout();
+                        continuous.ScrollIntoView(anchor);
+                        UpdatePage(anchor);
+                    }
+                }
+                void Zoom(double scale) => AdjustView(() =>
+                    image.Width = Math.Clamp((double.IsNaN(image.Width) ? FitWidth() : image.Width) * scale, 100, 12000));
                 ActionButton("放大", () => { Zoom(1.25); return Task.CompletedTask; });
                 ActionButton("缩小", () => { Zoom(0.8); return Task.CompletedTask; });
                 var rotation = new RotateTransform(0);
                 image.LayoutTransform = rotation;
-                ActionButton("旋转", () => { Show(layout); rotation.Angle = (rotation.Angle+90)%360; return Task.CompletedTask; });
-                scroll.PreviewMouseWheel += (_,e) =>
+                ActionButton("旋转", () => { AdjustView(() => rotation.Angle = (rotation.Angle+90)%360); return Task.CompletedTask; });
+                void ZoomWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
                 {
                     if ((System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) == 0) return;
                     Zoom(e.Delta>0?1.15:1/1.15); e.Handled = true;
-                };
-                ActionButton("原始大小", () => { Show(layout); if (image.Source is BitmapSource bitmap) image.Width = bitmap.PixelWidth; return Task.CompletedTask; });
-                ActionButton("适合窗口", () => { Show(layout); image.Width = Math.Max(100, scroll.ViewportWidth - 30); return Task.CompletedTask; });
-                dialog.Loaded += (_,_) => image.Width = Math.Max(100, scroll.ViewportWidth - 24);
+                }
+                scroll.PreviewMouseWheel += ZoomWheel;
+                ActionButton("原始大小", async () =>
+                {
+                    var bitmap = await ReadPage(VisiblePage());
+                    AdjustView(() => image.Width = bitmap.PixelWidth);
+                });
+                ActionButton("适合窗口", () => { AdjustView(() => image.Width = FitWidth()); return Task.CompletedTask; });
+                image.Width = Math.Max(100, dialog.Width - 80);
+                dialog.Loaded += (_,_) => image.Width = FitWidth();
                 if (pages > 1)
                 {
                     pageSelect = new ComboBox { Width = 72, ItemsSource = Enumerable.Range(1,pages), SelectedIndex = 0,
@@ -372,7 +421,8 @@ internal sealed partial class MainWindow
                     };
                     ActionButton("页面缩略图", async () =>
                     {
-                        Show(layout);
+                        if (InContinuous()) await LoadPage(VisiblePage(), singlePage: true);
+                        else Show(layout);
                         thumbnails.Visibility = thumbnails.Visibility == Visibility.Visible
                             ? Visibility.Collapsed : Visibility.Visible;
                         if (thumbnails.Visibility != Visibility.Visible) return;
@@ -390,7 +440,7 @@ internal sealed partial class MainWindow
                         busy=true;try{await LoadPage(number);}catch(Exception error){footer.Text=error.Message;}finally{busy=false;}
                     };
                     // Virtualized continuous view loads only realized pages.
-                    var continuous=new ListBox { ItemsSource=Enumerable.Range(1,pages), Background=new SolidColorBrush(Color.FromRgb(229, 234, 239)),
+                    continuous=new ListBox { ItemsSource=Enumerable.Range(1,pages), Background=new SolidColorBrush(Color.FromRgb(229, 234, 239)),
                         HorizontalContentAlignment=HorizontalAlignment.Center, SelectionMode=SelectionMode.Single };
                     ScrollViewer.SetCanContentScroll(continuous,true);
                     VirtualizingPanel.SetIsVirtualizing(continuous,true);
@@ -399,7 +449,8 @@ internal sealed partial class MainWindow
                     var imageFactory=new FrameworkElementFactory(typeof(Image));
                     imageFactory.SetValue(Image.StretchProperty,Stretch.Uniform);
                     imageFactory.SetValue(RenderOptions.BitmapScalingModeProperty, BitmapScalingMode.HighQuality);
-                    imageFactory.SetValue(FrameworkElement.WidthProperty,Math.Max(300,dialog.Width-100));
+                    imageFactory.SetBinding(FrameworkElement.WidthProperty, new System.Windows.Data.Binding(nameof(FrameworkElement.Width)) { Source = image });
+                    imageFactory.SetBinding(FrameworkElement.LayoutTransformProperty, new System.Windows.Data.Binding(nameof(FrameworkElement.LayoutTransform)) { Source = image });
                     imageFactory.SetValue(FrameworkElement.MinHeightProperty,100d);
                     imageFactory.SetValue(FrameworkElement.MarginProperty,new Thickness(0,10,0,10));
                     imageFactory.AddHandler(FrameworkElement.LoadedEvent,new RoutedEventHandler(async (sender,_) =>
@@ -411,8 +462,14 @@ internal sealed partial class MainWindow
                     }));
                     continuous.ItemTemplate=new DataTemplate {VisualTree=imageFactory};
                     content.Children.Add(continuous);
-                    ActionButton("连续滚动", () => { Show(continuous);continuous.ScrollIntoView(page);return Task.CompletedTask; });
-                    await LoadPage(1);
+                    continuous.PreviewMouseWheel += ZoomWheel;
+                    continuous.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) =>
+                    {
+                        if (InContinuous()) UpdatePage(VisiblePage());
+                    }));
+                    ActionButton("连续滚动", () => { int anchor = page; continuousMode = true; Show(continuous); continuous.ScrollIntoView(anchor); UpdatePage(anchor); return Task.CompletedTask; });
+                    await LoadPage(1, singlePage: true);
+                    continuousMode = true;
                     Show(continuous);
                 }
                 else await LoadPage(1);
