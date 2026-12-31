@@ -122,7 +122,7 @@ internal sealed class ScanWorker(NpgsqlDataSource database, RequestFiles files, 
                 scan_message=NULLIF($4,''),preview_key=CASE WHEN $8 THEN $5 ELSE NULL END,
                 preview_pages=$6,rule_version=$7 WHERE id=$1
                 """, file, scan.IncompleteReason is null ? "Complete" : "Incomplete",
-                JsonSerializer.Serialize(scan.Findings), scan.IncompleteReason ?? "", key, scan.Pages,
+                JsonSerializer.Serialize(scan.Findings), string.Join("\n", new[] { scan.IncompleteReason, scan.Advisory }.Where(message => !string.IsNullOrWhiteSpace(message))), key, scan.Pages,
                 options.RuleVersion, scan.HasArchive || scan.Preview.Length > 0 || scan.Pages > 0 || scan.IncompleteReason is null);
             await update.ExecuteNonQueryAsync(ct);
             logger.LogInformation("检测结果已写入事务。申请 {RequestId}，文件 {FileId}，状态 {Status}，预览页数 {Pages}",

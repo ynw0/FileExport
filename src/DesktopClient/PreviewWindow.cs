@@ -11,12 +11,14 @@ namespace FileExport.DesktopClient;
 internal sealed partial class MainWindow
 {
     private sealed record PreviewMember(int Id, string Name, long Length, bool IsDirectory, bool HasPreview,
-        bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null, Match[]? Comments = null)
+        bool IsArchive, int Pages, string? IncompleteReason, int? FindingCount = null, string[]? Markers = null, Match[]? Comments = null, string? Advisory = null)
     {
         public string Size => IsDirectory ? "目录" : Length < 1024 ? Length.ToString("N0") + " B" :
             Length < 1048576 ? $"{Length / 1024d:N1} KiB" : $"{Length / 1048576d:N1} MiB";
         public string Result => IsDirectory ? "" : (IncompleteReason is null ? "已检测" : "检测不完整") +
-            (FindingCount is > 0 ? $"，发现 {FindingCount} 处关键词" : "");
+            (FindingCount is > 0 ? $"，发现 {FindingCount} 处关键词" : "") +
+            (Advisory is null ? "" : "，有 OCR 质量提示");
+        public string? Message => IncompleteReason is null ? Advisory : Advisory is null ? IncompleteReason : IncompleteReason + "\n" + Advisory;
     }
 
     private sealed record PreviewSheet(string Name,bool Hidden,string[] Columns,string[][] Rows,bool Truncated)
@@ -134,8 +136,8 @@ internal sealed partial class MainWindow
                 {
                     if (i == parts.Length - 1 && !entry.IsDirectory)
                     {
-                        items.Add(new TreeViewItem { Header = PreviewTreeHeader(parts[i], PreviewTypeIcon(entry.Name), entry.Size + "    " + entry.Result, entry.IncompleteReason is not null || entry.FindingCount is > 0),
-                            Tag = entry, ToolTip = entry.Name + "\n" + entry.Result + (entry.IncompleteReason is null ? "" : "\n" + entry.IncompleteReason) });
+                        items.Add(new TreeViewItem { Header = PreviewTreeHeader(parts[i], PreviewTypeIcon(entry.Name), entry.Size + "    " + entry.Result, entry.Message is not null || entry.FindingCount is > 0),
+                            Tag = entry, ToolTip = entry.Name + "\n" + entry.Result + (entry.Message is null ? "" : "\n" + entry.Message) });
                         break;
                     }
                     prefix += "/" + parts[i];
@@ -154,7 +156,7 @@ internal sealed partial class MainWindow
                 if (node.Tag is not PreviewMember row) { node.IsExpanded = !node.IsExpanded; return; }
                 if (!row.HasPreview) { footer.Text = row.IncompleteReason ?? "当前格式无法预览。"; return; }
                 var child = (member is null ? "" : member + ".") + row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.IncompleteReason, child, row.Markers ?? matchedKeywords, row.Comments);
+                await ShowFilePreviewAsync(dialog, route, row.Name, row.Pages, row.Message, child, row.Markers ?? matchedKeywords, row.Comments);
             }
             var open = ActionButton("打开", OpenSelected);
             open.IsEnabled = false;
@@ -164,7 +166,7 @@ internal sealed partial class MainWindow
                 var row = node?.Tag as PreviewMember;
                 open.IsEnabled = node is not null && (row is null || row.HasPreview);
                 footer.Text = row is null ? warning ?? "" : row.Name + "    " + row.Size + "    " + row.Result +
-                    (row.IncompleteReason is null ? "" : "\n" + row.IncompleteReason);
+                    (row.Message is null ? "" : "\n" + row.Message);
             };
             tree.MouseDoubleClick += (_,e) =>
             {

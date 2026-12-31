@@ -11,6 +11,14 @@ static void Assert(bool ok, string description)
 {
     if (!ok) throw new InvalidOperationException("Database regression: " + description);
 }
+var occasional = OcrQuality.Assess(Enumerable.Repeat(95d, 999).Append(30d), 55);
+Assert(occasional.LowTokens == 1 && !occasional.Severe(55) && !occasional.NeedsRetry(55), "single low-confidence word is advisory only");
+var poor = OcrQuality.Assess(new double[] { 20, 30, 40, 95, 95, 95, 95, 95 }, 55);
+Assert(poor.Severe(55) && poor.NeedsRetry(55), "concentrated low-confidence words require retry");
+var empty = OcrQuality.Assess(Array.Empty<double>(), 55);
+Assert(empty.Empty && !empty.Severe(55) && empty.NeedsRetry(55), "no text is distinct from execution failure");
+Assert(!OcrQuality.Assess(new double[] { 55, 70, 90 }, 55).NeedsRetry(55), "threshold is inclusive");
+Assert(ContentInspection.SummarizeAdvisories(new[] { "第 1 页 OCR：请人工核对。" }) is not null, "advisory has its own message");
 await using var admin = NpgsqlDataSource.Create(Required("FILEEXPORT_TEST_DB_ADMIN"));
 await using var scanner = NpgsqlDataSource.Create(Required("FILEEXPORT_TEST_DB_SCAN"));
 await using var api = NpgsqlDataSource.Create(Required("FILEEXPORT_TEST_DB_API"));

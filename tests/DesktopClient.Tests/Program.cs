@@ -159,6 +159,10 @@ internal static class Program
             screen.Item1.SetValue(System.Windows.Documents.TextElement.FontWeightProperty, FontWeights.Normal);
             SaveImage(host, "desktop-"+name);
         }
+        var qualityNotice = new FileRow(Guid.NewGuid(), "scan.pdf", 123, "Complete", "第 3 页 OCR：请人工核对。", "[]", 3);
+        Assert(qualityNotice.Result.Contains("OCR 质量提示") && !qualityNotice.Result.Contains("检测不完整"), "OCR advisory is not incomplete");
+        var actualIncomplete = qualityNotice with { ScanStatus = "Incomplete" };
+        Assert(actualIncomplete.Result.Contains("检测不完整"), "Actual scan failure remains incomplete");
         var preferences = new ClientPreferences { CloseToTray = true, AutoStart = true };
         var restored = System.Text.Json.JsonSerializer.Deserialize<ClientPreferences>(
             System.Text.Json.JsonSerializer.Serialize(preferences));
