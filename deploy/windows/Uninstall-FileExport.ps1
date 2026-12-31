@@ -243,11 +243,14 @@ function Complete-ProductRemoval {
     foreach ($relative in $components) {
         Remove-ProductPath (Join-Path $AppDir $relative)
     }
-    # 原卸载器负责清理自身和卸载脚本，只补清通过升级写入的产品文件。
-    foreach ($tool in 'Initialize-FileExportDiagnostics.ps1','Install-FileExportVm.ps1','Install-Output.ps1',
-        'Register-FileExportService.ps1','ServiceRegistration.ps1','WindowsServerIdentity.ps1',
-        'Set-FileExportUsbPolicy.ps1','postgresql-installer.exe') {
-        Remove-ProductPath (Join-Path $AppDir "tools\$tool")
+    # tools 是本产品专用目录。清理升级及运行时生成的文件，保留卸载器负责删除的脚本。
+    $tools = Join-Path $AppDir 'tools'
+    if (Test-Path -LiteralPath $tools -PathType Container) {
+        foreach ($entry in Get-ChildItem -LiteralPath $tools -Force) {
+            if ($entry.Name -notin @('Uninstall-FileExport.ps1','Update-FileExport.ps1')) {
+                Remove-ProductPath $entry.FullName
+            }
+        }
     }
     # Keep the uninstaller and helper available until Inno finishes its own file removal.
     $keys = @('HKLM:\SOFTWARE\FileExport','HKLM:\SOFTWARE\WOW6432Node\FileExport','HKLM:\SOFTWARE\FileExportRepair')
