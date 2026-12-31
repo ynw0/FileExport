@@ -241,6 +241,10 @@ $ownPath='Cert:\LocalMachine\My\'+$ownCert.Thumbprint
 $foreignPath='Cert:\LocalMachine\My\'+$foreignCert.Thumbprint
 
 # Exercise the saved USB driver policy restoration and retry after a failed cleanup.
+# 办公安装默认不带输出服务。先放入输出服务程序，卸载才会恢复本产品改过的 USB 驱动设置。
+$station=Join-Path $testInstall 'station\StationService.exe'
+New-Item -ItemType Directory -Path (Split-Path -Parent $station) -Force|Out-Null
+if(!(Test-Path -LiteralPath $station)){ Set-Content -LiteralPath $station -Value 'fixture' }
 $usbKey='HKLM:\SOFTWARE\FileExport\UsbPolicy'
 $originalStarts=@{}
 foreach($driver in @('USBSTOR','UASPStor')){
