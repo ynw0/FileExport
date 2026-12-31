@@ -152,17 +152,13 @@ public sealed class PrivateUsbMedia : IDisposable
     public PrivateObservation Observe(string instanceId, Guid? checkout,CancellationToken ct=default)
     {
         var ledger = ReadLedger();
-        if (ledger is { Removed: false, Cleaned: false } && checkout == ledger.Job)
+        bool loanOnThisPc = ledger is { Cleaned: false } && checkout == ledger.Job;
+        if (loanOnThisPc && ledger is { Removed: false })
         {
-            _ = SamplePhysicalRemoval();
+            try { _ = SamplePhysicalRemoval(); }
+            catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+            { /* 端口查询失败不应阻止其他独立的归还证据。后台监测器仍记录该异常。 */ }
             ledger = ReadLedger();
-            // Never reopen a logically ejected disk until a physical return is
-            // established. In particular, status polling must not occupy it.
-            if (ledger is { Removed: false })
-            {
-                CloseAttachment();
-                return new(null, null, false);
-            }
         }
         var current = DeviceDiscovery.FindPrivate(instanceId, serviceSid);
         if (current is null)
@@ -170,18 +166,48 @@ public sealed class PrivateUsbMedia : IDisposable
             CloseAttachment();
             return new(null, null, false);
         }
+        string hub = DeviceDiscovery.HubInstance(current.Parent);
+        if (loanOnThisPc && ledger is { Removed: false } pending)
+        {
+            // 同一设备出现在不同物理端口，本身就是重新连接的证据。
+            bool changedPort = !hub.Equals(pending.Hub, StringComparison.OrdinalIgnoreCase) || current.Port != pending.Port;
+            DateTime now = DateTime.UtcNow;
+            DateTime boot = now - TimeSpan.FromMilliseconds(Environment.TickCount64);
+            // 兼容升级前的借出记录：仅使用成功弹出后持久化的文件时间作为参考。
+            DateTime reference = pending.EjectionReferenceUtc ?? File.GetLastWriteTimeUtc(ledgerPath);
+            bool canConfirm = ReturnConnectionEvidence.CanConfirm(false, changedPort, pending.Ejected,
+                reference, pending.Ejected && !changedPort ? DeviceDiscovery.ConnectionDate(current.DevNode, 102) : null,
+                pending.Ejected && !changedPort ? DeviceDiscovery.ConnectionDate(current.DevNode, 103) : null,
+                pending.Ejected && !changedPort ? DeviceDiscovery.ConnectionDate(current.DevNode, 100) : null, boot, now);
+            if (!canConfirm || !current.InstanceId.Equals(pending.Instance, StringComparison.OrdinalIgnoreCase))
+            {
+                CloseAttachment();
+                return new(null, null, false);
+            }
+        }
         if (attached is null || attached.Interface != current || !attached.Disk.CheckHandle())
         {
             CloseAttachment();
-            var hub = DeviceDiscovery.HubInstance(current.Parent);
             attached = new Attachment(Guid.NewGuid().ToString("N"), current, hub, new BulkDisk(current,ct));
         }
         var value = attached;
         using var cancellation=value.Disk.RegisterCancellation(ct);
         ct.ThrowIfCancellationRequested();
-        // 本机写过的盘必须先拔出再插入。换到另一台电脑时没有这份本地记录，服务器给出的借出周期加上当前私有接口就是归还证据。
-        bool loanOnThisPc = ledger is { Cleaned: false } && checkout == ledger.Job;
-        var observedReturn = loanOnThisPc && ledger is { Removed: true } && Matches(value, ledger)
+        if (loanOnThisPc && ledger is { Removed: false } original && MatchesIdentity(value, original))
+        {
+            lock (ledgerGate)
+            {
+                // 已独占打开当前受控接口并核验硬件序列号后，才持久化补充的归还证据。
+                var latest = ReadLedger();
+                if (latest is { Cleaned: false } && latest.Job == original.Job && MatchesIdentity(value, latest))
+                {
+                    ledger = latest with { Removed = true };
+                    SaveLedger(ledger);
+                }
+            }
+        }
+        // 跨电脑使用服务器当前借出周期及当前受控盘身份，不依赖原电脑本地记录。
+        var observedReturn = loanOnThisPc && ledger is { Removed: true } && MatchesIdentity(value, ledger)
             || checkout is Guid && !loanOnThisPc;
         var observation=new MediaObservation(current.InstanceId,value.Disk.Serial,true,observedReturn?checkout:null);
         try
@@ -242,8 +268,8 @@ public sealed class PrivateUsbMedia : IDisposable
     {
         if (job == Guid.Empty) throw new InvalidDataException("缺少写入作业号。");
         var current = RequireAttachment(instance, serial, attachment);
-        if (ReadLedger() is { Ejected: true, Cleaned: false } previous && Matches(current, previous))
-            throw new InvalidOperationException("上一借出周期尚未归还清理。");
+        // 当前写入已由服务器为新的可用借出周期授权，且 ExportVolume.Write 会再次验证空盘。
+        // 其他电脑已归还时，本机旧借出记录不能继续阻止新的合法写入。
         using var cancellation = current.Disk.RegisterCancellation(ct);
         var volume = new ExportVolume(current.Disk);
         var result = volume.Write(files, ct, progress);
@@ -323,7 +349,7 @@ public sealed class PrivateUsbMedia : IDisposable
             {
                 if (ReadLedger() is { Removed: true } removed && removed.Job == job)
                     throw new IOException("已检测到专用盘拔出。");
-                SaveLedger(pending with { ConnectedAfterEject = true });
+                SaveLedger(pending with { ConnectedAfterEject = true, EjectionReferenceUtc = DateTime.UtcNow });
             }
         }
         finally { CloseAttachment(); }
@@ -356,7 +382,7 @@ public sealed class PrivateUsbMedia : IDisposable
         VolumeLayout layout;
         if (loanOnThisPc)
         {
-            if (previous is not { Removed: true } || !Matches(current, previous) || previous.EjectAttachment == attachment)
+            if (previous is not { Removed: true } || !MatchesIdentity(current, previous) || previous.EjectAttachment == attachment)
                 throw new InvalidOperationException("未取得此绑定盘在本借出周期内重新插入的物理证据。");
             layout = previous.Layout ?? throw new InvalidOperationException("旧版借出记录缺少分区信息，请由管理员核对介质。");
         }
@@ -380,10 +406,9 @@ public sealed class PrivateUsbMedia : IDisposable
         return current;
     }
 
-    private static bool Matches(Attachment current, PhysicalLedger recorded) =>
+    private static bool MatchesIdentity(Attachment current, PhysicalLedger recorded) =>
         current.Interface.InstanceId.Equals(recorded.Instance, StringComparison.OrdinalIgnoreCase) &&
-        current.Disk.Serial == recorded.Serial && current.Hub.Equals(recorded.Hub, StringComparison.OrdinalIgnoreCase) &&
-        current.Interface.Port == recorded.Port;
+        current.Disk.Serial == recorded.Serial;
 
     private PhysicalLedger? ReadLedger()
     {
@@ -418,5 +443,6 @@ public sealed class PrivateUsbMedia : IDisposable
 
     private sealed record Attachment(string Id, PrivateInterface Interface, string Hub, BulkDisk Disk);
     private sealed record PhysicalLedger(Guid Job, string Instance, string Serial, string Hub, uint Port,
-        string EjectAttachment, bool Ejected, bool ConnectedAfterEject, bool Removed, bool Cleaned, VolumeLayout? Layout = null, ApprovedPayload[]? ReadyFiles = null);
+        string EjectAttachment, bool Ejected, bool ConnectedAfterEject, bool Removed, bool Cleaned, VolumeLayout? Layout = null, ApprovedPayload[]? ReadyFiles = null,
+        DateTime? EjectionReferenceUtc = null);
 }

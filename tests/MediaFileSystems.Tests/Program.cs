@@ -1,5 +1,29 @@
 using System.Security.Cryptography;
 using FileExport.WindowsMedia;
+using FileExport.MediaPolicy;
+
+var boot = new DateTime(2026, 12, 30, 8, 0, 0, DateTimeKind.Utc);
+var eject = boot.AddHours(1);
+var removal = eject.AddSeconds(1);
+var arrival = eject.AddHours(1);
+var now = arrival.AddMinutes(1);
+Assert(ReturnConnectionEvidence.CanConfirm(true, false, false, null, null, null, null, boot, now), "已确认拔出后正常归还");
+Assert(ReturnConnectionEvidence.CanConfirm(false, true, true, null, null, null, null, boot, now), "原电脑其他端口归还");
+Assert(ReturnConnectionEvidence.CanConfirm(false, false, true, eject, arrival, removal, boot, boot, now), "同端口拔出采样遗漏后的归还");
+Assert(!ReturnConnectionEvidence.CanConfirm(false, false, true, eject, eject.AddSeconds(-1), removal, boot, boot, now), "安全弹出但未重新连接");
+Assert(!ReturnConnectionEvidence.CanConfirm(false, false, false, eject, arrival, removal, boot, boot, now), "未经安全弹出且缺少物理证据");
+Assert(!ReturnConnectionEvidence.CanConfirm(false, false, true, eject, arrival, removal, boot, eject.AddMinutes(1), now), "系统重启不能视为物理归还");
+Assert(!ReturnConnectionEvidence.CanConfirm(false, false, true, eject, arrival, removal, removal, boot, now), "驱动重新安装不能视为物理归还");
+Assert(!ReturnConnectionEvidence.CanConfirm(false, false, true, eject, arrival, null, boot, boot, now), "缺少连接记录不自动清理");
+var originalStation = Guid.NewGuid();
+var returnStation = Guid.NewGuid();
+var cycle = Guid.NewGuid();
+var binding = new ActiveBinding(originalStation, @"USB\VID_1234&PID_5678\SERIAL", "SERIAL", MediaState.CheckedOut, cycle);
+var observed = new MediaObservation(binding.DeviceInstanceId, binding.HardwareSerial, true, cycle);
+Assert(MediaInsertionPolicy.Evaluate(returnStation, binding, observed) == InsertionDecision.RequestReturnCleaning, "其他已认证电脑归还");
+Assert(MediaInsertionPolicy.Evaluate(returnStation, binding, observed with { ReinsertedAfterCheckoutId = Guid.NewGuid() }) == InsertionDecision.Isolate, "拒绝过期借出周期");
+Assert(MediaInsertionPolicy.Evaluate(returnStation, binding, observed with { HardwareSerial = "OTHER" }) == InsertionDecision.Isolate, "拒绝其他设备");
+Assert(MediaInsertionPolicy.Evaluate(returnStation, binding, observed with { VerifiedExportDisk = false }) == InsertionDecision.Isolate, "拒绝未核验专用接口");
 
 UsbProvisioning.VerifyInboxDriverSelection();
 Console.WriteLine("WinUSB inbox driver selection: PASS (read-only native Windows enumeration)");

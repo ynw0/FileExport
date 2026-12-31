@@ -131,12 +131,15 @@ internal sealed partial class StationCoordinator
                     if (decision == InsertionDecision.AwaitApprovedClaim)
                         return Status(detected.InitializedEmpty && detected.FileSystem == current.FileSystem
                             ? "绑定盘已就绪。" : "绑定盘已插入，当前不能领取文件，可以安全弹出。", current);
-                    return Status(current.Binding.State==MediaState.CheckedOut ? "U 盘已借出，等待归还清理。" :
-                        "请插入已绑定的可用 U 盘。", current);
+                    if (decision == InsertionDecision.RequestReturnCleaning)
+                        return Status("已识别归还的 U 盘，正在等待后台清理，请勿拔出。", current, "准备清理");
+                    if (current.Binding.State == MediaState.CheckedOut)
+                        return Status("U 盘已借出，尚未确认本次归还，请稍候或查看输出服务日志。", current, "等待归还确认");
+                    return Status("请插入已绑定的可用 U 盘。", current);
                 }
                 finally
                 {
-                    if (current.Binding.State == MediaState.Available) bridge.ReleaseIdleHandle();
+                    bridge.ReleaseIdleHandle();
                 }
             }
 
@@ -241,6 +244,7 @@ internal sealed partial class StationCoordinator
                 != InsertionDecision.RequestReturnCleaning || string.IsNullOrWhiteSpace(connected.Attachment)) return;
 
             var pending = new Journal(job, current, connected.Attachment, "StartingReturn");
+            logger.LogInformation("已核验归还专用盘身份及借出周期 {Job}，正在请求清理授权。", job);
             cleaning = new(current, "归还清理中，正在确认归还记录。");
             Save(pending);
             var input = ReturnData(pending, "Begin");
