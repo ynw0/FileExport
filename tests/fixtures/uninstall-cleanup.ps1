@@ -294,7 +294,7 @@ if (!$retry) { throw 'No lock retry reported through the Inno progress callback'
 $remove.WaitForExit()
 Wait-UninstallIdle
 if($remove.ExitCode -notin @(0,3010)){Get-Content -LiteralPath $log | Write-Host; throw "Office uninstall failed: $($remove.ExitCode)"}
-foreach($path in $dirs+@($diagnostics,$runtime,$server,$helper,(Join-Path $testInstall 'tools'),$uninstallKey,$caMy,$caRoot,$ownPath)){
+foreach($path in $dirs+@($diagnostics,$runtime,$server,$station,$helper,(Join-Path $testInstall 'tools'),$uninstallKey,$caMy,$caRoot,$ownPath)){
     Assert-Removed $path
 }
 if(Get-Service -Name FileExportApi -ErrorAction SilentlyContinue){throw 'Owned service was not removed'}
@@ -325,7 +325,9 @@ $againLog=Join-Path $stageRoot 'uninstall-again.log'
 $againRemove=Start-Process -FilePath $againUninstaller.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="'+$againLog+'"')) -Wait -PassThru
 Wait-UninstallIdle
 if($againRemove.ExitCode -notin @(0,3010)){
-    if(Test-Path -LiteralPath $againLog){ Get-Content -LiteralPath $againLog | Select-Object -Last 40 | Write-Host }
+    Write-Host "Second uninstall exit: $($againRemove.ExitCode); log exists: $(Test-Path -LiteralPath $againLog)"
+    if(Test-Path -LiteralPath $againLog){ Get-Content -LiteralPath $againLog -Encoding Unicode | Select-Object -Last 60 | Write-Host }
+    Get-ChildItem -LiteralPath $testInstall -Force -Recurse | ForEach-Object { Write-Host $_.FullName }
     throw "Second uninstall failed: $($againRemove.ExitCode)"
 }
 Assert-Removed $uninstallKey
